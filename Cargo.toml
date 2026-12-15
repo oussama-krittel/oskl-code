@@ -2,7 +2,7 @@
 name = "oskl"
 version = "0.1.0"
 edition = "2024"
-description = "A lightweight, git-first code editor for macOS"
+description = "A fast, lightweight code editor for macOS"
 license = "MIT"
 
 [dependencies]
