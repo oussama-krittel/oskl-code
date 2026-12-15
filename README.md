@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>A fast, light code editor for macOS that feels like VS Code.</b><br>
+  <b>A fast, light VS Code alternative for macOS.</b><br>
   Native Rust on GPUI (the GPU UI framework behind Zed): about 130 MB of memory, opens instantly, no Electron.<br>
   VS Code's keys and layout, with splits, a real terminal and git built in.
 </p>
