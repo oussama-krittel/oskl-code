@@ -3,9 +3,9 @@
 </p>
 
 <p align="center">
-  <b>A fast, native, git-first code editor for macOS.</b><br>
-  Rust on GPUI (the GPU UI framework behind Zed): about 130 MB of memory, opens instantly, no Electron.<br>
-  Commit graph, blame, editable diffs and a 3-way merge editor built in.
+  <b>A fast, light VS Code alternative for macOS.</b><br>
+  Native Rust on GPUI (the GPU UI framework behind Zed): about 130 MB of memory, opens instantly, no Electron.<br>
+  VS Code's keys and layout, with splits, a real terminal and git built in.
 </p>
 
 <p align="center">
@@ -29,18 +29,18 @@
 -->
 
 <p align="center">
-  <img src="docs/git.png" alt="A side-by-side diff of README.md next to Source Control and the commit graph" width="900"><br>
-  <sub>A side-by-side diff, with Source Control and the commit graph beside it.</sub>
+  <img src="docs/splits-light.png" alt="Light theme with three splits: a database connection, an API request and a pull request's changed files" width="900"><br>
+  <sub>Splits in the light theme: a database, an API request and a pull request side by side.</sub>
 </p>
 
 <table>
   <tr>
     <td width="50%"><img src="docs/pull-request.png" alt="A merged pull request open in the editor, with the list of pull requests on the left"></td>
-    <td width="50%"><img src="docs/splits-light.png" alt="Light theme with three splits: a database connection, an API request and a pull request's changed files"></td>
+    <td width="50%"><img src="docs/git.png" alt="A side-by-side diff of README.md next to Source Control and the commit graph"></td>
   </tr>
   <tr>
     <td><sub>Pull requests: read, review and comment without leaving the editor.</sub></td>
-    <td><sub>Splits in the light theme: a database, an API request and a pull request side by side.</sub></td>
+    <td><sub>A side-by-side diff, with Source Control and the commit graph beside it.</sub></td>
   </tr>
   <tr>
     <td><img src="docs/api-client.png" alt="The API client showing a GET request and its 200 response"></td>
@@ -63,9 +63,9 @@
 | Terminal | real terminal (alacritty) in any split | panel at the bottom |
 
 - **Light on your Mac.** One native process, no web runtime. Big repos and many splits stay smooth.
-- **Git first.** Commit, stage, discard, branch graph, blame, side-by-side and editable diffs, a 3-way merge editor, several repositories per workspace.
+- **Feels like VS Code.** VS Code shortcuts and an Explorer that works like VS Code's, with ⌘⇧P for commands, plus readline/emacs keys and a `:` command line for people who like Vim.
 - **Splits instead of tabs.** Tile files and terminals the way tmux / iTerm do, and move between them from the keyboard.
-- **Familiar keys.** VS Code shortcuts, plus readline/emacs keys and a `:` command line for people who like Vim.
+- **Git built in.** Commit, stage, discard, branch graph, blame, side-by-side and editable diffs, a 3-way merge editor, several repositories per workspace.
 - **Works with your tools.** Formats and lints with the formatter your project already uses (Prettier, Biome, ESLint, rustfmt, gofmt, ruff…).
 
 ## Install

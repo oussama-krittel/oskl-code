@@ -8,7 +8,7 @@ cask "oskl-code" do
 
   url "https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg"
   name "OSKL Code"
-  desc "Lightweight, git-first code editor"
+  desc "Fast, lightweight code editor"
   homepage "https://github.com/oussama-krittel/oskl-code"
 
   depends_on macos: ">= :ventura"
