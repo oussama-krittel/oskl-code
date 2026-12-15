@@ -1,0 +1,90 @@
+# Builds "OSKL Code.app" for Apple Silicon and Intel and attaches a .dmg and a .zip to a
+# draft GitHub release. Runs when a version tag is pushed:
+#   git tag v0.1.0 && git push origin v0.1.0
+# (the tag must match `version` in Cargo.toml). Publish the draft on GitHub when it looks right.
+# Run it by hand from the Actions tab to only build and download the files.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build OSKL Code.app
+        run: OSKL_UNIVERSAL=1 ./packaging/build-app.sh "$PWD/target/dist"
+
+      - name: Package the .dmg and .zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP="target/dist/OSKL Code.app"
+          OUT="target/release-files"
+          mkdir -p "$OUT" target/dmg
+          lipo -info "$APP/Contents/MacOS/oskl-code"
+
+          cp -R "$APP" target/dmg/
+          ln -s /Applications target/dmg/Applications
+          # Same file names every release, so .../releases/latest/download/OSKL-Code-macOS.dmg
+          # (the README's download link and the Homebrew cask) always gets the newest one.
+          hdiutil create -volname "OSKL Code" -srcfolder target/dmg -ov -format UDZO \
+            "$OUT/OSKL-Code-macOS.dmg"
+          ditto -c -k --keepParent "$APP" "$OUT/OSKL-Code-macOS.zip"
+          (cd "$OUT" && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt)
+          ls -la "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OSKL-Code-${{ steps.version.outputs.version }}
+          path: target/release-files/*
+
+      - name: Attach to a draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<NOTES
+          ## Install
+
+          - **Download:** \`OSKL-Code-macOS.dmg\` below, open it and drag OSKL Code to Applications.
+          - **Homebrew:** \`brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code && brew install --cask oskl-code\`
+
+          macOS 13 or later, Apple Silicon and Intel. The app isn't notarized yet: the first time,
+          open it, then click **Open Anyway** in System Settings → Privacy & Security.
+          NOTES
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" target/release-files/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" target/release-files/* \
+              --draft --title "OSKL Code $VERSION" --notes-file notes.md
+          fi
