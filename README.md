@@ -28,13 +28,29 @@
 <p align="center"><img src="docs/demo.gif" alt="OSKL Code: commit graph and merge editor" width="900"></p>
 -->
 
-<!-- Screenshots: add a few under docs/ (editor with splits and a terminal, the Git tab, an editable
-     diff) and uncomment.
 <p align="center">
-  <img src="docs/editor.png" alt="Editor with splits and a terminal" width="440">
-  <img src="docs/git-tab.png" alt="The Git tab" width="440">
+  <img src="docs/git.png" alt="A side-by-side diff of README.md next to Source Control and the commit graph" width="900"><br>
+  <sub>A side-by-side diff, with Source Control and the commit graph beside it.</sub>
 </p>
--->
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/pull-request.png" alt="A merged pull request open in the editor, with the list of pull requests on the left"></td>
+    <td width="50%"><img src="docs/splits-light.png" alt="Light theme with three splits: a database connection, an API request and a pull request's changed files"></td>
+  </tr>
+  <tr>
+    <td><sub>Pull requests: read, review and comment without leaving the editor.</sub></td>
+    <td><sub>Splits in the light theme: a database, an API request and a pull request side by side.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/api-client.png" alt="The API client showing a GET request and its 200 response"></td>
+    <td><img src="docs/database.png" alt="The Connect to server form for PostgreSQL, SQL Server, MongoDB, Redis and RabbitMQ"></td>
+  </tr>
+  <tr>
+    <td><sub>A built-in API client with collections, history and environments.</sub></td>
+    <td><sub>Connect to PostgreSQL, SQL Server, MongoDB, Redis or RabbitMQ.</sub></td>
+  </tr>
+</table>
 
 ## Why OSKL Code
 
