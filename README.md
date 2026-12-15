@@ -3,11 +3,38 @@
 </p>
 
 <p align="center">
-  A fast, lightweight, git-first code editor for macOS.<br>
-  Native Rust on GPUI (the GPU UI framework behind Zed). No Electron, no extensions to install.
+  <b>A fast, native, git-first code editor for macOS.</b><br>
+  Rust on GPUI (the GPU UI framework behind Zed): about 130 MB of memory, opens instantly, no Electron.<br>
+  Commit graph, blame, editable diffs and a 3-way merge editor built in.
 </p>
 
----
+<p align="center">
+  <a href="https://github.com/oussama-krittel/oskl-code/releases/latest"><img src="https://img.shields.io/github/v/release/oussama-krittel/oskl-code?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="https://github.com/oussama-krittel/oskl-code/releases"><img src="https://img.shields.io/github/downloads/oussama-krittel/oskl-code/total" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-black?logo=apple" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust" alt="Built with Rust">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/oussama-krittel/oskl-code" alt="MIT license"></a>
+  <a href="https://github.com/oussama-krittel/oskl-code/stargazers"><img src="https://img.shields.io/github/stars/oussama-krittel/oskl-code?style=social" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg"><b>⬇ Download for macOS</b></a>
+  &nbsp;·&nbsp; <a href="#homebrew">Homebrew</a>
+  &nbsp;·&nbsp; <a href="#getting-started">Getting started</a>
+</p>
+
+<!-- Demo: save a 10–20 second recording as docs/demo.gif (commit graph → open a commit → resolve a
+     conflict in the merge editor) and uncomment the next line.
+<p align="center"><img src="docs/demo.gif" alt="OSKL Code: commit graph and merge editor" width="900"></p>
+-->
+
+<!-- Screenshots: add a few under docs/ (editor with splits and a terminal, the Git tab, an editable
+     diff) and uncomment.
+<p align="center">
+  <img src="docs/editor.png" alt="Editor with splits and a terminal" width="440">
+  <img src="docs/git-tab.png" alt="The Git tab" width="440">
+</p>
+-->
 
 ## Why OSKL Code
 
@@ -27,7 +54,30 @@
 
 ## Install
 
-**Requirements:** macOS 13 or later (Apple Silicon or Intel), [Rust](https://rustup.rs) (stable), Xcode Command Line Tools, and `git`.
+Runs on macOS 13 or later, Apple Silicon or Intel.
+
+### Download
+
+1. Download [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg) (or pick it from the [latest release](https://github.com/oussama-krittel/oskl-code/releases/latest)).
+2. Open it and drag **OSKL Code** into Applications.
+3. The first time: OSKL Code isn't notarized by Apple yet, so macOS asks before opening it. Open it once, then click **Open Anyway** in **System Settings → Privacy & Security**. Or run this once in Terminal:
+
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/OSKL Code.app"
+   ```
+
+### Homebrew
+
+```bash
+brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code
+brew install --cask oskl-code
+```
+
+To update later: `brew upgrade --cask --greedy oskl-code`.
+
+### Build from source
+
+**Requirements:** [Rust](https://rustup.rs) (stable), Xcode Command Line Tools, and `git`.
 
 ```bash
 # 1. Tools (skip what you already have)
@@ -212,6 +262,9 @@ cargo test            # unit and UI tests (the UI tests use real clicks and keys
 | `src/search.rs`, `src/findbar.rs` | Search across files, find in file |
 | `src/complete.rs`, `src/definition.rs` | Suggestions, tag closing, go to definition |
 | `packaging/build-app.sh` | Builds and installs the `.app` |
+| `.github/workflows/release.yml`, `Casks/oskl-code.rb` | Release builds (`.dmg`, `.zip`) and the Homebrew cask |
+
+**Releasing:** set `version` in `Cargo.toml`, then push a matching tag (`git tag v0.1.0 && git push origin v0.1.0`). The Release workflow builds a universal app (Apple Silicon and Intel) and attaches the `.dmg` and `.zip` to a draft release; publish the draft on GitHub. The download link and Homebrew always point at the latest release, so nothing else needs updating.
 
 GPUI compiles its Metal shaders when the app starts (the `runtime_shaders` feature), so you don't need to download the Metal toolchain. To precompile them instead, run `xcodebuild -downloadComponent MetalToolchain` and remove that feature in `Cargo.toml`.
 

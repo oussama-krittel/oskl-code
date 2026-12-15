@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Builds "OSKL Code.app" and installs it to /Applications (or $1).
 # Usage: packaging/build-app.sh [install-dir]
+# OSKL_UNIVERSAL=1 builds one binary for Apple Silicon and Intel (what the release workflow ships).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
@@ -12,8 +13,20 @@ BUILD="target/app"
 APP="$BUILD/$APP_NAME.app"
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
 
-echo "→ building release binary"
-cargo build --release
+if [[ -n "${OSKL_UNIVERSAL:-}" ]]; then
+  echo "→ building release binary (Apple Silicon + Intel)"
+  rustup target add aarch64-apple-darwin x86_64-apple-darwin
+  cargo build --release --target aarch64-apple-darwin
+  cargo build --release --target x86_64-apple-darwin
+  mkdir -p target/universal
+  lipo -create -output target/universal/oskl \
+    target/aarch64-apple-darwin/release/oskl target/x86_64-apple-darwin/release/oskl
+  BIN_PATH="target/universal/oskl"
+else
+  echo "→ building release binary"
+  cargo build --release
+  BIN_PATH="target/release/oskl"
+fi
 
 echo "→ rendering icon"
 rm -rf "$BUILD/icon" "$BUILD/AppIcon.iconset"
@@ -33,7 +46,7 @@ cp "$BUILD/icon/icon_1024.png" "$ICONSET/icon_512x512@2x.png"
 echo "→ assembling $APP_NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/oskl "$APP/Contents/MacOS/$BIN_NAME"
+cp "$BIN_PATH" "$APP/Contents/MacOS/$BIN_NAME"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -75,6 +88,7 @@ echo "→ signing (ad-hoc, for this Mac)"
 codesign --force --deep --sign - "$APP"
 
 echo "→ installing to $DEST"
+mkdir -p "$DEST"
 rm -rf "$DEST/$APP_NAME.app"
 cp -R "$APP" "$DEST/"
 touch "$DEST/$APP_NAME.app"
