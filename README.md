@@ -270,7 +270,7 @@ GPUI compiles its Metal shaders when the app starts (the `runtime_shaders` featu
 
 ## Status
 
-OSKL Code is young and used daily by its author. It runs on macOS only. There's no extension system or language server support yet: suggestions and go to definition are built in and focus on JavaScript / TypeScript / JSX. Issues and pull requests are welcome.
+OSKL Code is young and used daily by its author. It runs on macOS only. There's no extension system or language server support yet: suggestions and go to definition are built in and focus on JavaScript / TypeScript / JSX. Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and the [good first issues](https://github.com/oussama-krittel/oskl-code/labels/good%20first%20issue) if you want somewhere small to start.
 
 ## License
 
