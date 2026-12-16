@@ -37,7 +37,8 @@ pub struct Done {
 
 /// The `{{names}}` a request uses, in order, once each.
 fn names_used(r: &Request) -> Vec<String> {
-    let text = serde_json::to_string(r).unwrap_or_default();
+    // Saved examples hold other people's text: not what this request uses.
+    let text = serde_json::to_string(&Request { examples: Vec::new(), ..r.clone() }).unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
     let mut rest = text.as_str();
     while let Some(i) = rest.find("{{") {
@@ -147,6 +148,10 @@ fn run_script(src: &str, vars: &mut Vars, done: &mut Done, env: Option<&Environm
 /// Runs it (on the database thread's runtime).
 pub async fn execute(plan: Plan) -> Done {
     let mut done = Done::default();
+    if plan.req.kind == super::Kind::Grpc {
+        done.error = Some("gRPC requests are sent from their own tab; the runner can't send them yet.".into());
+        return done;
+    }
     // Secret values come from the Keychain (which may ask): off this thread.
     let (env, global) = {
         let (e, g) = (plan.env.clone(), plan.global.clone());
@@ -189,6 +194,8 @@ pub async fn execute(plan: Plan) -> Done {
         }
     }
 
+    // The request's own variables: for it, not for the requests sent first.
+    let mut vars = vars.with_request(&plan.req.bru.pre_vars);
     // Pre-request scripts: the collection's, the folders', then the request's.
     let mut req = plan.req.clone();
     let mut rj = request_json(&req);

@@ -5,47 +5,30 @@
 use crate::editor::{Editor, EditorEvent, EditorMode};
 use crate::repo::Repo;
 use crate::request::Request;
+use crate::list_keys::{Bottom, Collapse, Delete, Down, Expand, Open, Preview, Refresh, Rename, Top, Up};
 use crate::{theme, ui};
 use gpui::prelude::*;
 use gpui::*;
 // Sizes follow the interface zoom.
 use crate::ui::px;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 actions!(
     file_tree,
     [
-        Down, Up, Expand, Collapse, Open, Top, Bottom, NewFile, NewFolder, Rename, CollapseAll, Delete, CopyFile, CutFile, PasteFile,
-        Duplicate, CopyPath, CopyRelativePath, RevealInFinder,
+        NewFile, NewFolder, CollapseAll, CopyFile, CutFile, PasteFile,
+        Duplicate, CopyPath, CopyRelativePath, RevealInFinder, OpenInDefaultApp,
     ]
 );
 
 pub fn bind_keys() {
     // Off while a name box is open, so typing a name doesn't trigger the one-letter keys.
-    let c = Some("FileTree && !naming");
+    let c = Some("FileTree && !typing");
     crate::keybindings::collect([
-        crate::keybindings::kb("{down}", Down, c),
-        crate::keybindings::kb("down", Down, c),
-        crate::keybindings::kb("{up}", Up, c),
-        crate::keybindings::kb("up", Up, c),
-        crate::keybindings::kb("{right}", Expand, c),
-        crate::keybindings::kb("right", Expand, c),
-        crate::keybindings::kb("{left}", Collapse, c),
-        crate::keybindings::kb("left", Collapse, c),
-        crate::keybindings::kb("enter", Open, c),
-        crate::keybindings::kb("o", Open, c),
-        crate::keybindings::kb("space", Open, c),
-        crate::keybindings::kb("g", Top, c),
-        crate::keybindings::kb("shift-g", Bottom, c),
         crate::keybindings::kb("a", NewFile, c),
         crate::keybindings::kb("shift-a", NewFolder, c),
-        crate::keybindings::kb("r", Rename, c),
-        crate::keybindings::kb("f2", Rename, c),
         crate::keybindings::kb("shift-h", CollapseAll, c),
-        crate::keybindings::kb("cmd-backspace", Delete, c),
-        crate::keybindings::kb("delete", Delete, c),
         crate::keybindings::kb("cmd-c", CopyFile, c),
         crate::keybindings::kb("cmd-x", CutFile, c),
         crate::keybindings::kb("cmd-v", PasteFile, c),
@@ -87,7 +70,12 @@ struct Inline {
     _subs: Vec<Subscription>,
 }
 
-type MenuAct = fn(&mut FileTree, &mut Window, &mut Context<FileTree>);
+/// A repository's (or added folder's) row: its name over its branch.
+fn root_h() -> Pixels {
+    px(44.)
+}
+
+pub(crate) type MenuAct = fn(&mut FileTree, &mut Window, &mut Context<FileTree>);
 type MenuItem = (&'static str, &'static str, bool, MenuAct);
 
 pub struct FileTree {
@@ -103,12 +91,19 @@ pub struct FileTree {
     children: HashMap<PathBuf, Vec<Entry>>,
     rows: Vec<Row>,
     selected: Option<PathBuf>,
-    scroll: UniformListScrollHandle,
+    /// Not a uniform list: a repository's row is taller than a file's.
+    list: ListState,
+    /// The list's width when its rows last got their expected heights (a new width drops them).
+    sized_at: Pixels,
     editing: Option<Inline>,
     /// Files copied (false) or cut (true) for the next paste.
     clip: Option<(Vec<PathBuf>, bool)>,
     /// Right-click menu: where, and for which entry (the root for empty space).
-    menu: Option<(Point<Pixels>, PathBuf)>,
+    menu: Option<ui::PopMenu<FileTree>>,
+    /// The file or folder the open menu is for.
+    menu_path: Option<PathBuf>,
+    /// "Select for Compare": the file a second one is compared with.
+    compare: Option<PathBuf>,
     _observe: Subscription,
 }
 
@@ -129,10 +124,13 @@ impl FileTree {
             children: HashMap::new(),
             rows: Vec::new(),
             selected: None,
-            scroll: UniformListScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, gpui::px(300.)),
+            sized_at: gpui::px(0.),
             editing: None,
             clip: None,
             menu: None,
+            menu_path: None,
+            compare: None,
             _observe: observe,
         };
         tree.rebuild();
@@ -223,6 +221,29 @@ impl FileTree {
             }
         }
         self.rows = rows;
+        let top = self.list.logical_scroll_top();
+        self.list.reset_with_uniform_height(self.rows.len(), theme::row_h());
+        self.list.scroll_to(top);
+    }
+
+    /// Scrolls to row `ix` when it isn't wholly in view: to the middle, or (`near`) only as far as
+    /// it takes. The list forgets the heights of rows it hasn't drawn, so they're added up here.
+    fn show_row(&self, ix: usize, near: bool) {
+        let height = |r: &Row| if r.depth == 0 { root_h() } else { theme::row_h() };
+        let above = |n: usize| self.rows.iter().take(n).fold(gpui::px(0.), |y, r| y + height(r));
+        let (scrolled, view) = (self.list.logical_scroll_top(), self.list.viewport_bounds().size.height);
+        let (from, top) = (above(scrolled.item_ix) + scrolled.offset_in_item, above(ix));
+        let bottom = top + height(&self.rows[ix]);
+        if top >= from && bottom <= from + view {
+            return;
+        }
+        let mut to = if !near { (top + bottom - view) / 2. } else if top < from { top } else { bottom - view }.max(gpui::px(0.));
+        let mut item_ix = 0;
+        while item_ix < ix && to >= height(&self.rows[item_ix]) {
+            to -= height(&self.rows[item_ix]);
+            item_ix += 1;
+        }
+        self.list.scroll_to(ListOffset { item_ix, offset_in_item: to });
     }
 
     fn push_children(&mut self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
@@ -273,7 +294,7 @@ impl FileTree {
         self.selected = Some(path.to_path_buf());
         self.rebuild();
         if let Some(ix) = self.rows.iter().position(|r| r.entry.path == path) {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            self.show_row(ix, false);
         }
         cx.notify();
     }
@@ -286,7 +307,7 @@ impl FileTree {
     fn select_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(ix) {
             self.selected = Some(row.entry.path.clone());
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Top);
+            self.show_row(ix, true);
             cx.notify();
         }
     }
@@ -416,7 +437,7 @@ impl FileTree {
         self.rebuild();
         let ix = self.rows.iter().position(|r| r.pending || self.editing.as_ref().is_some_and(|e| e.kind == EditKind::Rename(r.entry.path.clone())));
         if let Some(ix) = ix {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            self.show_row(ix, false);
         }
         window.focus(&input.read(cx).focus_target(cx), cx);
         // And again once the box is on screen: focus given to something not yet drawn can be lost.
@@ -659,6 +680,14 @@ impl FileTree {
         cx.notify();
     }
 
+    fn open_in_default_app(&mut self, _: &OpenInDefaultApp, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(p) = self.selected.clone() {
+            cx.emit(Request::OpenDefault(p));
+        }
+        cx.notify();
+    }
+
     fn open_in_terminal(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
         cx.emit(Request::OpenTerminal(self.target_dir()));
@@ -673,7 +702,9 @@ impl FileTree {
         }
         window.focus(&self.focus, cx);
         self.selected = Some(path.clone());
-        self.menu = Some((at, path));
+        let items = self.menu_items(&path).into_iter().filter(|i| i.is_none_or(|i| i.2)).map(|i| i.and_then(|(label, keys, _, act)| ui::pop_item(label, keys, act))).collect();
+        self.menu = Some(ui::PopMenu::new(at, items));
+        self.menu_path = Some(path);
         cx.notify();
     }
 
@@ -691,20 +722,22 @@ impl FileTree {
         // Web pages: straight in the browser, or served with Live Server (reloading on changes).
         if crate::live_server::is_html(path) {
             items.push(Some(("Open in Browser", "", true, |t, _, cx| {
-                if let Some((_, p)) = t.menu.take() {
+                if let Some(p) = t.menu_path.take() {
                     cx.emit(Request::OpenInBrowser(p));
                 }
                 cx.notify();
             })));
             items.push(Some(("Open with Live Server", "", true, |t, _, cx| {
-                if let Some((_, p)) = t.menu.take() {
+                if let Some(p) = t.menu_path.take() {
                     cx.emit(Request::GoLive(p));
                 }
                 cx.notify();
             })));
+        } else if path.is_file() {
+            items.push(Some(("Open in Default App", "⌥⌘O", true, |t, w, cx| t.open_in_default_app(&OpenInDefaultApp, w, cx))));
         } else if path.is_dir() {
             items.push(Some(("Start Live Server from Folder", "", true, |t, _, cx| {
-                if let Some((_, p)) = t.menu.take() {
+                if let Some(p) = t.menu_path.take() {
                     cx.emit(Request::GoLive(p));
                 }
                 cx.notify();
@@ -713,6 +746,12 @@ impl FileTree {
         // A terminal opens in a folder, so only folders offer it.
         if path.is_dir() {
             items.push(Some(("Open in Integrated Terminal", "", true, |t, _, cx| t.open_in_terminal(cx))));
+            items.push(Some(("Find in Folder", "", true, |t, _, cx| {
+                if let Some(p) = t.menu_path.take() {
+                    cx.emit(Request::FindInFolder(p));
+                }
+                cx.notify();
+            })));
         } else {
             items.push(Some(("File History", "", true, |t, _, cx| {
                 t.menu = None;
@@ -721,6 +760,20 @@ impl FileTree {
                 }
                 cx.notify();
             })));
+            items.push(Some(("Select for Compare", "", true, |t, _, cx| {
+                t.menu = None;
+                t.compare = t.selected.clone();
+                cx.notify();
+            })));
+            if self.compare.as_ref().is_some_and(|c| c != path && c.is_file()) {
+                items.push(Some(("Compare with Selected", "", true, |t, _, cx| {
+                    t.menu = None;
+                    if let (Some(a), Some(b)) = (t.compare.clone(), t.selected.clone()) {
+                        cx.emit(Request::CompareFiles(a, b));
+                    }
+                    cx.notify();
+                })));
+            }
         }
         items.push(None);
         if !is_root {
@@ -750,7 +803,7 @@ impl FileTree {
         }
         if added {
             items.push(Some(("Remove Folder from Workspace", "", true, |t, _, cx| {
-                if let Some((_, p)) = t.menu.take() {
+                if let Some(p) = t.menu_path.take() {
                     cx.emit(Request::RemoveFolder(p));
                 }
                 cx.notify();
@@ -759,46 +812,73 @@ impl FileTree {
         items
     }
 
+    /// `path`'s menu for somewhere else that shows it (its tab): run a pick with `run_menu`.
+    /// The shortcuts that only work in the explorer are left out, and for a file outside the
+    /// workspace (or gone) so is what changes files.
+    pub(crate) fn menu_elsewhere(&self, path: &Path) -> Vec<Option<(&'static str, &'static str, MenuAct)>> {
+        let ours = path.exists() && self.roots().iter().any(|r| path.starts_with(r));
+        let mut items: Vec<Option<(&'static str, &'static str, MenuAct)>> = Vec::new();
+        for item in self.menu_items(path) {
+            match item {
+                Some((label, keys, enabled, act)) if enabled && (ours || matches!(label, "Open in Default App" | "Open in Browser" | "Reveal in Finder" | "Copy Path")) => {
+                    items.push(Some((label, if label == "Open in Default App" { keys } else { "" }, act)));
+                }
+                None if items.last().is_some_and(Option::is_some) => items.push(None),
+                _ => {}
+            }
+        }
+        if items.last().is_some_and(Option::is_none) {
+            items.pop();
+        }
+        items
+    }
+
+    /// Runs a command of `menu_elsewhere` on `path`.
+    pub(crate) fn run_menu(&mut self, path: PathBuf, act: MenuAct, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.commit_inline(window, cx);
+        }
+        self.reveal(&path, cx);
+        self.menu_path = Some(path);
+        act(self, window, cx);
+    }
+
+    /// The name being typed in the tree (tests).
+    #[cfg(test)]
+    pub(crate) fn name_typed(&self, cx: &App) -> Option<String> {
+        self.editing.as_ref().map(|e| e.input.read(cx).text())
+    }
+
     #[cfg(test)]
     pub(crate) fn menu_labels(&self, path: &Path) -> Vec<&'static str> {
         self.menu_items(path).into_iter().flatten().map(|i| i.0).collect()
     }
 
-    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (at, path) = self.menu.clone()?;
-        let items = self.menu_items(&path);
-        let list = div()
-            .id("tree-menu")
-            .occlude()
-            .w(px(240.))
-            .py(px(4.))
-            .bg(theme::bg_popup())
-            .border_1()
-            .border_color(theme::border_input())
-            .rounded(px(6.))
-            .shadow_lg()
-            .text_size(px(12.))
-            .on_mouse_down_out(cx.listener(|t, _, _, cx| {
-                t.menu = None;
-                cx.notify();
+    /// A root's name and the folder it's in, over its branch.
+    fn root_label(&self, row: &Row, repo: Option<&Repo>) -> Div {
+        let parent = row.entry.path.parent().map(short_dir);
+        let line = || div().flex().items_center().min_w_0().gap(px(6.)).whitespace_nowrap();
+        let text = || div().min_w_0().overflow_hidden().text_ellipsis();
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(
+                line()
+                    .child(text().text_color(theme::fg_bright()).font_weight(FontWeight::SEMIBOLD).child(row.entry.name.clone()))
+                    .children(parent.map(|p| text().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(p))),
+            )
+            .children(repo.map(|repo| {
+                let sync = [(repo.status.ahead, "↑"), (repo.status.behind, "↓")].into_iter().filter(|(n, _)| *n > 0).map(|(n, a)| format!("{a}{n}")).collect::<Vec<_>>().join(" ");
+                line()
+                    .text_size(theme::text_sm())
+                    .text_color(theme::fg_muted())
+                    .child(ui::small_icon("git", theme::fg_muted()).size(px(11.)))
+                    .child(text().font_family(theme::mono_font()).child(repo.branch_label()))
+                    .when(!sync.is_empty(), |d| d.child(div().flex_none().child(sync)))
             }))
-            .children(items.into_iter().enumerate().map(|(ix, item)| match item {
-                None => div().my(px(4.)).h(px(1.)).bg(theme::border()).into_any_element(),
-                Some((label, keys, enabled, act)) => div()
-                    .id(("tree-menu-item", ix))
-                    .flex()
-                    .items_center()
-                    .h(px(22.))
-                    .px(px(10.))
-                    .mx(px(4.))
-                    .rounded(px(3.))
-                    .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::selected_focused())).on_click(cx.listener(move |t, _, w, cx| act(t, w, cx))))
-                    .when(!enabled, |d| d.text_color(theme::fg_muted()))
-                    .child(div().flex_1().child(label))
-                    .child(div().text_color(theme::fg_muted()).child(keys))
-                    .into_any_element(),
-            }));
-        Some(deferred(anchored().position(at).snap_to_window().child(list)).with_priority(1).into_any_element())
     }
 
     fn render_row(&self, ix: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -815,35 +895,20 @@ impl FileTree {
         let ignored = !is_root && !rel.is_empty() && repo.is_ignored(&rel);
         let status = if row.entry.is_dir || row.pending { None } else { repo.status_of(&rel) };
         let dirty_dir = row.entry.is_dir && !is_root && !rel.is_empty() && repo.dir_is_dirty(&rel);
-        let name_color = match (status, ignored) {
-            (Some(s), _) => ui::status_color(s),
-            (None, true) => theme::git_ignored(),
-            _ if dirty_dir => theme::git_modified(),
-            _ => theme::fg(),
-        };
+        let is_repo_root = is_root && repo.root == row.entry.path && repo.is_git;
+        let name_color = if ignored { theme::git_ignored() } else { status.map_or(theme::fg(), ui::status_color) };
         let cut = self.clip.as_ref().is_some_and(|(ps, cut)| *cut && ps.contains(&row.entry.path));
         let selected = !row.pending && self.selected.as_ref() == Some(&row.entry.path);
         let input = self.editing.as_ref().filter(|e| row.pending || e.kind == EditKind::Rename(row.entry.path.clone())).map(|e| e.input.clone());
         let path = row.entry.path.clone();
         let selector = format!("tree-row-{}", row.entry.name);
-        div()
-            .id(("tree-row", ix))
+        ui::row(("tree-row", ix), selected, focused)
             .debug_selector(move || selector)
-            .flex()
-            .items_center()
+            .when(is_root, |d| d.h(root_h()))
             // The full width, not just the content's: an empty name box has none.
             .w_full()
-            .h(theme::row_h())
-            .pl(px(if is_root { 4. } else { 8. + (row.depth - 1) as f32 * 12. }))
-            .pr(px(10.))
-            .gap(px(4.))
-            .cursor_pointer()
+            .pl(px(8. + row.depth as f32 * 14.))
             .when(cut, |d| d.opacity(0.5))
-            .when(selected, |d| {
-                d.bg(if focused { theme::selected_focused() } else { theme::selected() })
-                    .when(focused, |d| d.border_1().border_color(theme::focus_border()))
-            })
-            .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
             .on_click(cx.listener(move |tree, ev: &ClickEvent, window, cx| {
                 tree.menu = None;
                 window.focus(&tree.focus, cx);
@@ -862,34 +927,45 @@ impl FileTree {
                 let drag = ui::DraggedFile { path: row.entry.path.clone(), label: row.entry.name.clone() };
                 d.on_drag(drag, |f: &ui::DraggedFile, _, _, cx| cx.new(|_| ui::DragChip(f.label.clone())))
             })
+            .when(is_root, |d| d.tooltip(ui::tooltip_text(row.entry.path.to_string_lossy().to_string())))
             .child(if row.entry.is_dir && !row.pending {
-                ui::small_icon(if row.expanded { "chevron-down" } else { "chevron-right" }, theme::fg())
+                ui::small_icon(if row.expanded { "chevron-down" } else { "chevron-right" }, theme::fg_muted()).size(px(10.))
             } else {
-                ui::small_icon("dot", transparent_black())
+                ui::small_icon("dot", transparent_black()).size(px(10.))
             })
-            .when(!is_root, |d| {
-                d.child(if row.entry.is_dir {
-                    ui::folder_icon(&row.entry.name, row.expanded)
-                } else if row.pending {
-                    ui::small_icon("file", theme::fg_dim())
-                } else {
-                    ui::file_icon(&row.entry.name)
-                })
+            .child(if is_repo_root {
+                ui::repo_tile(&row.entry.name, 26.).into_any_element()
+            } else if row.entry.is_dir {
+                ui::folder_icon(&row.entry.name, row.expanded).into_any_element()
+            } else if row.pending {
+                ui::small_icon("file", theme::fg_dim()).into_any_element()
+            } else {
+                ui::file_icon(&row.entry.name).into_any_element()
             })
             .child(match input {
-                Some(input) => div().flex_1().min_w_0().h(px(20.)).border_1().border_color(theme::focus_border()).child(input).into_any_element(),
+                Some(input) => div().flex_1().min_w_0().h(theme::row_h()).px(px(4.)).rounded(theme::r_sm()).bg(theme::bg_input()).border_1().border_color(theme::focus_border()).child(input).into_any_element(),
+                None if is_root => self.root_label(row, is_repo_root.then_some(repo)).into_any_element(),
                 None => div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_color(name_color)
-                    .when(is_root, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(row.entry.name.clone())
                     .into_any_element(),
             })
-            .when_some(status, |d, s| d.child(div().text_size(px(11.)).text_color(ui::status_color(s)).child(s.letter())))
-            .when(dirty_dir && status.is_none(), |d| d.child(ui::small_icon("dot", theme::git_modified()).size(px(8.))))
+            .when(is_repo_root, |d| {
+                // Partly staged files are in both lists: each counts once.
+                let st = &repo.status;
+                let n = st.staged.iter().chain(&st.unstaged).chain(&st.conflicts).map(|c| &c.path).collect::<HashSet<_>>().len();
+                let name = row.entry.name.clone();
+                d.when(n > 0, |d| d.child(ui::pill(n.to_string(), theme::fg_dim()).debug_selector(move || format!("tree-changed-{name}"))))
+            })
+            .when_some(status, |d, s| {
+                d.child(div().flex_none().font_family(theme::mono_font()).text_size(theme::text_sm()).font_weight(FontWeight::SEMIBOLD).text_color(ui::status_color(s)).child(s.letter()))
+            })
+            .when(dirty_dir && status.is_none(), |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(theme::fg_muted())))
             .into_any_element()
     }
 }
@@ -939,16 +1015,32 @@ impl Focusable for FileTree {
 
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Expected heights for rows not drawn yet, so the scrollbar has its true size.
+        let width = self.list.viewport_bounds().size.width;
+        if width != self.sized_at {
+            self.sized_at = width;
+            self.list = self.list.clone().with_uniform_item_height(theme::row_h());
+        }
         let focused = self.focus.is_focused(window);
         let head_button = |id: &'static str, icon: &'static str, tip: &'static str| ui::icon_button(id, icon).tooltip(ui::tooltip(tip));
+        let any_git = self.repos.iter().any(|r| r.read(cx).is_git);
         div()
-            .key_context(if self.editing.is_some() { "FileTree naming" } else { "FileTree" })
+            .key_context(if self.editing.is_some() { "FileTree ListPanel typing" } else { "FileTree ListPanel" })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
             .on_action(cx.listener(Self::open))
+            .on_action(cx.listener(|t, _: &Preview, _, cx| {
+                if let Some(ix) = t.selected_ix() {
+                    t.activate(ix, true, cx);
+                }
+            }))
+            .on_action(cx.listener(|t, _: &Refresh, _, cx| {
+                t.rebuild();
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::top))
             .on_action(cx.listener(Self::bottom))
             .on_action(cx.listener(Self::new_file))
@@ -963,32 +1055,42 @@ impl Render for FileTree {
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::copy_relative_path))
             .on_action(cx.listener(Self::reveal_in_finder))
+            .on_action(cx.listener(Self::open_in_default_app))
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(35.))
-                    .pl(px(20.))
-                    .pr(px(6.))
-                    .gap(px(1.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::fg_bright())
-                    .child(div().flex_1().child("Explorer"))
-                    .child(head_button("tree-new-file", "new-file", "New File… (A)").debug_selector(|| "tree-new-file".into()).on_click(cx.listener(|t, _, w, cx| t.new_file(&NewFile, w, cx))))
-                    .child(head_button("tree-new-folder", "new-folder", "New Folder… (⇧A)").debug_selector(|| "tree-new-folder".into()).on_click(cx.listener(|t, _, w, cx| t.new_folder(&NewFolder, w, cx))))
-                    .child(head_button("tree-refresh", "refresh", "Refresh").on_click(cx.listener(|t, _, _, cx| {
-                        t.children.clear();
-                        t.rebuild();
-                        cx.notify();
-                    })))
-                    .child(head_button("tree-collapse", "collapse-all", "Collapse Folders (⇧H)").on_click(cx.listener(|t, _, w, cx| t.collapse_all(&CollapseAll, w, cx)))),
-            )
-            .child(
+            .child({
+                let tree = cx.entity().downgrade();
+                // A button's click stops there, so it does not also fold the section.
+                ui::fold_caption("code.repositories", if any_git { "Repositories" } else { "Folders" }, move |_, cx| {
+                    tree.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .group("tree-caption")
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex()
+                        .child(head_button("tree-new-file", "new-file", "New File… (A)").debug_selector(|| "tree-new-file".into()).on_click(cx.listener(|t, _, w, cx| {
+                            cx.stop_propagation();
+                            t.new_file(&NewFile, w, cx)
+                        })))
+                        .child(head_button("tree-new-folder", "new-folder", "New Folder… (⇧A)").debug_selector(|| "tree-new-folder".into()).on_click(cx.listener(|t, _, w, cx| {
+                            cx.stop_propagation();
+                            t.new_folder(&NewFolder, w, cx)
+                        })))
+                        .child(head_button("tree-refresh", "refresh", "Refresh").on_click(cx.listener(|t, _, _, cx| {
+                            cx.stop_propagation();
+                            t.children.clear();
+                            t.rebuild();
+                            cx.notify();
+                        })))
+                        .child(head_button("tree-collapse", "collapse-all", "Collapse Folders (⇧H)").on_click(cx.listener(|t, _, w, cx| {
+                            cx.stop_propagation();
+                            t.collapse_all(&CollapseAll, w, cx)
+                        }))),
+                )
+            })
+            .when(!ui::is_folded("code.repositories"), |d| d.child(
                 div()
                     .id("tree-body")
                     .flex_1()
@@ -1013,22 +1115,41 @@ impl Render for FileTree {
                         }),
                     )
                     .child(
-                        uniform_list(
-                            "file-tree",
-                            self.rows.len(),
-                            cx.processor(move |tree, range: Range<usize>, _window, cx| range.map(|ix| tree.render_row(ix, focused, cx)).collect::<Vec<_>>()),
-                        )
-                        .track_scroll(&self.scroll)
-                        .flex_1(),
+                        crate::ui::scrolled(list(self.list.clone(), cx.processor(move |tree, ix: usize, _, cx| tree.render_row(ix, focused, cx))).flex_1(), &self.list),
                     ),
-            )
-            .children(self.render_menu(cx))
+            ))
+            .children(self.menu.as_ref().map(|m| ui::pop_menu(m, |t| &mut t.menu, window, cx)))
+    }
+}
+
+/// A folder as a root's label shows where it is: home as ~, and only its last two folders when
+/// it's deeper ("…/opentecc/up").
+pub(crate) fn short_dir(dir: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let (prefix, rest) = match dir.strip_prefix(&home) {
+        Ok(rest) if !home.as_os_str().is_empty() => ("~/", rest),
+        _ => ("/", dir.strip_prefix("/").unwrap_or(dir)),
+    };
+    let parts: Vec<String> = rest.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    match parts.len() {
+        0 if prefix == "/" => "/".into(),
+        0 => "~".into(),
+        1..=2 => format!("{prefix}{}", parts.join("/")),
+        n => format!("…/{}", parts[n - 2..].join("/")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{copy_recursive, unique_path};
+
+    #[test]
+    fn a_roots_folder_is_shown_short() {
+        use std::path::Path;
+        assert_eq!(super::short_dir(Path::new("/Volumes/arch/opentecc/up")), "…/opentecc/up");
+        assert_eq!(super::short_dir(Path::new("/opt/work")), "/opt/work");
+        assert_eq!(super::short_dir(Path::new("/")), "/");
+    }
 
     #[test]
     fn copies_get_finder_names() {

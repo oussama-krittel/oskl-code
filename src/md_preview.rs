@@ -4,7 +4,7 @@
 use crate::editor::{Editor, EditorEvent};
 use crate::preview::{Markdown, Opener};
 use crate::theme;
-use crate::ui::px;
+use crate::ui::{self, px};
 use gpui::prelude::*;
 use gpui::*;
 use std::path::PathBuf;
@@ -56,29 +56,13 @@ impl MdPreview {
 impl Render for MdPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |id: &'static str, label: &'static str, preview: bool, on: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .px(px(12.))
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .rounded_t(px(5.))
-                .border_1()
-                .border_b_0()
-                .border_color(if on { theme::border_input() } else { gpui::transparent_black() })
-                .when(on, |d| d.bg(theme::bg_input()))
-                .text_color(if on { theme::fg_bright() } else { theme::fg_dim() })
-                .hover(|s| s.text_color(theme::fg_bright()))
-                .child(label)
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    v.previewing = preview;
-                    if !preview {
-                        window.focus(&v.source.focus_handle(cx), cx);
-                    }
-                    cx.notify();
-                }))
+            ui::tab(id, label, on).debug_selector(move || id.into()).on_click(cx.listener(move |v, _, window, cx| {
+                v.previewing = preview;
+                if !preview {
+                    window.focus(&v.source.focus_handle(cx), cx);
+                }
+                cx.notify();
+            }))
         };
         let body: AnyElement = if self.previewing {
             let opener: Opener = Rc::new(|path, _, _, _| {
@@ -89,10 +73,9 @@ impl Render for MdPreview {
                 .debug_selector(|| "md-preview".into())
                 .w_full()
                 .min_h(px(self.height))
-                .px(px(12.))
-                .py(px(8.))
+                .p(px(12.))
                 .bg(theme::bg_editor())
-                .child(if self.empty { div().text_color(theme::fg_muted()).child("Nothing to preview").into_any_element() } else { self.md.render(&self.root, &self.images, opener).into_any_element() })
+                .child(if self.empty { div().text_color(theme::fg_muted()).child("Nothing to preview yet. Write in the Write tab.").into_any_element() } else { self.md.render(&self.root, &self.images, opener).into_any_element() })
                 .into_any_element()
         } else {
             let sel = self.selector;
@@ -102,7 +85,7 @@ impl Render for MdPreview {
                 .debug_selector(move || sel.into())
                 .w_full()
                 .min_h(px(self.height))
-                .p(px(6.))
+                .p(px(8.))
                 .bg(theme::bg_input())
                 .cursor_text()
                 .on_click(cx.listener(|v, _, window, cx| window.focus(&v.source.focus_handle(cx), cx)))
@@ -114,7 +97,10 @@ impl Render for MdPreview {
             .flex()
             .flex_col()
             .w_full()
-            .child(div().flex().gap(px(2.)).child(tab("md-tab-write", "Write", false, !previewing, cx)).child(tab("md-tab-preview", "Preview", true, previewing, cx)))
-            .child(div().min_h(px(self.height)).rounded_b(px(5.)).rounded_tr(px(5.)).border_1().border_color(theme::border_input()).overflow_hidden().child(body))
+            .child(
+                ui::card()
+                    .child(div().flex().flex_none().items_center().gap(px(4.)).px(px(4.)).bg(theme::bg_card_head()).border_b_1().border_color(theme::border()).child(tab("md-tab-write", "Write", false, !previewing, cx)).child(tab("md-tab-preview", "Preview", true, previewing, cx)).child(div().flex_1()).child(div().pr(px(8.)).text_size(theme::text_sm()).text_color(theme::fg_muted()).child("Markdown")))
+                    .child(div().min_h(px(self.height)).child(body)),
+            )
     }
 }

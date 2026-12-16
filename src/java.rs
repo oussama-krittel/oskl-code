@@ -719,13 +719,16 @@ fn short_hash(s: &str) -> String {
 
 /// Unpacks `entry` of `archive` into `dir` (if not there yet) and returns it.
 fn unpack(archive: &Path, entry: &str, dir: &Path) -> Option<PathBuf> {
+    // An entry can't climb out of the cache.
+    (!entry.starts_with('/') && !entry.split('/').any(|p| p == "..")).then_some(())?;
     let out = dir.join(entry);
     if out.is_file() {
         return Some(out);
     }
-    std::fs::create_dir_all(dir).ok()?;
-    let ok = Command::new("/usr/bin/unzip").arg("-o").arg("-q").arg(archive).arg(entry).arg("-d").arg(dir).status().ok()?.success();
-    (ok && out.is_file()).then_some(out)
+    let bytes = crate::office::Zip::open(archive).ok()?.read(entry)?;
+    std::fs::create_dir_all(out.parent()?).ok()?;
+    std::fs::write(&out, bytes).ok()?;
+    Some(out)
 }
 
 /// The entries of an archive, listed once into the cache.
@@ -734,11 +737,7 @@ fn listing(archive: &Path, dir: &Path) -> Option<String> {
     if let Ok(s) = std::fs::read_to_string(&file) {
         return Some(s);
     }
-    let out = Command::new("/usr/bin/unzip").arg("-Z1").arg(archive).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    let s: String = crate::office::Zip::open(archive).ok()?.names().into_iter().map(|n| n + "\n").collect();
     std::fs::create_dir_all(dir).ok()?;
     let _ = std::fs::write(&file, &s);
     Some(s)
@@ -965,6 +964,19 @@ mod tests {
         assert_eq!(go("format", 1), Some(("Money.java".into(), 3, 25)), "a static import");
         assert_eq!(go("local", 0), Some(("App.java".into(), 12, 12)));
         assert_eq!(go("run", 1), Some(("App.java".into(), 7, 9)), "a method of this class");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn archives_list_and_unpack_without_leaving_the_cache() {
+        let d = tmp("archive");
+        let jar = d.join("lib.jar");
+        crate::office::tests::zip(&jar, &[("org/lib/A.java", "class A {}"), ("org/lib/B.java", "class B {}")]);
+        let cache = d.join("cache");
+        assert_eq!(listing(&jar, &cache).as_deref(), Some("org/lib/A.java\norg/lib/B.java\n"));
+        let out = unpack(&jar, "org/lib/B.java", &cache).unwrap();
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "class B {}");
+        assert_eq!(unpack(&jar, "../evil.java", &cache), None);
         std::fs::remove_dir_all(&d).ok();
     }
 }

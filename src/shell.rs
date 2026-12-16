@@ -1,15 +1,19 @@
-//! The window's shell: the slim title bar, the breadcrumb under a file's tabs, the start screen
+//! The window's shell: the project and repository menu, the window color, the start screen
 //! of an empty pane or split, zen mode and the hints that follow ⌘K. A child of `workspace`, so
 //! it works on the same private state.
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use super::*;
 
-/// The title bar's height, a little past the window buttons.
-pub(super) const TITLE_H: f32 = 30.;
-/// Below this width (interface pixels) the sidebar lies over the editor instead of beside it.
-const OVERLAY_W: f32 = 860.;
-/// Below this width side-by-side splits stack.
-const STACK_W: f32 = 640.;
+/// Below this window width (interface pixels) the sidebar lies over the stage instead of beside it.
+const OVERLAY_W: f32 = 600.;
+/// Below this stage width side-by-side splits stack.
+const STACK_W: f32 = 560.;
+/// Below this stage width the toolbar drops its title and shortens the search field.
+const COMPACT_W: f32 = 780.;
+/// Below these the other modes show their icon only, then all of them.
+const MODE_ICONS_W: f32 = 570.;
+const ALL_ICONS_W: f32 = 440.;
 /// How long ⌘K waits before listing what can follow it, so a quick chord stays quiet.
 const CHORD_DELAY_MS: u64 = 450;
 
@@ -22,6 +26,10 @@ pub(super) struct Shell {
     /// The window is narrow enough for the sidebar to lie over the editor / for splits to stack.
     pub overlay: bool,
     pub stack: bool,
+    /// The stage is narrow: the toolbar keeps only its controls.
+    pub compact: bool,
+    /// Modes as icons: the ones not in use, and the one in use too.
+    pub mode_icons: (bool, bool),
     /// The project switcher is open.
     pub project_menu: bool,
     /// The bottom panel shows the problems instead of a command's output.
@@ -29,13 +37,23 @@ pub(super) struct Shell {
     /// ⌘K has waited long enough for its hints to show.
     chord_ready: bool,
     chord_task: Option<Task<()>>,
-    /// The title bar's tint (0xRRGGBB), saved with the project.
+    /// The window's tint (0xRRGGBB), saved with the project.
     pub color: Option<u32>,
     /// Custom… in the project menu: the hex field, and the color to go back to on Esc.
     pub color_input: Option<(Entity<Editor>, Option<u32>, Subscription)>,
+    /// The tab each mode had in front last.
+    pub mode_tabs: std::collections::HashMap<super::ws_chrome::Mode, usize>,
+    /// The project's Markdown files, newest first, for the root and file list they were read for.
+    pub documents: std::cell::RefCell<((PathBuf, usize), Vec<String>)>,
+    /// Where Review's queue comes from.
+    /// The branch picked to review changes against.
+    pub review_base: Option<String>,
+    pub review_source: super::ws_chrome::ReviewSource,
+    /// Each split's row of tabs: how far it's scrolled, and the tab last brought into view.
+    pub tab_rows: std::cell::RefCell<std::collections::HashMap<usize, (ScrollHandle, Option<usize>)>>,
 }
 
-/// Window colors to pick from: mid tones that stay soft once mixed into the title bar.
+/// Window colors to pick from: mid tones that stay soft once mixed into the window's surface.
 pub(super) const WINDOW_COLORS: [(&str, u32); 8] = [
     ("blue", 0x5b7db1),
     ("teal", 0x3f8f8a),
@@ -47,8 +65,8 @@ pub(super) const WINDOW_COLORS: [(&str, u32); 8] = [
     ("gray", 0x6b7280),
 ];
 
-/// How strongly the color shows in the title bar: enough to spot the window, not enough to tire the eye.
-const TINT: f32 = 0.5;
+/// How strongly the color shows on the window's surface: enough to spot the window, not enough to tire the eye.
+const TINT: f32 = 0.16;
 
 /// "#3f8f8a", "3f8f8a", "#38a" or a preset's name → 0xRRGGBB.
 pub(super) fn parse_window_color(text: &str) -> Option<u32> {
@@ -67,11 +85,7 @@ pub(super) fn parse_window_color(text: &str) -> Option<u32> {
     }
 }
 
-fn kbd(text: impl Into<SharedString>) -> Div {
-    div().flex_none().px(px(4.)).rounded(px(3.)).bg(theme::badge()).text_color(theme::fg_bright()).text_size(px(11.)).child(text.into())
-}
-
-fn shortcut(name: &str, fallback: &str) -> String {
+pub(super) fn shortcut(name: &str, fallback: &str) -> String {
     crate::keybindings::shortcut_label(name).unwrap_or_else(|| fallback.to_string())
 }
 
@@ -79,7 +93,11 @@ impl Workspace {
     pub(super) fn measure_shell(&mut self, window: &Window) {
         let w = window.viewport_size().width / gpui::px(1.) / ui::scale();
         self.shell.overlay = w < OVERLAY_W;
-        self.shell.stack = w < STACK_W;
+        let side = if self.side_visible && !self.shell.overlay && !self.shell.zen { self.side_w.min((w - 300.).max(200.)) } else { 0. };
+        let stage = w - side;
+        self.shell.stack = stage < STACK_W;
+        self.shell.compact = stage < COMPACT_W;
+        self.shell.mode_icons = (stage < MODE_ICONS_W, stage < ALL_ICONS_W);
     }
 
     // ------------------------------------------------------------------ zen mode
@@ -131,12 +149,12 @@ impl Workspace {
                         .debug_selector(|| "zen-note".into())
                         .px(px(12.))
                         .py(px(6.))
-                        .rounded(px(8.))
+                        .rounded(theme::r_lg())
                         .bg(theme::bg_popup())
                         .border_1()
-                        .border_color(theme::border_input())
+                        .border_color(theme::border())
                         .shadow_lg()
-                        .text_size(px(12.))
+                        .text_size(theme::text_md())
                         .text_color(theme::fg_bright())
                         .child("Zen mode. ⌘K Z or Esc brings everything back."),
                 )
@@ -186,7 +204,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(div().w(px(48.)).flex().child(kbd(key)))
+                .child(div().w(px(48.)).flex().child(ui::kbd(key)))
                 .child(div().text_color(theme::fg()).whitespace_nowrap().child(what))
         };
         Some(
@@ -194,26 +212,26 @@ impl Workspace {
                 .id("chord-hints")
                 .debug_selector(|| "chord-hints".into())
                 .absolute()
-                .bottom(px(if self.shell.zen { 12. } else { STATUS_H + 8. }))
-                .left(px(if self.shell.zen { 12. } else { ACTIVITY_W + 12. }))
+                .bottom(px(GAP * 2.))
+                .left(px(GAP * 2.))
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .p(px(10.))
+                .p(px(12.))
                 .bg(theme::bg_popup())
                 .border_1()
-                .border_color(theme::border_input())
-                .rounded(px(8.))
+                .border_color(theme::border())
+                .rounded(theme::r_lg())
                 .shadow_lg()
-                .text_size(px(12.))
-                .child(div().flex().gap(px(6.)).items_center().text_color(theme::fg_bright()).child(kbd(head)).child("then"))
+                .text_size(theme::text_md())
+                .child(div().flex().gap(px(6.)).items_center().text_color(theme::fg_bright()).child(ui::kbd(head)).child("then"))
                 .children(rows.into_iter().map(|(k, d)| row(k, d)))
                 .child(row("Esc".into(), "Cancel".into()))
                 .into_any_element(),
         )
     }
 
-    // ------------------------------------------------------------------ title bar
+    // ------------------------------------------------------------------ project and repository menu
 
     /// Recent projects other than this one, as the switcher and the start screen list them.
     fn recent_projects(&self, cx: &App) -> Vec<PathBuf> {
@@ -222,155 +240,38 @@ impl Workspace {
         self.settings.recent_folders.iter().filter(|f| f.is_dir() && !is_temp(f) && **f != current).cloned().collect()
     }
 
-    pub(super) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.shell.zen {
-            return None;
-        }
-        let compact = self.shell.stack;
-        let name = if self.has_project { self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { "No folder".into() };
-        let button = |id: &'static str, icon: &'static str, tip: &'static str, on: bool| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(24.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .tooltip(ui::tooltip(tip))
-                .child(ui::small_icon(icon, if on { theme::accent() } else { theme::fg_muted() }))
-        };
-        let find_label = shortcut("FindFile", "⌘P");
-        Some(
-            div()
-                .id("title-bar")
-                .debug_selector(|| "title-bar".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(px(TITLE_H))
-                // The window buttons sit at the left, over the bar.
-                .pl(if window.is_fullscreen() { px(8.) } else { gpui::px(LIGHTS_W) })
-                .pr(px(8.))
-                .bg(self.chrome_bg())
-                .border_b_1()
-                .border_color(self.chrome_border())
-                .text_size(px(12.))
-                .child(button("title-sidebar", "sidebar", "Show or hide the sidebar (⌘B)", self.side_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_sidebar(&ToggleSidebar, w, cx))))
-                .child(
-                    div()
-                        .id("title-project")
-                        .debug_selector(|| "title-project".into())
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(24.))
-                        .px(px(8.))
-                        .min_w_0()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::fg_bright())
-                        .hover(|s| s.bg(theme::hover()))
-                        .tooltip(ui::tooltip("Projects and windows"))
-                        // The click that opens the menu is not an outside click.
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(ui::small_icon("folder", theme::fg_muted()))
-                        .child(div().max_w(px(if compact { 90. } else { 220. })).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                        .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
-                        .on_click(cx.listener(|ws, _, w, cx| {
-                            ws.shell.project_menu = !ws.shell.project_menu;
-                            if !ws.shell.project_menu && ws.cancel_color_input(cx) {
-                                ws.focus_active(w, cx);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div().flex().flex_1().min_w_0().justify_center().child(
-                        div()
-                            .id("title-cmd")
-                            .debug_selector(|| "title-cmd".into())
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .w_full()
-                            .max_w(px(440.))
-                            .min_w_0()
-                            .h(px(24.))
-                            .px(px(8.))
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(theme::border())
-                            .bg(theme::bg_editor())
-                            .text_color(theme::fg_muted())
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(theme::border_input()).text_color(theme::fg_dim()))
-                            .child(ui::small_icon("search", theme::fg_muted()).size(px(12.)))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Go to file or command"))
-                            .when(!compact, |d| d.child(kbd(find_label)))
-                            .on_click(cx.listener(|ws, _, w, cx| ws.open_cmd(CmdMode::Files, "", w, cx))),
-                    ),
-                )
-                .when(!compact, |d| d.child(button("title-split", "split", "Split right (⌘\\)", false).on_click(cx.listener(|ws, _, w, cx| ws.split(true, w, cx)))))
-                .child(button("title-panel", "panel", "Show or hide the output panel (⌘J)", self.output_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_output(&ToggleOutput, w, cx))))
-                .into_any_element(),
-        )
-    }
 
     /// The project switcher: this project, the recent ones, and the ways to open another.
-    pub(super) fn render_project_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_project_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.shell.project_menu || self.shell.zen {
             return None;
         }
         let home = std::env::var("HOME").unwrap_or_default();
-        let heading = |text: &str| div().px(px(10.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(theme::fg_muted()).child(text.to_string());
+        let heading = |text: &str| div().px(px(12.)).pt(px(6.)).pb(px(2.)).text_size(theme::text_sm()).text_color(theme::fg_muted()).child(text.to_string());
         let row = |id: SharedString, icon: &'static str, label: String, detail: String| {
-            div()
-                .id(id.clone())
+            ui::menu_item(id.clone(), true)
                 .debug_selector(move || id.to_string())
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(26.))
-                .px(px(10.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .text_color(theme::fg())
-                .hover(|s| s.bg(theme::hover()))
-                .child(ui::small_icon(icon, theme::fg_muted()))
-                .child(div().flex_none().max_w(px(150.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg_bright()).child(label))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(11.)).text_color(theme::fg_muted()).child(detail))
+                .child(ui::small_icon(icon, theme::fg_dim()))
+                .child(div().flex_none().max_w(px(150.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(detail))
         };
         let name = self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let recent: Vec<PathBuf> = self.recent_projects(cx).into_iter().take(8).collect();
         let (open, new_window) = (shortcut("OpenFolder", "⌘O"), shortcut("OpenFolderNewWindow", "⌘⇧N"));
         let tail = |label: &str, keys: String| (label.to_string(), keys);
         let (open_row, new_row) = (tail("Open folder…", open), tail("New window…", new_window));
-        Some(
-            div()
+        // Placed by an outer box: the kit's scrollbar wraps the menu in one that drops `absolute`,
+        // which put the menu in the window's flow and squeezed everything above it.
+        let menu = ui::menu()
                 .id("project-menu")
                 .debug_selector(|| "project-menu".into())
                 .occlude()
-                .absolute()
-                .top(px(TITLE_H - 4.))
-                .left(if window.is_fullscreen() { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) })
-                .w(px(300.))
-                .max_w(relative(0.96))
-                .flex()
-                .flex_col()
-                .p(px(4.))
-                .bg(theme::bg_popup())
-                .border_1()
-                .border_color(theme::border_input())
-                .rounded(px(8.))
-                .shadow_lg()
-                .text_size(px(12.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .h_auto()
+                .max_h(relative(1.))
+                .id("project-menu-scroll")
+                .overflow_y_scrollbar()
+                .children(self.render_repo_section(cx))
                 .when(self.has_project, |d| d.child(heading("This window")).child(row("project-current".into(), "folder", name, "open now".into())).child(self.render_color_row(cx)))
                 .when(!recent.is_empty(), |d| d.child(heading("Recent projects")))
                 .children(recent.into_iter().enumerate().map(|(i, dir)| {
@@ -381,20 +282,103 @@ impl Workspace {
                         ws.switch_project(dir.clone(), w, cx);
                     }))
                 }))
-                .child(div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(theme::border()))
+                .child(ui::menu_separator())
                 .child(row("project-open".into(), "open", open_row.0, open_row.1).on_click(cx.listener(|ws, _, w, cx| {
                     ws.shell.project_menu = false;
                     ws.open_folder(&OpenFolder, w, cx);
                 })))
+                .child(row("project-add-folder".into(), "new-folder", "Add Folder to Workspace…".into(), String::new()).on_click(cx.listener(|ws, _, w, cx| {
+                    ws.shell.project_menu = false;
+                    ws.add_folder_prompt(w, cx);
+                })))
                 .child(row("project-new-window".into(), "plus", new_row.0, new_row.1).on_click(cx.listener(|ws, _, w, cx| {
                     ws.shell.project_menu = false;
                     ws.pick_folder(true, w, cx);
-                })))
+                })));
+        Some(
+            div()
+                .absolute()
+                .top(px(TOOLBAR_H + 52.))
+                .bottom(px(GAP * 4.))
+                .when(!self.settings.sidebar_right, |d| d.left(px(GAP)))
+                .when(self.settings.sidebar_right, |d| d.right(px(GAP)))
+                .w(px(300.))
+                .max_w(relative(0.96))
+                .flex()
+                .flex_col()
+                .child(menu)
                 .into_any_element(),
         )
     }
 
-    /// The title bar's and status bar's background: the window color mixed in, if there is one.
+    /// The repository menu's part: every repository of the workspace (the one in use checked;
+    /// picking one makes it the one Review, History, pull requests and the terminal use), then
+    /// what the old status bar's branch and sync items did.
+    fn render_repo_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.has_project {
+            return Vec::new();
+        }
+        let heading = |text: &str| div().px(px(12.)).pt(px(6.)).pb(px(2.)).text_size(theme::text_sm()).text_color(theme::fg_muted()).child(text.to_string()).into_any_element();
+        let current = self.git.read(cx).root.clone();
+        let mut out = Vec::new();
+        if self.repos.len() > 1 {
+            out.push(heading("Repositories"));
+            for (i, repo) in self.repos.iter().enumerate() {
+                let r = repo.read(cx);
+                let (root, on) = (r.root.clone(), r.root == current);
+                let sel = format!("repo-item-{}", r.name());
+                out.push(
+                    ui::menu_item(("repo-item", i), true)
+                        .debug_selector(move || sel)
+                        .child(div().flex_none().w(px(12.)).text_color(theme::fg_dim()).child(if on { "✓" } else { "" }))
+                        .child(ui::small_icon("git", theme::fg_dim()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(r.name()))
+                        .child(div().flex_none().max_w(px(120.)).overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(theme::mono_font()).text_size(theme::text_sm()).text_color(theme::fg_muted()).child(r.branch_label()))
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.shell.project_menu = false;
+                            ws.select_repo(&root, w, cx);
+                            if ws.side == Side::History {
+                                ws.show_history(w, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let st = &self.git.read(cx).status;
+        let sync = match (st.behind, st.ahead) {
+            (0, 0) => String::new(),
+            (b, a) => format!("↓{b} ↑{a}"),
+        };
+        let act = |id: &'static str, icon: &'static str, label: &'static str, detail: String, cmd: &'static str, cx: &mut Context<Self>| {
+            ui::menu_item(id, true)
+                .debug_selector(move || id.to_string())
+                .child(ui::small_icon(icon, theme::fg_dim()))
+                .child(div().flex_1().child(label))
+                .child(div().flex_none().font_family(theme::mono_font()).text_size(theme::text_sm()).text_color(theme::fg_muted()).child(detail))
+                .on_click(cx.listener(move |ws, _, w, cx| {
+                    ws.shell.project_menu = false;
+                    if cmd.ends_with(' ') {
+                        ws.open_cmd(CmdMode::Command, cmd, w, cx);
+                    } else {
+                        ws.run_command(cmd, w, cx);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        out.push(heading(&format!("Git: {}", self.git.read(cx).name())));
+        out.push(act("status-branch", "git", "Switch branch…", self.git.read(cx).branch_label(), "checkout ", cx));
+        out.push(act("status-sync", "arrow-down", "Pull", sync, "pull", cx));
+        out.push(act("repo-push", "arrow-up", "Push", String::new(), "push", cx));
+        out.push(act("repo-fetch", "fetch", "Fetch", String::new(), "fetch", cx));
+        out.push(ui::menu_separator().into_any_element());
+        out
+    }
+
+    /// The window's own surface (sidebar, toolbar, the gaps between cards): the window color
+    /// mixed in, if there is one.
     pub(super) fn chrome_bg(&self) -> Hsla {
         match self.shell.color {
             Some(c) => theme::bg_side().blend(Hsla::from(rgb(c)).opacity(TINT)),
@@ -402,11 +386,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn chrome_border(&self) -> Hsla {
-        self.shell.color.map_or(theme::border(), |c| Hsla::from(rgb(c)).opacity(0.6))
-    }
-
-    /// Sets this window's title bar color (None: the theme's) and saves it with the project.
+    /// Sets this window's color (None: the theme's) and saves it with the project.
     pub(super) fn set_window_color(&mut self, color: Option<u32>, cx: &mut Context<Self>) {
         self.shell.color = color;
         self.save_session(cx);
@@ -418,7 +398,6 @@ impl Workspace {
         let before = self.shell.color;
         let input = cx.new(|cx| {
             let mut ed = Editor::new(EditorMode::SingleLine, cx);
-            ed.font_size = 12.;
             ed.placeholder = "#rrggbb".into();
             ed.set_text(&before.map(|c| format!("#{c:06x}")).unwrap_or_else(|| "#".into()), cx);
             let len = ed.buf.len();
@@ -490,7 +469,6 @@ impl Workspace {
                 .justify_center()
                 .size(px(18.))
                 .rounded_full()
-                .cursor_pointer()
                 .border_2()
                 .border_color(if on { theme::fg_bright() } else { gpui::transparent_black() })
                 .tooltip(ui::tooltip_text(tip))
@@ -506,9 +484,9 @@ impl Workspace {
             .flex_wrap()
             .items_center()
             .gap(px(4.))
-            .px(px(10.))
+            .px(px(12.))
             .py(px(4.))
-            .child(div().flex_none().mr(px(4.)).text_color(theme::fg_muted()).text_size(px(11.)).child("Color"))
+            .child(div().flex_none().mr(px(4.)).text_color(theme::fg_muted()).text_size(theme::text_sm()).child("Color"))
             .child(swatch("window-color-none".into(), None, "No color".into()))
             .children(WINDOW_COLORS.iter().map(|(n, c)| swatch(format!("window-color-{n}").into(), Some(*c), format!("{}{}", n[..1].to_uppercase(), &n[1..]))))
             .children(custom.map(|c| swatch("window-color-custom".into(), Some(c), format!("#{c:06x}"))))
@@ -517,13 +495,12 @@ impl Workspace {
                     .id("window-color-other")
                     .debug_selector(|| "window-color-other".into())
                     .flex_none()
-                    .px(px(6.))
-                    .h(px(18.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
+                    .px(px(8.))
+                    .h(theme::h_mini())
+                    .rounded(theme::r_sm())
+                    .text_size(theme::text_sm())
                     .text_color(theme::fg_dim())
-                    .hover(|s| s.bg(theme::hover()))
+                    .hover(|s| s.bg(theme::ghost_hover()))
                     .tooltip(ui::tooltip("Any color: type #rrggbb"))
                     .child("Custom…")
                     .on_click(cx.listener(|ws, _, w, cx| ws.start_color_input(w, cx))),
@@ -537,190 +514,23 @@ impl Workspace {
                     .items_center()
                     .gap(px(6.))
                     .mt(px(2.))
-                    .child(div().flex_1().min_w_0().h(px(24.)).px(px(6.)).flex().items_center().rounded(px(4.)).border_1().border_color(theme::focus_border()).bg(theme::bg_input()).child(input.clone()))
-                    .child(div().flex_none().text_size(px(11.)).text_color(theme::fg_muted()).child("↵ keep · esc cancel"))
+                    .child(ui::field(input.clone(), true).flex_1())
+                    .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::fg_muted()).child("↵ keep · esc cancel"))
             }))
             .into_any_element()
     }
 
-    // ------------------------------------------------------------------ breadcrumb
-
-    /// Under a file's tabs: where it is, and what can be done with it.
-    pub(super) fn render_breadcrumb(&self, id: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ix = self.pane(id)?.active.and_then(|t| self.tab_ix(t))?;
-        let TabKind::Editor(e) = &self.tabs[ix].kind else { return None };
-        let (path, blame, symbol) = {
-            let e = e.read(cx);
-            // The function or type the cursor is in (and what holds it).
-            let symbols = e.symbols();
-            let names: Vec<String> = crate::symbols::around(&symbols, e.cursor_rc().0).iter().rev().take(2).rev().map(|s| s.name.clone()).collect();
-            (e.path.clone()?, e.blame_gutter, names.join(" › "))
-        };
-        let home = std::env::var("HOME").unwrap_or_default();
-        let shown = self.rel(&path, cx).replacen(&home, "~", 1);
-        let segs: Vec<String> = shown.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
-        // The part that is changed against the index, in the repository the file belongs to.
-        let repo = self.repo_for(&path, cx);
-        let (root, rel) = {
-            let r = repo.read(cx);
-            (r.root.clone(), path.strip_prefix(&r.root).ok().map(|p| p.to_string_lossy().to_string()))
-        };
-        let changed = rel.as_ref().is_some_and(|rel| repo.read(cx).status.unstaged.iter().any(|c| c.path == *rel));
-        let can_preview = preview::has_preview(&path);
-        let finding = self.find_on.as_ref().is_some_and(|(p, _)| *p == id);
-
-        // shortcut: the room for the path is estimated by character count, not measured; upgrade if the cut shows.
-        let pane_w = self.pane_bounds.borrow().get(&id).map(|b| b.size.width / gpui::px(1.) / ui::scale()).unwrap_or(f32::MAX);
-        let actions_w = 4. * 26. + if changed { 80. } else { 0. } + if can_preview { 26. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
-        let fits = ((pane_w - actions_w - 30.) / 6.8).max(8.);
-        let cost = |from: usize| segs[from..].iter().map(|s| s.chars().count() + 3).sum::<usize>() as f32;
-        let mut from = 0;
-        while from + 1 < segs.len() && cost(from) > fits {
-            from += 1;
-        }
-        let last = segs.len().saturating_sub(1);
-
-        let action = |name: &'static str, icon: &'static str, tip: &'static str, on: bool| {
-            let key = SharedString::from(format!("{name}-{id}"));
-            div()
-                .id(key.clone())
-                .debug_selector(move || key.to_string())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(22.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .tooltip(ui::tooltip(tip))
-                .child(ui::small_icon(icon, if on { theme::accent() } else { theme::fg_muted() }))
-        };
-        let history_path = path.clone();
-        Some(
-            div()
-                .id(SharedString::from(format!("crumb-{id}")))
-                .debug_selector(move || format!("crumb-{id}"))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.))
-                .h(px(24.))
-                .pl(px(14.))
-                .pr(px(6.))
-                .overflow_hidden()
-                .border_b_1()
-                .border_color(theme::border())
-                .text_size(px(12.))
-                .text_color(theme::fg_muted())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .when(from > 0, |d| d.child("…").child(div().text_color(theme::fg_muted()).child("›")))
-                        .children(segs.iter().enumerate().skip(from).flat_map(|(i, s)| {
-                            let seg = div().child(s.clone()).when(i == last, |d| d.text_color(theme::fg_bright()));
-                            let sep = (i != last).then(|| div().text_color(theme::fg_muted()).child("›"));
-                            [Some(seg), sep]
-                        }).flatten()),
-                )
-                // The current symbol: click to list the file's symbols.
-                .child(
-                    div()
-                        .id(SharedString::from(format!("crumb-symbol-{id}")))
-                        .debug_selector(move || format!("crumb-symbol-{id}"))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(4.))
-                        .max_w(px(260.))
-                        .overflow_hidden()
-                        .when(!symbol.is_empty(), |d| {
-                            d.h(px(22.))
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::hover()))
-                                .tooltip(ui::tooltip("Go to a symbol in this file (⌘⇧O)"))
-                                .child(div().text_color(theme::fg_muted()).child("›"))
-                                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(theme::MONO_FONT).text_size(px(11.)).text_color(theme::fg_bright()).child(symbol.clone()))
-                                .on_click(cx.listener(move |ws, _, w, cx| {
-                                    ws.set_focused_pane(id);
-                                    ws.go_to_symbol(&GoToSymbol, w, cx);
-                                }))
-                        }),
-                )
-                .child(div().flex_1())
-                .when(changed, |d| {
-                    let (root, rel) = (root.clone(), rel.clone().unwrap_or_default());
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("crumb-changes-{id}")))
-                            .debug_selector(move || format!("crumb-changes-{id}"))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(5.))
-                            .h(px(22.))
-                            .px(px(7.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .tooltip(ui::tooltip("Show what changed in this file against the index"))
-                            .child(div().size(px(6.)).rounded_full().bg(theme::git_modified()))
-                            .child("Changes")
-                            .on_click(cx.listener(move |ws, _, w, cx| {
-                                ws.set_focused_pane(id);
-                                if ws.git_root(cx) != root {
-                                    ws.select_repo(&root, w, cx);
-                                }
-                                ws.open_diff(DiffSpec { path: rel.clone(), old_path: None, left: Rev::Index, right: Rev::Working, back: None }, false, w, cx);
-                            })),
-                    )
-                })
-                .when(can_preview, |d| {
-                    d.child(action("crumb-preview", "eye", "Preview in place (⇧⌘V); ⌃⌘V opens it beside", false).on_click(cx.listener(move |ws, _, w, cx| {
-                        ws.set_focused_pane(id);
-                        ws.toggle_preview(&TogglePreview, w, cx);
-                    })))
-                })
-                .child(action("crumb-history", "history", "This file's history", false).on_click(cx.listener(move |ws, _, w, cx| {
-                    ws.handle_request(&Request::FileHistory(history_path.clone()), w, cx);
-                })))
-                .child(action("crumb-blame", "blame", "Blame: who wrote each line (⌥⌘B)", blame).on_click(cx.listener(move |ws, _, w, cx| {
-                    ws.set_focused_pane(id);
-                    ws.toggle_blame(&ToggleBlame, w, cx);
-                })))
-                .child(action("crumb-find", "search", "Find in this file (⌘F)", finding).on_click(cx.listener(move |ws, _, w, cx| {
-                    ws.set_focused_pane(id);
-                    ws.open_find(false, w, cx);
-                })))
-                .into_any_element(),
-        )
-    }
 
     // ------------------------------------------------------------------ start screen
 
     fn start_row(&self, key: &'static str, pane: usize, label: &str, keys: &str, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let sel = format!("start-{key}-{pane}");
-        div()
-            .id(SharedString::from(sel.clone()))
+        ui::row(SharedString::from(sel.clone()), false, false)
             .debug_selector(move || sel.clone())
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(26.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .cursor_pointer()
+            .h(theme::row_h() + px(4.))
             .text_color(theme::fg())
-            .hover(|s| s.bg(theme::hover()))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label.to_string()))
-            .children(keys.split(" or ").filter(|k| !k.is_empty()).map(|k| kbd(k.to_string())))
+            .children(keys.split(" or ").filter(|k| !k.is_empty()).map(|k| ui::kbd(k.to_string())))
             .on_click(cx.listener(move |ws, _, w, cx| {
                 ws.set_focused_pane(pane);
                 act(ws, w, cx);
@@ -732,7 +542,7 @@ impl Workspace {
         let name = self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let branch = self.git.read(cx).branch_label();
         let nothing = if self.panes.len() > 1 { "Nothing is open in this split yet." } else { "Nothing is open yet." };
-        let heading = |text: &str| div().mb(px(6.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_muted()).child(text.to_string());
+        let heading = |text: &str| div().mb(px(6.)).text_size(theme::text_sm()).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_muted()).child(text.to_string());
         let command = format!("{} or :", shortcut("CommandPalette", "⌘;"));
 
         let start = div()
@@ -742,13 +552,39 @@ impl Workspace {
             .min_w(px(220.))
             .child(heading("Start here"))
             .child(self.start_row("file", pane, "Go to file", &shortcut("FindFile", "⌘P"), cx, |ws, w, cx| ws.open_cmd(CmdMode::Files, "", w, cx)))
+            .child(self.start_row("new-file", pane, "New file", &shortcut("NewUntitled", "⌘N"), cx, |ws, w, cx| ws.new_untitled(None, w, cx)))
             .child(self.start_row("command", pane, "Command line", &command, cx, |ws, w, cx| ws.open_cmd(CmdMode::Command, "", w, cx)))
             .child(self.start_row("search", pane, "Search in files", &shortcut("SearchAll", "⇧⌘F"), cx, |ws, w, cx| ws.search_all(&SearchAll, w, cx)))
             .child(self.start_row("git", pane, "Source control", &shortcut("ShowGit", "⌃⇧G"), cx, |ws, w, cx| ws.show_git(&ShowGit, w, cx)))
             .child(self.start_row("terminal", pane, "Terminal in this split", &shortcut("NewTerminal", "⌘T"), cx, |ws, w, cx| ws.open_terminal_view(None, w, cx)))
             .child(self.start_row("split", pane, "Split right", &shortcut("SplitRight", "⌘\\"), cx, |ws, w, cx| ws.split(true, w, cx)))
-            .child(self.start_row("claude", pane, "Ask Claude", &shortcut("OpenClaude", "⌘Esc"), cx, |ws, w, cx| ws.open_agent(false, None, None, w, cx)))
             .child(self.start_row("keys", pane, "Every shortcut", &shortcut("ShowKeysPanel", "⌘K ⌘S"), cx, |ws, w, cx| ws.show_keys_panel(&ShowKeysPanel, w, cx)));
+
+        // What to carry on with: files left recently, then the documents changed last.
+        let root = self.root(cx);
+        let recent: Vec<String> = self.recent.iter().filter(|p| p.starts_with(&root) && p.is_file()).take(4).map(|p| self.rel(p, cx)).collect();
+        let docs: Vec<String> = self.documents(cx).into_iter().filter(|d| !recent.contains(d)).take(5).collect();
+        let list = |title: &str, key: &'static str, rels: Vec<String>, cx: &mut Context<Self>| {
+            let rows: Vec<_> = rels
+                .into_iter()
+                .enumerate()
+                .map(|(ix, rel)| {
+                    let path = root.join(&rel);
+                    ui::row(SharedString::from(format!("start-{key}-{pane}-{ix}")), false, false)
+                        .debug_selector(move || format!("start-{key}-{pane}-{ix}"))
+                        .h(theme::row_h() + px(4.))
+                        .child(ui::file_icon(&rel))
+                        .child(div().flex_none().max_w(relative(0.6)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg()).child(ui::file_name(&rel).to_string()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(ui::file_dir(&rel).to_string()))
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.set_focused_pane(pane);
+                            ws.open_file(path.clone(), None, false, w, cx);
+                        }))
+                })
+                .collect();
+            (!rows.is_empty()).then(|| div().flex().flex_col().w_full().child(heading(title)).children(rows))
+        };
+        let (recent, docs) = (list("Recent files", "recent", recent, cx), list("Documents", "doc", docs, cx));
 
         // Recent projects are on the screen shown before a project is open, not here.
         let sel = format!("start-screen-{pane}");
@@ -756,23 +592,24 @@ impl Workspace {
             .id(SharedString::from(sel.clone()))
             .debug_selector(move || sel.clone())
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .bg(theme::bg_editor())
-            .text_size(px(13.))
+            .text_size(theme::text_lg())
             .text_color(theme::fg_dim())
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .justify_center()
-                    .gap_x(px(40.))
+                    .gap_x(px(32.))
                     .gap_y(px(24.))
                     .w_full()
                     .max_w(px(360.))
+                    .my_auto()
+                    .flex_none()
                     .p(px(24.))
                     .child(
                         div()
@@ -780,9 +617,11 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child("OSKL Code"))
+                            .child(div().text_size(theme::text_2xl()).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child("OSKL Code"))
                             .child(div().child(if branch.is_empty() { format!("{name}. {nothing}") } else { format!("{name}, on {branch}. {nothing}") })),
                     )
+                    .children(recent)
+                    .children(docs)
                     .child(start),
             )
             .into_any_element()

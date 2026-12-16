@@ -99,19 +99,42 @@ pub fn separator(path: &Path, first_line: &str) -> u8 {
     }
 }
 
-/// Where each row starts (a newline inside quotes doesn't end one).
-fn row_starts(b: &[u8]) -> Vec<usize> {
-    let mut out = vec![0];
-    let mut quoted = false;
-    for (i, &c) in b.iter().enumerate() {
-        match c {
-            b'"' => quoted = !quoted,
-            b'\n' if !quoted && i + 1 < b.len() => out.push(i + 1),
-            _ => {}
-        }
+/// Where the cell starting at `from` ends: its separator, its newline, or the end of the text.
+/// Quotes count only around a whole cell (and only when they're closed), so a stray one, as in
+/// `a 5" pipe`, is just a character.
+pub fn cell_end(b: &[u8], from: usize, sep: u8) -> usize {
+    let mut i = quoted_cell(b, from, sep).map_or(from, |(_, close)| close + 1);
+    while i < b.len() && b[i] != sep && b[i] != b'\n' {
+        i += 1;
     }
-    if b.is_empty() {
-        out.clear();
+    i
+}
+
+/// The opening and closing quotes of a quoted cell ("" inside is a quote in the text).
+fn quoted_cell(b: &[u8], from: usize, sep: u8) -> Option<(usize, usize)> {
+    let open = (from..b.len()).find(|&i| b[i] == sep || !matches!(b[i], b' ' | b'\t')).filter(|&i| b[i] == b'"')?;
+    let mut i = open + 1;
+    loop {
+        i += b[i..].iter().position(|c| *c == b'"')?;
+        if b.get(i + 1) != Some(&b'"') {
+            return Some((open, i));
+        }
+        i += 2;
+    }
+}
+
+/// Where each row starts (a newline inside a quoted cell doesn't end one).
+fn row_starts(b: &[u8], sep: u8) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut at_row = true;
+    while i < b.len() {
+        if at_row {
+            out.push(i);
+        }
+        i = cell_end(b, i, sep);
+        at_row = b.get(i) == Some(&b'\n');
+        i += 1;
     }
     out
 }
@@ -119,28 +142,21 @@ fn row_starts(b: &[u8]) -> Vec<usize> {
 /// One row's fields ("" quotes and doubled quotes inside them understood).
 pub fn fields(line: &[u8], sep: u8) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cur: Vec<u8> = Vec::new();
-    let mut quoted = false;
     let mut i = 0;
-    while i < line.len() {
-        let c = line[i];
-        match c {
-            b'"' if quoted && line.get(i + 1) == Some(&b'"') => {
-                cur.push(b'"');
-                i += 1;
-            }
-            b'"' if quoted => quoted = false,
-            b'"' if cur.iter().all(|c| c.is_ascii_whitespace()) => {
-                cur.clear();
-                quoted = true;
-            }
-            c if c == sep && !quoted => out.push(String::from_utf8_lossy(&std::mem::take(&mut cur)).into_owned()),
-            c => cur.push(c),
+    loop {
+        let end = cell_end(line, i, sep);
+        let text = match quoted_cell(line, i, sep) {
+            Some((open, close)) => String::from_utf8_lossy(&line[open + 1..close]).replace("\"\"", "\"") + &String::from_utf8_lossy(&line[close + 1..end]),
+            None => String::from_utf8_lossy(&line[i..end]).into_owned(),
+        };
+        if line.get(end) == Some(&sep) {
+            out.push(text);
+            i = end + 1;
+        } else {
+            out.push(text.trim_end_matches(['\r', '\n']).to_string());
+            return out;
         }
-        i += 1;
     }
-    out.push(String::from_utf8_lossy(&cur).trim_end_matches(['\r', '\n']).to_string());
-    out
 }
 
 impl Sheet {
@@ -162,7 +178,7 @@ impl Sheet {
         let b = text.bytes();
         let first = b.split(|c| *c == b'\n').next().unwrap_or(&[]);
         let sep = separator(path, &String::from_utf8_lossy(first));
-        let starts = row_starts(b);
+        let starts = row_starts(b, sep);
         let mut s = Sheet { name: String::new(), store: Store::Delimited { text, starts, sep }, cols: 0, header: true, widths: Vec::new(), paper: None };
         s.measure();
         Ok(s)
@@ -228,13 +244,17 @@ impl Sheet {
         }
     }
 
-    /// Column count and widths from the first rows (a few hundred: enough, and quick).
+    /// Column count, and each column as wide as its longest cell shown (a CSV's; a spreadsheet
+    /// brings its own widths).
     fn measure(&mut self) {
-        let n = self.rows().min(300);
+        // shortcut: the first 20,000 rows, so a huge file still opens at once; measure rows as
+        // they show if a longer cell further down matters.
+        let n = self.rows().min(if self.header { 20_000 } else { 300 });
         let mut widths: Vec<usize> = Vec::new();
         for i in 0..n {
             for (c, f) in self.row(i).iter().enumerate() {
-                let w = f.chars().count().min(48);
+                // Chinese, Japanese, Korean and emoji take two places.
+                let w: usize = f.chars().take(CELL_MAX + 1).map(|c| if c as u32 >= 0x2E80 { 2 } else { 1 }).sum();
                 if c >= widths.len() {
                     widths.push(w);
                 } else {
@@ -243,7 +263,7 @@ impl Sheet {
             }
         }
         self.cols = widths.len().max(1);
-        self.widths = widths.into_iter().map(|w| (w as f32 * 7.6 + 22.).clamp(48., 380.)).collect();
+        self.widths = widths.into_iter().map(|w| (w as f32 * 7.6 + 22.).max(48.)).collect();
         self.widths.resize(self.cols, 60.);
     }
 
@@ -295,6 +315,12 @@ pub struct TableView {
 impl TableView {
     pub fn new(sheets: Vec<Sheet>, rainbow: bool, cx: &mut Context<Self>) -> TableView {
         TableView { sheets, current: 0, list: UniformListScrollHandle::new(), zoom: 1., rainbow, area: Default::default(), sel: None, sel_end: None, dragging: false, resizing: None, focus: cx.focus_handle(), hx: 0., hx_max: 0., sideways: None, last_scroll: None }
+    }
+
+    /// How far the table can scroll sideways.
+    #[cfg(test)]
+    pub fn max_sideways(&self) -> f32 {
+        self.hx_max
     }
 
     #[cfg(test)]
@@ -434,7 +460,7 @@ impl TableView {
             .h(px(22. * z))
             .border_b_1()
             .border_color(theme::border())
-            .hover(|st| st.bg(theme::hover()))
+            .hover(|st| st.bg(theme::ghost_hover()))
             .child(number_cell(r + if s.header { 0 } else { 1 }, z))
             .children((0..s.cols).map(|c| {
                 let text = cells.get(c).map(|t| cut(t)).unwrap_or_default();
@@ -442,7 +468,7 @@ impl TableView {
                 let on = self.in_range(r, c);
                 let full = cells.get(c).cloned().unwrap_or_default();
                 let cw = s.widths[c] * z;
-                let long = self.sel == Some((r, c)) && self.sel_end.is_none() && (full.contains('\n') || full.chars().count() as f32 * 12.5 * z * 0.62 > cw - 14. * z);
+                let long = self.sel == Some((r, c)) && self.sel_end.is_none() && (full.contains('\n') || full.chars().count() as f32 * 12. * z * 0.62 > cw - 16. * z);
                 div()
                     .relative()
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |t, ev: &gpui::MouseDownEvent, w, cx| t.select(r, c, ev.modifiers.shift, w, cx)))
@@ -460,8 +486,8 @@ impl TableView {
                                 .left_0()
                                 .w(px(cw))
                                 .min_h(px(22. * z))
-                                .px(px(7. * z))
-                                .py(px(3. * z))
+                                .px(px(8. * z))
+                                .py(px(4. * z))
                                 .bg(theme::bg_popup())
                                 .border_1()
                                 .border_color(theme::focus_border())
@@ -476,7 +502,7 @@ impl TableView {
                     .flex()
                     .items_center()
                     .when(numeric, |d| d.justify_end())
-                    .px(px(7. * z))
+                    .px(px(8. * z))
                     .border_r_1()
                     .border_color(theme::border())
                     .overflow_hidden()
@@ -530,7 +556,7 @@ impl TableView {
     /// scrolling down never drifts sideways (Shift + wheel scrolls sideways).
     fn scroll(&mut self, ev: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let d = ev.delta.pixel_delta(window.line_height());
-        let (mut dx, dy) = (d.x / gpui::px(1.), d.y / gpui::px(1.));
+        let (mut dx, dy) = (d.x / px(1.), d.y / px(1.));
         if ev.modifiers.shift && dx == 0. {
             dx = dy;
         }
@@ -681,13 +707,13 @@ fn cut(t: &str) -> String {
 }
 
 fn number_cell(n: usize, z: f32) -> gpui::Div {
-    div().w(px(52. * z)).flex_none().flex().items_center().justify_end().pr(px(8. * z)).border_r_1().border_color(theme::border()).bg(theme::bg_side()).text_color(theme::fg_muted()).child(n.to_string())
+    div().w(px(52. * z)).flex_none().flex().items_center().justify_end().pr(px(8. * z)).border_r_1().border_color(theme::border()).bg(theme::bg_editor()).text_size(theme::text_sm() * z).text_color(theme::fg_muted()).child(n.to_string())
 }
 
 impl Render for TableView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(s) = self.sheets.get(self.current) else {
-            return div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child("Empty");
+            return crate::ui::empty_state("file", "Empty", "Nothing to show in this file.").size_full();
         };
         let z = self.zoom;
         let paper = s.paper.is_some();
@@ -738,8 +764,9 @@ impl Render for TableView {
             .flex_none()
             .h(px(26. * z))
             .border_b_1()
-            .border_color(theme::border_input())
-            .bg(theme::bg_side())
+            .border_color(theme::border())
+            .bg(theme::bg_editor())
+            .text_size(theme::text_sm() * z)
             .child(number_cell(if s.header { 0 } else { 0 }, z).text_color(gpui::transparent_black()))
             .children((0..s.cols).map(|c| {
                 div()
@@ -748,44 +775,34 @@ impl Render for TableView {
                     .flex()
                     .items_center()
                     .when(!s.header, |d| d.justify_center())
-                    .px(px(7. * z))
+                    .px(px(8. * z))
                     .border_r_1()
                     .border_color(theme::border())
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if s.header && self.rainbow { crate::highlight::column_color(c) } else if s.header { theme::fg_bright() } else { theme::fg_muted() })
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if s.header && self.rainbow { crate::highlight::column_color(c) } else { theme::fg_dim() })
                     .child(head_cells.get(c).map(|t| cut(t)).unwrap_or_default())
             }));
         let rows = s.rows().saturating_sub(s.header as usize);
         // A spreadsheet goes on past its last row, empty, like Excel's does.
         let shown_rows = if paper { (rows + 30).max(100) } else { rows };
-        let body = uniform_list("tbl-rows", shown_rows, cx.processor(|t: &mut TableView, range: Range<usize>, _, cx| range.map(|ix| t.render_row(ix, cx)).collect::<Vec<_>>())).track_scroll(&self.list).flex_1();
+        let body = crate::ui::scrolled(uniform_list("tbl-rows", shown_rows, cx.processor(|t: &mut TableView, range: Range<usize>, _, cx| range.map(|ix| t.render_row(ix, cx)).collect::<Vec<_>>())).track_scroll(&self.list).flex_1(), &self.list);
         let _ = &mut *cx;
         let tabs = (self.sheets.len() > 1).then(|| {
-            div().flex().flex_none().gap(px(2.)).px(px(6.)).h(px(28.)).items_center().border_t_1().border_color(theme::border()).bg(theme::bg_side()).children(self.sheets.iter().enumerate().map(|(i, sh)| {
-                let on = i == self.current;
-                div()
-                    .id(SharedString::from(format!("tbl-sheet-{i}")))
+            div().flex().flex_none().gap(px(2.)).px(px(8.)).items_center().border_t_1().border_color(theme::border()).bg(theme::bg_editor()).children(self.sheets.iter().enumerate().map(|(i, sh)| {
+                crate::ui::tab(SharedString::from(format!("tbl-sheet-{i}")), sh.name.clone(), i == self.current)
                     .debug_selector(move || format!("tbl-sheet-{i}"))
-                    .px(px(10.))
-                    .py(px(2.))
-                    .rounded(px(3.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(theme::selected_focused()).text_color(theme::fg_bright()))
-                    .when(!on, |d| d.text_color(theme::fg_dim()).hover(|st| st.bg(theme::hover())))
                     .on_click(cx.listener(move |t, _, _, cx| {
                         t.current = i;
                         cx.notify();
                     }))
-                    .child(sh.name.clone())
             }))
         });
         let area = self.area.clone();
         let me = cx.entity().downgrade();
         // At least as wide as the pane; scrolled sideways no further than its edge.
-        let pane_w = self.area.get().size.width / gpui::px(1.);
+        let pane_w = self.area.get().size.width / px(1.);
         let total_w = total_w.max(pane_w);
         self.hx_max = (total_w - pane_w).max(0.);
         self.hx = self.hx.min(self.hx_max);
@@ -801,7 +818,7 @@ impl Render for TableView {
                     }
                     let z = t.zoom;
                     if let Some(w) = t.sheets.get_mut(t.current).and_then(|s| s.widths.get_mut(c)) {
-                        *w = (w0 + (ev.position.x - x0) / gpui::px(1.) / z).max(16.);
+                        *w = (w0 + (ev.position.x - x0) / px(1.) / z).max(16.);
                     }
                     cx.notify();
                 }
@@ -850,22 +867,22 @@ impl Render for TableView {
                         // A spreadsheet: Excel's look, its own font.
                         div().absolute().top_0().left(px(-hx)).min_w(px(total_w)).w(px(total_w)).h_full().flex().flex_col().bg(theme::c(PAPER)).font_family(".SystemUIFont").child(paper_header).child(body)
                     } else {
-                        div().absolute().top_0().left(px(-hx)).min_w(px(total_w)).w(px(total_w)).h_full().flex().flex_col().font_family(theme::MONO_FONT).text_size(px(12.5 * z)).child(header).child(body)
+                        div().absolute().top_0().left(px(-hx)).min_w(px(total_w)).w(px(total_w)).h_full().flex().flex_col().font_family(theme::mono_font()).text_size(theme::text_md() * z).child(header).child(body)
                     }),
             )
             .children(tabs)
             .child(
                 div()
                     .flex_none()
-                    .h(px(24.))
+                    .h(theme::row_h())
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .gap(px(12.))
                     .border_t_1()
                     .border_color(theme::border())
-                    .text_size(px(11.))
-                    .text_color(theme::fg_dim())
+                    .text_size(theme::text_sm())
+                    .text_color(theme::fg_muted())
                     .child(format!("{} rows × {} columns", group(rows), s.cols))
                     .when((z - 1.).abs() > 0.01, |d| d.child(format!("{}%", (z * 100.).round()))),
             )
@@ -892,9 +909,17 @@ mod tests {
     fn delimited_rows_and_fields() {
         assert_eq!(fields(b"a,\"b, c\",\"say \"\"hi\"\"\",\r\n", b','), ["a", "b, c", "say \"hi\"", ""]);
         let text = "name,note\nAda,\"two\nlines\"\nLinus,x\n";
-        let starts = row_starts(text.as_bytes());
+        let starts = row_starts(text.as_bytes(), b',');
         assert_eq!(starts.len(), 3, "the quoted newline doesn't end the row");
         assert_eq!(fields(&text.as_bytes()[starts[1]..starts[2]], b','), ["Ada", "two\nlines"]);
+        // A stray quote is just a character: the rows and cells after it stay as they are.
+        let text = "a,5\" pipe,b\nc,\"d, e\",f\n\"open,g\n";
+        let starts = row_starts(text.as_bytes(), b',');
+        assert_eq!(starts.len(), 3);
+        assert_eq!(fields(&text.as_bytes()[starts[0]..starts[1]], b','), ["a", "5\" pipe", "b"]);
+        assert_eq!(fields(&text.as_bytes()[starts[1]..starts[2]], b','), ["c", "d, e", "f"]);
+        assert_eq!(fields(&text.as_bytes()[starts[2]..], b','), ["\"open", "g"]);
+        assert!(row_starts(b"", b',').is_empty());
         assert_eq!(separator(Path::new("x.csv"), "a;b;c"), b';');
         assert_eq!(separator(Path::new("x.tsv"), "a,b"), b'\t');
         assert_eq!((column_name(0), column_name(25), column_name(26), column_name(701)), ("A".into(), "Z".into(), "AA".into(), "ZZ".into()));

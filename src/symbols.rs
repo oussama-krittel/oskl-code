@@ -1,5 +1,5 @@
 //! What a file declares (functions, types, methods, headings), read with tree-sitter: for
-//! "Go to symbol in file" (⌘⇧O, or @ in the file finder) and the breadcrumb's current symbol.
+//! "Go to symbol in file" (⌘⇧O, or @ in the file finder) and the mode line's current symbol.
 //! Languages without a grammar here (Markdown, CSS, HTML, YAML, TOML, JSON) are read line by line.
 
 use crate::editor::Editor;
@@ -608,6 +608,31 @@ pub fn around(symbols: &[Symbol], row: usize) -> Vec<&Symbol> {
     symbols.iter().filter(|s| s.row <= row && row <= s.end_row).collect()
 }
 
+/// The declarations whose first line has scrolled off the top (sticky scroll), outermost first, at
+/// most `max`. `top(n)` is the file row `n` lines below the first one on screen: the lines pinned
+/// cover those, so the declarations are the ones around the row that stays visible below them.
+pub fn pinned<'a>(symbols: &'a [Symbol], top: impl Fn(usize) -> usize, max: usize) -> Vec<&'a Symbol> {
+    let above = |n: usize| {
+        let row = top(n);
+        let mut out: Vec<&Symbol> = Vec::new();
+        for s in symbols.iter().filter(|s| s.row < row && row <= s.end_row) {
+            if out.last().is_none_or(|l| l.row != s.row) {
+                out.push(s);
+            }
+        }
+        out
+    };
+    for n in 0..max {
+        let found = above(n);
+        if found.len() <= n {
+            return found;
+        }
+    }
+    let found = above(max);
+    let skip = found.len().saturating_sub(max);
+    found.into_iter().skip(skip).collect()
+}
+
 /// A buffer's symbols, read again only when its text changed.
 #[derive(Default)]
 pub struct Cache(RefCell<Option<(u64, usize, Arc<Vec<Symbol>>)>>);
@@ -631,6 +656,20 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sticky_lines_are_the_declarations_scrolled_off_above() {
+        let text = "impl Cart {\n    fn add(&self) {\n        let a = 1;\n        let b = 2;\n        let c = 3;\n    }\n    fn total(&self) {\n        1\n    }\n}\nfn after() {}\n";
+        let symbols = of(Path::new("a.rs"), text);
+        let rows = |first: usize, max: usize| pinned(&symbols, |n| first + n, max).iter().map(|s| s.row).collect::<Vec<_>>();
+        assert_eq!(rows(0, 3), Vec::<usize>::new(), "the first line shows its own declaration");
+        // Line 3 is the first on screen: `impl` and `fn add` are above it. They cover rows 3 and 4,
+        // which are still inside `add`.
+        assert_eq!(rows(3, 3), [0, 1]);
+        assert_eq!(rows(3, 1), [1], "only the innermost when one line is allowed");
+        assert_eq!(rows(5, 3), [0], "the closing line of `add` is covered by `impl` alone");
+        assert_eq!(rows(10, 3), Vec::<usize>::new());
+    }
 
     fn names(path: &str, text: &str) -> Vec<(String, &'static str, usize)> {
         of(Path::new(path), text).into_iter().map(|s| (s.name, s.kind, s.row)).collect()

@@ -421,7 +421,7 @@ impl Render for PdfView {
             self.relayout();
         }
         if let Some(e) = &self.error {
-            return div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child(format!("Can't show this PDF: {e}."));
+            return crate::ui::empty_state("file", "Can't show this PDF", format!("{e}.")).size_full();
         }
         let area = self.area.clone();
         let first = self.list.logical_scroll_top().item_ix + 1;
@@ -431,7 +431,7 @@ impl Render for PdfView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::c(0x3a3d41))
+            .bg(theme::bg_side())
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|v, ev: &gpui::MouseDownEvent, _, cx| v.press(ev, cx)))
             .on_mouse_move(cx.listener(|v, ev: &gpui::MouseMoveEvent, _, cx| v.drag(ev, cx)))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|v, _, _, _| v.dragging = false))
@@ -456,21 +456,22 @@ impl Render for PdfView {
                         .left_0()
                         .size_full(),
                     )
-                    .child(list(self.list.clone(), cx.processor(|v: &mut PdfView, ix: usize, _, cx| v.render_page(ix, cx))).size_full()),
+                    .child(list(self.list.clone(), cx.processor(|v: &mut PdfView, ix: usize, _, cx| v.render_page(ix, cx))).size_full())
+                    .child(crate::ui::scrollbar(&self.list)),
             )
             .child(
                 div()
                     .flex_none()
-                    .h(px(24.))
+                    .h(theme::row_h())
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .gap(px(12.))
                     .border_t_1()
                     .border_color(theme::border())
                     .bg(theme::bg_editor())
-                    .text_size(px(11.))
-                    .text_color(theme::fg_dim())
+                    .text_size(theme::text_sm())
+                    .text_color(theme::fg_muted())
                     .child(format!("Page {} of {}", first.min(self.sizes.len()), self.sizes.len()))
                     .when((self.zoom - 1.).abs() > 0.01, |d| d.child(format!("{}%", (self.zoom * 100.).round()))),
             )

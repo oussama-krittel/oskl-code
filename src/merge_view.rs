@@ -4,8 +4,10 @@
 use crate::buffer::{Buffer, Conflict};
 use crate::editor::Editor;
 use crate::request::Request;
+use crate::ui::px;
 use crate::{theme, ui};
 use gpui::prelude::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui::*;
 use std::path::PathBuf;
 
@@ -41,11 +43,9 @@ pub struct MergeView {
 impl EventEmitter<Request> for MergeView {}
 
 impl MergeView {
-    pub fn new(path: PathBuf, rel: String, root: PathBuf, font_size: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: PathBuf, rel: String, root: PathBuf, cx: &mut Context<Self>) -> Self {
         let result = cx.new(|cx| {
-            let mut ed = Editor::open(path.clone(), Some(root), cx);
-            ed.font_size = font_size;
-            ed
+            Editor::open(path.clone(), Some(root), cx)
         });
         let snapshot = result.read(cx).text();
         let buf = Buffer::new(&snapshot);
@@ -177,22 +177,13 @@ impl MergeView {
     }
 
     fn side(&self, incoming: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, label, head) = if incoming {
-            ("Incoming", self.incoming_label.clone(), theme::ca(0x3794ff4d))
-        } else {
-            ("Current", self.current_label.clone(), theme::ca(0x2ea0434d))
-        };
+        let (title, label) = if incoming { ("Incoming", self.incoming_label.clone()) } else { ("Current", self.current_label.clone()) };
         let cards = self.blocks.iter().enumerate().map(|(ix, b)| {
             let ch = self.choices[ix];
             let on = if incoming { ch.incoming } else { ch.current };
             let text = if incoming { &b.theirs } else { &b.ours };
-            div()
-                .flex()
-                .flex_col()
+            ui::card()
                 .mb(px(8.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(theme::border())
                 .child(
                     div()
                         .id(SharedString::from(format!("merge-{incoming}-{ix}")))
@@ -200,31 +191,20 @@ impl MergeView {
                         .items_center()
                         .gap(px(6.))
                         .px(px(8.))
-                        .h(px(24.))
-                        .bg(head)
-                        .cursor_pointer()
+                        .h(theme::h_bar())
+                        .bg(theme::bg_card_head())
                         .on_click(cx.listener(move |v, _, _, cx| v.toggle(ix, incoming, cx)))
-                        .child(
-                            div()
-                                .size(px(13.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(2.))
-                                .border_1()
-                                .border_color(theme::fg_dim())
-                                .when(on, |d| d.bg(theme::accent()).text_color(theme::on(theme::accent())).child("✓")),
-                        )
+                        .child(ui::check(on))
                         .child(if incoming { "Accept Incoming" } else { "Accept Current" })
                         .child(div().flex_1())
-                        .child(div().text_color(theme::fg_muted()).child(format!("conflict {}", ix + 1))),
+                        .child(ui::count(format!("conflict {}", ix + 1))),
                 )
                 .child(
                     div()
                         .p(px(8.))
-                        .font_family(theme::MONO_FONT)
-                        .text_size(px(11.5))
-                        .children(text.trim_end_matches('\n').split('\n').map(|l| div().min_h(px(17.)).whitespace_nowrap().child(l.replace('\t', "    ")))),
+                        .font_family(theme::mono_font())
+                        .text_size(gpui::px(11.5))
+                        .children(text.trim_end_matches('\n').split('\n').map(|l| div().min_h(gpui::px(17.)).whitespace_nowrap().child(l.replace('\t', "    ")))),
                 )
         });
         div()
@@ -233,15 +213,9 @@ impl MergeView {
             .flex_1()
             .min_w_0()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                ui::bar()
                     .gap(px(6.))
-                    .px(px(10.))
-                    .h(px(26.))
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(div().text_color(theme::fg_bright()).child(title))
+                    .child(div().text_color(theme::fg_bright()).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_color(theme::fg_muted()).overflow_hidden().whitespace_nowrap().child(label)),
             )
             .child(
@@ -249,7 +223,7 @@ impl MergeView {
                     .id(if incoming { "merge-incoming" } else { "merge-current" })
                     .flex_1()
                     .min_h_0()
-                    .overflow_scroll()
+                    .overflow_scrollbar()
                     .p(px(8.))
                     .children(cards),
             )
@@ -270,17 +244,7 @@ impl Render for MergeView {
             e.buf.text().lines().filter(|l| l.starts_with("<<<<<<<")).count()
         };
         let button = |id: &'static str, label: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .px(px(10.))
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .rounded(px(3.))
-                .cursor_pointer()
-                .when(primary, |d| d.bg(theme::accent()).text_color(theme::on(theme::accent())).hover(|s| s.bg(theme::accent_hover())))
-                .when(!primary, |d| d.border_1().border_color(theme::border_input()).hover(|s| s.bg(theme::hover())))
-                .child(label)
+            ui::button(id, label, None, if primary { ui::Btn::Primary } else { ui::Btn::Secondary }).h(theme::row_h()).px(px(8.))
         };
         div()
             .track_focus(&self.focus)
@@ -288,27 +252,23 @@ impl Render for MergeView {
             .flex()
             .flex_col()
             .bg(theme::bg_editor())
-            .text_size(px(12.))
+            .text_size(theme::text_md())
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                ui::bar()
+                    .h(crate::theme::h_header())
                     .gap(px(8.))
-                    .px(px(10.))
-                    .h(px(34.))
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(div().text_color(theme::fg_bright()).child(self.rel.clone()))
-                    .child(div().text_color(theme::fg_muted()).child(if left == 0 {
-                        "no conflicts left".to_string()
+                    .child(ui::file_icon(ui::file_name(&self.rel)))
+                    .child(div().font_family(theme::mono_font()).text_color(theme::fg()).child(self.rel.clone()))
+                    .child(if left == 0 {
+                        ui::pill("No conflicts left", theme::success()).into_any_element()
                     } else {
-                        format!("{resolved} of {} ticked · {left} left in result", self.blocks.len())
-                    }))
+                        ui::pill(format!("{resolved} of {} ticked · {left} left in result", self.blocks.len()), theme::warning()).into_any_element()
+                    })
                     .child(div().flex_1())
-                    .child(button("merge-all-incoming", "Take all Incoming", false).on_click(cx.listener(|v, _, _, cx| v.take_all(true, cx))))
-                    .child(button("merge-all-current", "Take all Current", false).on_click(cx.listener(|v, _, _, cx| v.take_all(false, cx))))
-                    .child(button("merge-reset", "Reset", false).on_click(cx.listener(|v, _, _, cx| v.reset(cx))))
-                    .child(button("merge-accept", "Accept Merge", true).on_click(cx.listener(|v, _, _, cx| v.accept(cx)))),
+                    .child(button("merge-all-incoming", "Take all Incoming", false).tooltip(ui::tooltip("Use the incoming side for every conflict")).on_click(cx.listener(|v, _, _, cx| v.take_all(true, cx))))
+                    .child(button("merge-all-current", "Take all Current", false).tooltip(ui::tooltip("Use the current side for every conflict")).on_click(cx.listener(|v, _, _, cx| v.take_all(false, cx))))
+                    .child(button("merge-reset", "Reset", false).tooltip(ui::tooltip("Start over: nothing ticked, and your edits to the result are dropped")).on_click(cx.listener(|v, _, _, cx| v.reset(cx))))
+                    .child(button("merge-accept", "Accept merge", true).tooltip(ui::tooltip("Save the result and mark the file resolved")).on_click(cx.listener(|v, _, _, cx| v.accept(cx)))),
             )
             .child(
                 div()
@@ -316,20 +276,15 @@ impl Render for MergeView {
                     .flex_1()
                     .min_h_0()
                     .child(self.side(true, cx))
-                    .child(div().w(px(1.)).bg(theme::border()))
+                    .child(div().w(gpui::px(1.)).bg(theme::border()))
                     .child(self.side(false, cx)),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px(px(10.))
-                    .h(px(26.))
+                ui::bar()
+                    .gap(px(8.))
                     .border_t_1()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(div().text_color(theme::fg_bright()).child("Result"))
-                    .child(div().pl(px(8.)).text_color(theme::fg_muted()).child("editable · F7 next conflict")),
+                    .child(div().text_color(theme::fg_bright()).font_weight(FontWeight::SEMIBOLD).child("Result"))
+                    .child(div().text_color(theme::fg_muted()).child("editable · F7 next conflict")),
             )
             .child(div().flex_1().min_h_0().child(self.result.clone()))
     }

@@ -4,26 +4,44 @@
 //! the window, and an open connection costs little: a socket and a small buffer. Results are
 //! capped (`MAX_ROWS`, `MAX_CELL`) so a big table never fills memory.
 
+pub mod activity;
+pub mod backup;
+pub mod compare;
 pub mod compass;
+pub mod copy;
+pub mod ddl;
+pub mod diagram;
 
 /// A MongoDB value as the views show it.
 pub fn compass_tree(v: &mongodb::bson::Bson) -> Tree {
     mongo::tree(v)
 }
 pub mod engine;
+pub mod export;
+pub mod format;
+pub mod import;
+pub mod known;
 mod mongo;
 mod mssql;
+mod mysql;
 mod pg;
+pub mod plan;
 mod rabbit;
 mod redisdb;
+pub mod redis_tools;
+pub mod sql;
+mod sqlite;
+pub mod ssh;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// The most rows a result keeps (a page of a table is far fewer).
 pub const MAX_ROWS: usize = 1000;
-/// The longest a cell's text is kept (longer values end with "…").
+/// The longest a cell's text is drawn (longer values end with "…"); copying and the detail view have the whole value.
 pub const MAX_CELL: usize = 2000;
+/// The longest a value is kept (longer ones end with "…").
+pub const MAX_VALUE: usize = 1_000_000;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
 pub enum Kind {
@@ -33,10 +51,17 @@ pub enum Kind {
     MongoDb,
     Redis,
     RabbitMq,
+    MySql,
+    Sqlite,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Postgres, Kind::SqlServer, Kind::MongoDb, Kind::Redis, Kind::RabbitMq];
+    pub const ALL: [Kind; 7] = [Kind::Postgres, Kind::MySql, Kind::SqlServer, Kind::Sqlite, Kind::MongoDb, Kind::Redis, Kind::RabbitMq];
+
+    /// Tables edited, filtered and queried with SQL.
+    pub fn is_sql(self) -> bool {
+        matches!(self, Kind::Postgres | Kind::SqlServer | Kind::MySql | Kind::Sqlite)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -45,6 +70,8 @@ impl Kind {
             Kind::MongoDb => "MongoDB",
             Kind::Redis => "Redis",
             Kind::RabbitMq => "RabbitMQ",
+            Kind::MySql => "MySQL",
+            Kind::Sqlite => "SQLite",
         }
     }
 
@@ -55,6 +82,8 @@ impl Kind {
             Kind::MongoDb => "mongodb",
             Kind::Redis => "redis",
             Kind::RabbitMq => "rabbitmq",
+            Kind::MySql => "mysql",
+            Kind::Sqlite => "sqlite",
         }
     }
 
@@ -65,6 +94,8 @@ impl Kind {
             Kind::MongoDb => 27017,
             Kind::Redis => 6379,
             Kind::RabbitMq => 15672,
+            Kind::MySql => 3306,
+            Kind::Sqlite => 0,
         }
     }
 
@@ -73,12 +104,14 @@ impl Kind {
             Kind::Postgres => "postgres",
             Kind::SqlServer => "sa",
             Kind::RabbitMq => "guest",
-            Kind::MongoDb | Kind::Redis => "",
+            Kind::MySql => "root",
+            Kind::MongoDb | Kind::Redis | Kind::Sqlite => "",
         }
     }
 
     /// The database field's default: PostgreSQL's database, SQL Server's, MongoDB's
-    /// authentication database, Redis's number, RabbitMQ's virtual host.
+    /// authentication database, Redis's number, RabbitMQ's virtual host; MySQL's starts empty,
+    /// SQLite's is the file.
     pub fn default_database(self) -> &'static str {
         match self {
             Kind::Postgres => "postgres",
@@ -86,6 +119,7 @@ impl Kind {
             Kind::MongoDb => "admin",
             Kind::Redis => "0",
             Kind::RabbitMq => "/",
+            Kind::MySql | Kind::Sqlite => "",
         }
     }
 
@@ -97,6 +131,8 @@ impl Kind {
             Kind::MongoDb => 0x4faa41,
             Kind::Redis => 0xe8473a,
             Kind::RabbitMq => 0xff7a1a,
+            Kind::MySql => 0x00a0c6,
+            Kind::Sqlite => 0x4a9fd8,
         }
     }
 }
@@ -126,7 +162,23 @@ pub struct Conn {
     pub use_url: bool,
     /// MongoDB: talk to this server only, not the rest of its replica set.
     pub direct: bool,
+    /// A color for the tab and header ("red" for production…); empty: none.
+    pub color: String,
+    /// No edits, no queries that change data.
+    pub read_only: bool,
+    /// Reach the server through an SSH tunnel (the system's ssh) via this host; empty: none.
+    pub ssh_host: String,
+    /// 0: ssh's default (22).
+    pub ssh_port: u16,
+    pub ssh_user: String,
+    /// The private key's file; empty: ssh's own choice.
+    pub ssh_key: String,
+    /// A file with the CA certificate the server's is checked against (PostgreSQL, MySQL, SQL Server, MongoDB).
+    pub ca_file: String,
 }
+
+/// The colors a connection can be marked with: (id, rgb).
+pub const COLORS: [(&str, u32); 6] = [("red", 0xe5484d), ("orange", 0xf0883e), ("yellow", 0xd9b13b), ("green", 0x46a758), ("blue", 0x4c8dff), ("purple", 0x9b6dff)];
 
 impl Conn {
     pub fn new(kind: Kind) -> Conn {
@@ -141,6 +193,11 @@ impl Conn {
         }
     }
 
+    /// Its mark's color.
+    pub fn mark(&self) -> Option<u32> {
+        COLORS.iter().find(|(id, _)| *id == self.color).map(|(_, rgb)| *rgb)
+    }
+
     /// The name shown: its own, else where it points.
     pub fn title(&self) -> String {
         if !self.name.trim().is_empty() {
@@ -148,6 +205,9 @@ impl Conn {
         }
         if self.use_url {
             return format!("{} connection", self.kind.label());
+        }
+        if self.kind == Kind::Sqlite {
+            return std::path::Path::new(&self.database).file_name().map_or_else(|| "SQLite".into(), |n| n.to_string_lossy().into_owned());
         }
         format!("{}@{}:{}", if self.user.is_empty() { self.kind.id() } else { &self.user }, self.host, self.port)
     }
@@ -225,8 +285,31 @@ pub fn delete(id: &str) -> Result<(), String> {
     all.retain(|c| c.id != id);
     save_all(&all)?;
     set_secret(id, "").ok();
+    known::forget(id);
     engine::forget(id);
     Ok(())
+}
+
+/// A SQLite database file: its name says it may be one, its first bytes that it is.
+pub fn is_sqlite_file(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let named = path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3" | "db3"));
+    let mut head = [0u8; 16];
+    named && std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
+}
+
+/// The id of the saved connection to a SQLite file: the one there is, or a new one named after the file.
+pub fn connection_for_sqlite_file(path: &std::path::Path, project: Option<PathBuf>) -> Result<String, String> {
+    let same = |a: &std::path::Path, b: &std::path::Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
+    if let Some(c) = load().into_iter().find(|c| c.kind == Kind::Sqlite && !c.use_url && same(std::path::Path::new(&c.database), path)) {
+        return Ok(c.id);
+    }
+    let mut c = Conn::new(Kind::Sqlite);
+    c.name = path.file_name().map_or_else(|| "SQLite".into(), |n| n.to_string_lossy().into_owned());
+    c.database = path.to_string_lossy().into_owned();
+    c.project = project;
+    save(&c, None)?;
+    Ok(c.id)
 }
 
 // ---------------------------------------------------------------- Keychain
@@ -420,6 +503,12 @@ impl NodeKind {
     }
 }
 
+/// A SQL type name as short as people write it (`character varying(40)` is `varchar(40)`).
+pub fn short_type(t: &str) -> String {
+    const SHORT: [(&str, &str); 7] = [("character varying", "varchar"), ("timestamp with time zone", "timestamptz"), ("timestamp without time zone", "timestamp"), ("time with time zone", "timetz"), ("time without time zone", "time"), ("double precision", "float8"), ("character", "char")];
+    SHORT.iter().find(|(long, _)| t.starts_with(long)).map_or_else(|| t.to_string(), |(long, short)| format!("{short}{}", &t[long.len()..]))
+}
+
 /// A result: columns and rows of text (None is NULL), capped.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grid {
@@ -431,6 +520,8 @@ pub struct Grid {
     pub note: String,
     /// MongoDB: each row's whole document, with its values' types.
     pub trees: Option<Vec<Tree>>,
+    /// SQL: each column's type, when the engine told (empty when it didn't).
+    pub types: Vec<String>,
 }
 
 /// A document's value with its type, to show it as MongoDB tools do.
@@ -610,7 +701,9 @@ impl Grid {
 
     /// Adds a row unless the result is full (then it's only counted as more).
     pub fn push(&mut self, row: Vec<Option<String>>) -> bool {
-        if self.rows.len() >= MAX_ROWS {
+        // Whole values are kept (up to MAX_VALUE each): a result of huge ones stops at 256 MB.
+        let size = |r: &[Option<String>]| r.iter().flatten().map(String::len).sum::<usize>();
+        if self.rows.len() >= MAX_ROWS || (size(&row) > 100_000 && self.rows.iter().map(|r| size(r)).sum::<usize>() + size(&row) > 256 << 20) {
             self.more = true;
             return false;
         }
@@ -628,11 +721,11 @@ impl Grid {
     }
 }
 
-/// A cell's text, cut at `MAX_CELL`.
+/// A cell's text, cut at `MAX_VALUE` (what is drawn is cut shorter, at `MAX_CELL`).
 pub fn cell(s: impl Into<String>) -> Option<String> {
     let mut s: String = s.into();
-    if s.len() > MAX_CELL {
-        let mut cut = MAX_CELL;
+    if s.len() > MAX_VALUE {
+        let mut cut = MAX_VALUE;
         while !s.is_char_boundary(cut) {
             cut -= 1;
         }
@@ -663,6 +756,8 @@ pub struct PageSpec {
     pub sort: Option<(String, bool)>,
     /// MongoDB: a find from the query bar (instead of `search`).
     pub mongo: Option<FindQuery>,
+    /// SQL: a condition typed in the WHERE box.
+    pub filter: String,
 }
 
 /// MongoDB Compass's query bar, as typed (the shell's syntax; empty fields are left out).
@@ -715,6 +810,14 @@ pub fn starter_query(kind: Kind, path: &[String]) -> String {
         },
         Kind::MongoDb if path.len() == 2 => format!("db.{}.find({{}}).limit(100)", mongo::shell_name(&name)),
         Kind::MongoDb => "db.getCollectionNames()".into(),
+        Kind::MySql => match path {
+            [db, table] => format!("SELECT *\nFROM {}.{}\nLIMIT 100;", sql::ident(kind, db), sql::ident(kind, table)),
+            _ => "SELECT 1;".into(),
+        },
+        Kind::Sqlite => match path {
+            [db, table] => format!("SELECT *\nFROM {}.{}\nLIMIT 100;", sql::ident(kind, db), sql::ident(kind, table)),
+            _ => "SELECT 1;".into(),
+        },
         Kind::Redis if path.len() == 2 => format!("TYPE {}\nTTL {}", redisdb::quote(&name), redisdb::quote(&name)),
         Kind::Redis => "INFO keyspace".into(),
         Kind::RabbitMq => match path {
@@ -728,6 +831,13 @@ pub fn starter_query(kind: Kind, path: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_types_are_written_short() {
+        assert_eq!(short_type("character varying(40)"), "varchar(40)");
+        assert_eq!(short_type("timestamp with time zone"), "timestamptz");
+        assert_eq!(short_type("integer"), "integer");
+    }
 
     #[test]
     fn connections_are_saved_without_their_passwords() {
@@ -749,6 +859,37 @@ mod tests {
     }
 
     #[test]
+    fn a_sqlite_file_opens_as_a_connection() {
+        let dir = std::env::temp_dir().join(format!("oskl-sqlite-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (real, text, wrong_name) = (dir.join("shop.sqlite3"), dir.join("notes.db"), dir.join("shop.txt"));
+        let mut header = b"SQLite format 3\0".to_vec();
+        header.extend([0u8; 100]);
+        std::fs::write(&real, &header).unwrap();
+        std::fs::write(&wrong_name, &header).unwrap();
+        std::fs::write(&text, "just some notes, long enough to have 16 bytes").unwrap();
+        assert!(is_sqlite_file(&real));
+        assert!(!is_sqlite_file(&text), "a .db that isn't SQLite stays text");
+        assert!(!is_sqlite_file(&wrong_name), "only its extensions");
+        let id = connection_for_sqlite_file(&real, None).unwrap();
+        let saved = load();
+        assert_eq!((saved.len(), saved[0].kind, saved[0].name.as_str(), saved[0].database.as_str()), (1, Kind::Sqlite, "shop.sqlite3", real.to_str().unwrap()));
+        assert_eq!(connection_for_sqlite_file(&real, None).unwrap(), id, "the connection there is used again");
+        assert_eq!(load().len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn old_saved_connections_still_load() {
+        let old = r#"[{"id":"a","name":"Old","kind":"Postgres","host":"h","port":5432,"user":"u","database":"d","tls":true}]"#;
+        let c: Vec<Conn> = serde_json::from_str(old).unwrap();
+        assert_eq!((c[0].read_only, c[0].color.as_str(), c[0].ssh_host.as_str(), c[0].mark()), (false, "", "", None));
+        let mut red = c[0].clone();
+        red.color = "red".into();
+        assert!(red.mark().is_some());
+    }
+
+    #[test]
     fn grids_are_capped() {
         let mut g = Grid::default();
         for i in 0..MAX_ROWS + 5 {
@@ -756,8 +897,9 @@ mod tests {
         }
         assert_eq!(g.rows.len(), MAX_ROWS);
         assert!(g.more);
-        let long = cell("x".repeat(MAX_CELL + 10)).unwrap();
-        assert!(long.ends_with('…') && long.len() <= MAX_CELL + 3);
+        assert_eq!(cell("x".repeat(MAX_CELL + 10)).unwrap().len(), MAX_CELL + 10, "a long value is kept whole; only drawing cuts it");
+        let long = cell("x".repeat(MAX_VALUE + 10)).unwrap();
+        assert!(long.ends_with('…') && long.len() <= MAX_VALUE + 3);
     }
 }
 
@@ -1032,6 +1174,7 @@ mod live_memory {
                 Kind::MongoDb => vec!["admin".to_string()],
                 Kind::Redis => vec!["db0".to_string()],
                 Kind::RabbitMq => vec!["Queues".to_string()],
+                _ => vec![],
             };
             wait(engine::run(engine::children(c.clone(), vec![]))).unwrap();
             wait(engine::run(engine::children(c.clone(), path))).unwrap();

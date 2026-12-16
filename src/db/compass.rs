@@ -866,7 +866,7 @@ pub fn typed_value(text: &str, ty: &str) -> Result<Bson, String> {
             }
             Bson::Binary(Binary { subtype: BinarySubtype::UuidOld, bytes: b })
         }
-        "Binary" => Bson::Binary(Binary { subtype: BinarySubtype::Generic, bytes: base64_decode(t).ok_or_else(|| bad("base64"))? }),
+        "Binary" => Bson::Binary(Binary { subtype: BinarySubtype::Generic, bytes: crate::util::unbase64(t).ok_or_else(|| bad("base64"))? }),
         "Code" => Bson::JavaScriptCode(text.to_string()),
         "BSONSymbol" => Bson::Symbol(text.to_string()),
         "BSONRegExp" => {
@@ -891,27 +891,6 @@ pub fn typed_value(text: &str, ty: &str) -> Result<Bson, String> {
     })
 }
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut buf, mut bits) = (0u32, 0);
-    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        } as u32;
-        buf = buf << 6 | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    Some(out)
-}
 
 /// A whole document typed as text: Extended JSON (as the JSON view shows it) or the shell's syntax.
 pub fn parse_document(text: &str) -> Result<Document, String> {

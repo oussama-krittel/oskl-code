@@ -129,22 +129,11 @@ impl Editor {
             _ => format!("Changed, was {old} {}", if old == 1 { "line" } else { "lines" }),
         };
         let button = |id: &'static str, icon: &'static str, label: &'static str, tip: &'static str| {
-            div()
-                .id(id)
+            crate::ui::button(id, label, Some(icon), crate::ui::Btn::Ghost)
                 .debug_selector(move || id.into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.))
-                .h(px(22.))
-                .px(px(7.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .text_color(theme::fg())
-                .hover(|s| s.bg(theme::hover()))
+                .h(theme::row_h())
+                .px(crate::ui::px(8.))
                 .tooltip(crate::ui::tooltip(tip))
-                .child(crate::ui::small_icon(icon, theme::fg_dim()))
-                .child(label)
         };
         // A run of lines under the title: removed ones struck through, added ones plain.
         let lines = |id: &'static str, text: &[String], total: usize, sign: &'static str, sign_color: Hsla, bg: Hsla, removed: bool| {
@@ -153,22 +142,22 @@ impl Editor {
                 .debug_selector(move || id.into())
                 .flex()
                 .flex_col()
-                .pb(px(4.))
-                .font_family(theme::MONO_FONT)
-                .text_size(px(self.font_size.max(10.)))
+                .pb(crate::ui::px(4.))
+                .font_family(theme::mono_font())
+                .text_size(px(self.text_px().max(10.)))
                 .children(text.iter().take(SHOWN).map(|l| {
                     let shown = if l.is_empty() { " ".to_string() } else { l.replace('\t', "    ") };
                     div()
                         .flex()
-                        .gap(px(8.))
-                        .px(px(10.))
+                        .gap(crate::ui::px(8.))
+                        .px(crate::ui::px(12.))
                         .bg(bg)
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .child(div().flex_none().text_color(sign_color).child(sign))
                         .child(div().min_w_0().overflow_hidden().when(removed, |d| d.text_color(theme::fg_dim()).line_through()).child(shown))
                 }))
-                .when(total > SHOWN, |d| d.child(div().px(px(10.)).text_color(theme::fg_muted()).child(format!("… and {} more", total - SHOWN))))
+                .when(total > SHOWN, |d| d.child(div().px(crate::ui::px(12.)).text_color(theme::fg_muted()).child(format!("… and {} more", total - SHOWN))))
         };
         Some(
             deferred(
@@ -182,12 +171,12 @@ impl Editor {
                         .flex()
                         .bg(theme::bg_popup())
                         .border_1()
-                        .border_color(theme::border_input())
-                        .rounded(px(6.))
+                        .border_color(theme::border())
+                        .rounded(theme::r_lg())
                         .overflow_hidden()
                         .shadow_lg()
-                        .font_family(theme::UI_FONT)
-                        .text_size(px(12.))
+                        .font_family(theme::ui_font())
+                        .text_size(theme::text_md())
                         .text_color(theme::fg())
                         .child(div().w(px(3.)).flex_none().bg(theme::gutter_modified()))
                         .child(div().flex().flex_col().flex_1().min_w_0().child(
@@ -195,10 +184,10 @@ impl Editor {
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(px(4.))
-                                .py(px(3.))
-                                .pl(px(10.))
-                                .pr(px(4.))
+                                .gap(crate::ui::px(2.))
+                                .py(crate::ui::px(2.))
+                                .pl(crate::ui::px(12.))
+                                .pr(crate::ui::px(4.))
                                 .child(div().flex_1().min_w(px(90.)).text_color(theme::fg_dim()).child(title))
                                 .child(button("peek-stage", "plus", "Stage", "Stage only this change").on_click(cx.listener(|ed, _, _, cx| ed.stage_peek(cx))))
                                 .when(!self.read_only, |d| d.child(button("peek-revert", "discard", "Revert", "Put the old lines back (⌘Z undoes it)").on_click(cx.listener(|ed, _, _, cx| ed.revert_peek(cx)))))
@@ -213,8 +202,8 @@ impl Editor {
                                         })),
                                 ),
                         )
-                        .when(old > 0, |d| d.child(lines("peek-old", &p.old_text, old, "−", theme::git_deleted(), theme::diff_del_line(), true)))
-                        .when(added > 0, |d| d.child(lines("peek-new", &p.new_text, added, "+", theme::git_added(), theme::diff_ins_line(), false)))),
+                        .when(old > 0, |d| d.child(lines("peek-old", &p.old_text, old, "−", theme::fg_muted(), theme::diff_del_line(), true)))
+                        .when(added > 0, |d| d.child(lines("peek-new", &p.new_text, added, "+", theme::fg_muted(), theme::diff_ins_line(), false)))),
                 ),
             )
             .with_priority(2)

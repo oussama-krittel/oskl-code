@@ -24,6 +24,8 @@ pub enum RepoEvent {
     PushRejected,
     /// Something was done that `Repo::undo` can take back (the text says what).
     Undoable(String),
+    /// A question for the user (answered by a dialog).
+    Ask(crate::dialog::Ask),
 }
 
 impl EventEmitter<RepoEvent> for Repo {}
@@ -55,6 +57,9 @@ pub struct Repo {
     /// How to take back the last action done from the app (only the last one is kept).
     pub undo: Option<Undo>,
     status_task: Option<Task<()>>,
+    /// What the last status and history read looked like: the same again redraws nothing.
+    status_seen: u64,
+    log_seen: u64,
     log_task: Option<Task<()>>,
     files_task: Option<Task<()>>,
     op_task: Option<Task<()>>,
@@ -106,6 +111,8 @@ impl Repo {
             busy: None,
             undo: None,
             status_task: None,
+            status_seen: 0,
+            log_seen: 0,
             log_task: None,
             files_task: None,
             op_task: None,
@@ -139,22 +146,35 @@ impl Repo {
         }
         self.status_running = true;
         let root = self.root.clone();
-        let task = cx.background_executor().spawn(async move { git::status(&root) });
+        let task = cx.background_executor().spawn(async move {
+            let status = git::status(&root);
+            let seen = status.as_ref().map(crate::util::debug_hash).unwrap_or(0);
+            (status, seen)
+        });
         self.status_task = Some(cx.spawn(async move |this, cx| {
-            let status = task.await;
+            let (status, seen) = task.await;
             if std::env::var_os("OSKL_DEBUG").is_some() {
                 eprintln!("[oskl] status: {:?}", status.as_ref().map(|s| (s.branch.clone(), s.staged.len(), s.unstaged.len())));
             }
             this.update(cx, |repo, cx| {
                 repo.status_running = false;
+                // (git status itself rewrites .git/index, which reads the status again: the
+                // same answer stops there instead of redrawing everything that watches it.)
+                let same = status.is_ok() && seen == repo.status_seen;
                 match status {
-                    Ok(status) => repo.set_status(status),
+                    Ok(status) if !same => {
+                        repo.status_seen = seen;
+                        repo.set_status(status);
+                    }
+                    Ok(_) => {}
                     Err(e) => cx.emit(RepoEvent::Error(format!("git status failed: {e}"))),
                 }
                 if std::mem::take(&mut repo.status_again) {
                     repo.refresh_status(cx);
                 }
-                cx.notify();
+                if !same {
+                    cx.notify();
+                }
             })
             .ok();
         }));
@@ -212,15 +232,25 @@ impl Repo {
                 (None, None) => git::log(&root, limit, all, &only),
             };
             let rows = commits.as_ref().map(|c| graph::layout(c, theme::lane_colors().len())).unwrap_or_default();
-            (commits, rows, git::repo_refs(&root), names)
+            let refs = git::repo_refs(&root);
+            let seen = crate::util::debug_hash(&(commits.as_ref().ok(), &refs, &names, (&file, &search, all, limit)));
+            (commits, rows, refs, names, seen)
         });
         self.log_task = Some(cx.spawn(async move |this, cx| {
-            let (commits, rows, refs, names) = task.await;
+            let (commits, rows, refs, names, seen) = task.await;
             if std::env::var_os("OSKL_DEBUG").is_some() {
                 eprintln!("[oskl] log: {:?}", commits.as_ref().map(|c| c.len()));
             }
             this.update(cx, |repo, cx| {
                 repo.log_running = false;
+                // The same history as shown: nothing to redraw.
+                if commits.is_ok() && seen == repo.log_seen {
+                    if std::mem::take(&mut repo.log_again) {
+                        repo.refresh_log(cx);
+                    }
+                    return;
+                }
+                repo.log_seen = seen;
                 if *repo.refs != refs {
                     repo.refs = Arc::new(refs);
                 }
@@ -351,11 +381,30 @@ impl Repo {
         self.busy = Some(title.clone());
         cx.notify();
         let kind = undo::kind_of_args(&args);
+        let again = args.clone();
         let task = cx.background_executor().spawn(async move { undo::track(&root, kind, || git::run_user(&root, &args), |r| r.0) });
         self.op_task = Some(cx.spawn(async move |this, cx| {
             let ((ok, text), undo) = task.await;
             this.update(cx, |repo, cx| {
                 repo.busy = None;
+                // A switch that local changes stop: offer to carry them along.
+                if !ok && git::more::switch_blocked(&again, &text) {
+                    let (me, target) = (cx.entity().downgrade(), again.last().cloned().unwrap_or_default());
+                    let args = again.clone();
+                    cx.emit(RepoEvent::Ask(crate::dialog::Ask {
+                        title: format!("Your changes are in the way of {target}"),
+                        detail: "Stash them, switch, and put them back on the new branch? If they don't fit there, they stay in the stash.".into(),
+                        buttons: vec!["Stash, Switch and Re-apply".into()],
+                        danger: false,
+                        cancel_default: false,
+                        cancel_label: None,
+                        output: Some(text.trim().to_string()),
+                        on_answer: std::rc::Rc::new(move |_, _, cx| {
+                            let args = args.clone();
+                            me.update(cx, |r, cx| r.run_op("Stash and switch", cx, move |root| git::more::stash_switch(root, &args))).ok();
+                        }),
+                    }));
+                }
                 let rejected = !ok && title.starts_with("git push") && (text.contains("rejected") || text.contains("fetch first") || text.contains("non-fast-forward"));
                 cx.emit(RepoEvent::Output { title, text, ok });
                 repo.remember(undo, cx);
@@ -440,39 +489,19 @@ pub fn env_files(root: &Path) -> Vec<String> {
     out
 }
 
-/// The files of a folder that isn't a repository itself. A repository inside it (a folder of
-/// several projects) lists its own files, as git does: what it ignores (build output, coverage,
-/// dependencies) isn't listed.
+/// The files of a folder that isn't a repository itself, walked by `ignore` (ripgrep's walker):
+/// every .gitignore inside it applies, as git would apply it; hidden files, dependencies and
+/// build output aren't listed.
 pub fn walk_files(root: &Path, limit: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if dir != root && dir.join(".git").exists() {
-            let rel = dir.strip_prefix(root).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
-            out.extend(git::list_files(&dir).into_iter().map(|f| format!("{rel}/{f}")));
-            if out.len() >= limit {
-                out.truncate(limit);
-                return out;
-            }
-            continue;
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "node_modules" || name == "target" {
-                continue;
-            }
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if let Ok(rel) = path.strip_prefix(root) {
-                out.push(rel.to_string_lossy().to_string());
-                if out.len() >= limit {
-                    return out;
-                }
-            }
-        }
-    }
+    let mut out: Vec<String> = ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .filter_entry(|e| !matches!(e.file_name().to_str(), Some("node_modules" | "target")))
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| e.path().strip_prefix(root).ok().map(|r| r.to_string_lossy().to_string()))
+        .take(limit)
+        .collect();
     out.sort();
     out
 }
@@ -496,10 +525,10 @@ pub fn find_repos(root: &Path, max_depth: usize) -> Vec<PathBuf> {
                 continue;
             }
             let path = entry.path();
+            // Not inside one found: clones kept in a repository aren't the workspace's.
             if path.join(".git").exists() {
-                out.push(path.clone());
-            }
-            if depth + 1 < max_depth {
+                out.push(path);
+            } else if depth + 1 < max_depth {
                 stack.push((path, depth + 1));
             }
         }
@@ -523,5 +552,22 @@ mod tests {
         found.sort();
         assert_eq!(found, vec![".env", ".env.example", "apps/api/.env.local"]);
         std::fs::remove_dir_all(&d).ok();
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    #[test]
+    fn walk_files_follows_every_gitignore_and_skips_hidden_and_dependencies() {
+        let dir = std::env::temp_dir().join(format!("oskl-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (p, text) in [(".gitignore", "dist\n"), ("a.txt", ""), ("dist/x.js", ""), (".hidden", ""), ("node_modules/m.js", ""), ("sub/.gitignore", "*.log\n"), ("sub/b.log", ""), ("sub/c.txt", "")] {
+            let path = dir.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        assert_eq!(super::walk_files(&dir, 100), ["a.txt", "sub/c.txt"]);
+        assert_eq!(super::walk_files(&dir, 1).len(), 1, "stops at the limit");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

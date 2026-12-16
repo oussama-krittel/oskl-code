@@ -863,8 +863,8 @@ impl Render for DocView {
         self.sel.begin_frame();
         let area = self.area.clone();
         let body: AnyElement = match &self.error {
-            Some(e) => div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child(format!("Can't show this document: {e}.")).into_any_element(),
-            None => list(self.list.clone(), cx.processor(|v: &mut DocView, ix: usize, _, cx| v.render_item(ix, cx))).size_full().into_any_element(),
+            Some(e) => crate::ui::empty_state("file", "Can't show this document", format!("{e}.")).size_full().into_any_element(),
+            None => crate::ui::scrolled(list(self.list.clone(), cx.processor(|v: &mut DocView, ix: usize, _, cx| v.render_item(ix, cx))).size_full(), &self.list).into_any_element(),
         };
         let sel = self.sel.clone();
         div()
@@ -878,7 +878,7 @@ impl Render for DocView {
             })
             .relative()
             .size_full()
-            .bg(theme::c(0xE8E8E8))
+            .bg(theme::bg_side())
             .child(
                 gpui::canvas(
                     move |b, window, _| {
@@ -895,7 +895,7 @@ impl Render for DocView {
                 .size_full(),
             )
             .child(body)
-            .child(div().absolute().bottom(px(8.)).right(px(12.)).when((self.zoom - 1.).abs() > 0.01, |d| d.px(px(6.)).rounded(px(3.)).bg(theme::c(0x333333)).text_color(theme::c(0xffffff)).text_size(px(11.)).child(format!("{}%", (self.zoom * 100.).round()))))
+            .child(div().absolute().bottom(px(8.)).right(px(12.)).when((self.zoom - 1.).abs() > 0.01, |d| d.px(px(8.)).py(px(2.)).rounded(theme::r_sm()).bg(theme::bg_popup()).border_1().border_color(theme::border()).shadow_md().text_color(theme::fg_muted()).text_size(theme::text_sm()).child(format!("{}%", (self.zoom * 100.).round()))))
     }
 }
 

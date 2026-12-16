@@ -34,6 +34,8 @@ pub struct State {
     frame: u64,
     /// ⌘A: everything, as it reads (rows not drawn included).
     all: Option<String>,
+    /// Found text (⌘F), drawn marked: the current match (true) stronger than the rest.
+    marks: BTreeMap<Order, Vec<(Range<usize>, bool)>>,
 }
 
 /// A view's selection, shared by its pieces of text.
@@ -65,15 +67,23 @@ impl Selection {
         }
     }
 
-    /// ⌘A when every piece is drawn (a page, not a list): from the first to the last.
-    pub fn select_drawn(&self) {
+    /// Selects from the start of the piece `first` to `end` in the piece `last` (drawn or not).
+    pub fn select_between(&self, first: Order, last: Order, end: usize) {
         let mut s = self.0.borrow_mut();
-        let (first, last) = (s.pieces.keys().next().copied(), s.pieces.iter().next_back().map(|(o, p)| (*o, p.text.len())));
-        if let (Some(f), Some(l)) = (first, last) {
-            s.anchor = Some((f, 0));
-            s.head = Some(l);
-        }
+        s.anchor = Some((first, 0));
+        s.head = Some((last, end));
         s.all = None;
+    }
+
+    /// Every piece drawn so far, by where it is (tests).
+    #[cfg(test)]
+    pub fn drawn(&self) -> Vec<(Order, String)> {
+        self.0.borrow().pieces.iter().map(|(o, p)| (*o, p.text.to_string())).collect()
+    }
+
+    /// The text to draw marked (found with ⌘F), by piece.
+    pub fn set_marks(&self, marks: BTreeMap<Order, Vec<(Range<usize>, bool)>>) {
+        self.0.borrow_mut().marks = marks;
     }
 
     /// ⌘A: all of it (`text`, as copied).
@@ -100,6 +110,13 @@ impl Selection {
     fn range(s: &State) -> Option<((Order, usize), (Order, usize))> {
         let (a, h) = (s.anchor?, s.head?);
         (a != h).then(|| if a <= h { (a, h) } else { (h, a) })
+    }
+
+    /// The lines the selection covers, by the first number of each piece's place: the last one is
+    /// left out when the selection ends at its very start.
+    pub fn lines(&self) -> Option<Range<u64>> {
+        let (a, b) = Self::range(&self.0.borrow())?;
+        Some(a.0.0..if b.1 == 0 && b.0.0 > a.0.0 { b.0.0 } else { b.0.0 + 1 })
     }
 
     /// A drag past the top or bottom of the rows (which then scroll): the selection follows to the
@@ -195,19 +212,27 @@ impl Selection {
         if let Some(all) = &s.all {
             return all.clone();
         }
-        let Some((start, end)) = Self::range(&s) else { return String::new() };
+        let Some(range) = Self::range(&s) else { return String::new() };
+        Self::cut(range, s.pieces.iter().map(|(o, p)| (*o, &*p.text, p.join)))
+    }
+
+    /// The selected text of a page whose every piece is `texts` (in reading order): also the ones
+    /// between that were never drawn.
+    pub fn text_of<'a>(&self, texts: impl Iterator<Item = (Order, &'a str, &'static str)>) -> String {
+        Self::range(&self.0.borrow()).map(|r| Self::cut(r, texts)).unwrap_or_default()
+    }
+
+    fn cut<'a>((start, end): ((Order, usize), (Order, usize)), texts: impl Iterator<Item = (Order, &'a str, &'static str)>) -> String {
         let mut out = String::new();
         let mut last_line = None;
-        for (order, p) in s.pieces.range(start.0..=end.0) {
-            let from = if *order == start.0 { start.1.min(p.text.len()) } else { 0 };
-            let to = if *order == end.0 { end.1.min(p.text.len()) } else { p.text.len() };
+        for (order, text, join) in texts.filter(|t| start.0 <= t.0 && t.0 <= end.0) {
+            let from = if order == start.0 { start.1.min(text.len()) } else { 0 };
+            let to = if order == end.0 { end.1.min(text.len()) } else { text.len() };
             if let Some(l) = last_line {
-                out.push_str(if l == order.0 { p.join } else { "\n" });
+                out.push_str(if l == order.0 { join } else { "\n" });
             }
             last_line = Some(order.0);
-            if from < to && p.text.is_char_boundary(from) && p.text.is_char_boundary(to) {
-                out.push_str(&p.text[from..to]);
-            }
+            out.push_str(text.get(from..to).unwrap_or(""));
         }
         out
     }
@@ -215,12 +240,12 @@ impl Selection {
     /// A piece of text that takes part in the selection.
     pub fn text_piece(&self, order: Order, text: impl Into<SharedString>, color: Hsla, bold: bool) -> SelText {
         let text = text.into();
-        SelText { sel: self.clone(), order, styled: StyledText::new(text.clone()), text, style: TextStyleRefinement { color: Some(color), font_weight: bold.then_some(FontWeight::SEMIBOLD), ..Default::default() }, join: "", links: None }
+        SelText { sel: self.clone(), order, styled: StyledText::new(text.clone()), text, style: TextStyleRefinement { color: Some(color), font_weight: bold.then_some(FontWeight::SEMIBOLD), ..Default::default() }, join: "", links: None, chips: Vec::new() }
     }
 
     /// A piece already styled (runs or highlights): `text` must be what `styled` shows.
     pub fn styled_piece(&self, order: Order, text: impl Into<SharedString>, styled: StyledText) -> SelText {
-        SelText { sel: self.clone(), order, styled, text: text.into(), style: TextStyleRefinement::default(), join: "", links: None }
+        SelText { sel: self.clone(), order, styled, text: text.into(), style: TextStyleRefinement::default(), join: "", links: None, chips: Vec::new() }
     }
 }
 
@@ -235,6 +260,7 @@ pub struct SelText {
     style: TextStyleRefinement,
     join: &'static str,
     links: Option<(Vec<Range<usize>>, OnLink)>,
+    chips: Vec<Range<usize>>,
 }
 
 impl SelText {
@@ -243,6 +269,12 @@ impl SelText {
         if !ranges.is_empty() {
             self.links = Some((ranges, open));
         }
+        self
+    }
+
+    /// Parts drawn on a rounded tint (code in a sentence).
+    pub fn chips(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.chips = ranges;
         self
     }
 
@@ -282,6 +314,25 @@ fn word_at(text: &str, at: usize) -> (usize, usize) {
     (chars[a].0, chars.get(b + 1).map_or(text.len(), |c| c.0))
 }
 
+/// Where a part of the text is drawn: a box for each row it's on, as wide as its letters.
+fn rows_of(layout: &TextLayout, text: &str, part: &Range<usize>) -> Vec<Bounds<Pixels>> {
+    let mut rows: Vec<Bounds<Pixels>> = Vec::new();
+    let lh = layout.line_height();
+    for (i, c) in text.get(part.clone()).unwrap_or("").char_indices() {
+        let (at, next) = (part.start + i, part.start + i + c.len_utf8());
+        // Placed by its end, which is always on the letter's own row (its start, after a wrap, is
+        // also the end of the row before).
+        let line = text[..at].rfind('\n').map_or(0, |n| n + 1);
+        let (Some(end), Some(l)) = (layout.position_for_index(next), layout.line_layout_for_index(at)) else { continue };
+        let left = end.x - (l.unwrapped_layout.x_for_index(next - line) - l.unwrapped_layout.x_for_index(at - line));
+        match rows.last_mut().filter(|r| r.top() == end.y) {
+            Some(r) => r.size.width = end.x - r.left(),
+            None => rows.push(Bounds::from_corners(gpui::point(left, end.y), gpui::point(end.x, end.y + lh))),
+        }
+    }
+    rows
+}
+
 /// The text index under `pos` (its end when past it).
 fn index_at(layout: &TextLayout, pos: Point<Pixels>) -> usize {
     match layout.index_for_position(pos) {
@@ -319,6 +370,19 @@ impl Element for SelText {
             let mut s = self.sel.0.borrow_mut();
             let seen = s.frame;
             s.pieces.insert(order, Piece { text: self.text.clone(), layout: layout.clone(), join: self.join, seen });
+            for part in &self.chips {
+                for r in rows_of(&layout, &self.text, part) {
+                    let (dx, dy) = (r.size.height * 0.07, r.size.height * 0.1);
+                    let r = Bounds::from_corners(gpui::point(r.left() - dx, r.top() + dy), gpui::point(r.right() + dx, r.bottom() - dy));
+                    window.paint_quad(fill(r, crate::theme::fg().opacity(0.085)).corner_radii(r.size.height * 0.22));
+                }
+            }
+            for (part, current) in s.marks.get(&order).into_iter().flatten() {
+                let color = if *current { crate::theme::warning().opacity(0.45) } else { crate::theme::find_match() };
+                for r in rows_of(&layout, &self.text, part) {
+                    window.paint_quad(fill(r, color).corner_radii(gpui::px(2.)));
+                }
+            }
             // The selected part of this piece (all of it with ⌘A).
             let part = if s.all.is_some() {
                 Some((0, self.text.len()))

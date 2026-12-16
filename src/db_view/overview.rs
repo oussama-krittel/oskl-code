@@ -8,7 +8,8 @@ use crate::request::Request;
 use crate::theme;
 use crate::ui::{self, px};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, FontWeight, SharedString, Subscription, Task, div};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui::{App, Context, Entity, FontWeight, SharedString, Subscription, Task, Window, div};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Col {
@@ -135,7 +136,7 @@ impl DbView {
         let Some(o) = self.overview_mut() else { return };
         let Some(name) = o.creating.as_ref().map(|e| e.read(cx).text()) else { return };
         let (conn, db, shown) = (o.conn.clone(), o.db.clone(), name.trim().to_string());
-        let work = engine::run(engine::mongo(conn, move |cl| async move { compass::create_collection(&cl, &db, &name).await }));
+        let work = engine::run(engine::mongo_write(conn, move |cl| async move { compass::create_collection(&cl, &db, &name).await }));
         o.task = Some(cx.spawn(async move |this, cx| {
             let r = work.await;
             this.update(cx, |v, cx| {
@@ -174,7 +175,7 @@ impl DbView {
                 let Some(v) = weak.upgrade() else { return };
                 v.update(cx, |v, cx| {
                     let shown = name.clone();
-                    let work = engine::run(engine::mongo(conn, move |cl| async move { compass::drop_collection(&cl, &db, &name).await }));
+                    let work = engine::run(engine::mongo_write(conn, move |cl| async move { compass::drop_collection(&cl, &db, &name).await }));
                     if let Some(o) = v.overview_mut() {
                         o.task = Some(cx.spawn(async move |this, cx| {
                             let r = work.await;
@@ -214,7 +215,7 @@ impl DbView {
         }
     }
 
-    pub(super) fn render_overview(&self, o: &Overview, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn render_overview(&self, o: &Overview, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let head = |id: &'static str, text: &'static str, col: Col, w: Option<f32>, cx: &mut Context<Self>| {
             let arrow = match o.sort {
                 (c, false) if c == col => " ↑",
@@ -226,7 +227,7 @@ impl DbView {
                 .debug_selector(move || id.to_string())
                 .when_some(w, |d, w| d.w(px(w)).flex_none())
                 .when(w.is_none(), |d| d.flex_1().min_w(px(NAME_MIN)))
-                .px(px(10.))
+                .px(px(8.))
                 .h_full()
                 .flex()
                 .items_center()
@@ -234,8 +235,7 @@ impl DbView {
                 // A long name stays in its column (cut short rather than over the next one).
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
+                .hover(|s| s.bg(theme::ghost_hover()))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(o) = v.overview_mut() {
                         // Sizes and counts biggest first; names A to Z.
@@ -244,14 +244,14 @@ impl DbView {
                     cx.notify();
                 }))
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().child(text))
-                .child(div().flex_none().text_color(theme::fg_muted()).child(arrow))
+                .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(arrow))
         };
-        let cell = |text: String, w: f32| div().w(px(w)).flex_none().px(px(10.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
+        let cell = |text: String, w: f32| div().w(px(w)).flex_none().px(px(8.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
         let opt = |v: Option<u64>, f: fn(u64) -> String| v.map(f).unwrap_or_else(|| "–".into());
         let body: gpui::AnyElement = match &o.list {
-            None => div().p(px(14.)).text_color(theme::fg_dim()).child("Loading collections…").into_any_element(),
-            Some(Err(e)) => div().p(px(14.)).text_color(theme::git_deleted()).child(e.clone()).into_any_element(),
-            Some(Ok(l)) if l.is_empty() => div().p(px(14.)).text_color(theme::fg_dim()).child("No collections yet").into_any_element(),
+            None => div().p(px(12.)).text_color(theme::fg_muted()).child("Loading collections…").into_any_element(),
+            Some(Err(e)) => div().m(px(8.)).p(px(8.)).rounded(theme::r_md()).bg(theme::soft(theme::danger())).text_color(theme::fg()).child(e.clone()).into_any_element(),
+            Some(Ok(l)) if l.is_empty() => div().p(px(12.)).text_color(theme::fg_muted()).child("No collections yet").into_any_element(),
             Some(Ok(_)) => div()
                 .id("db-overview-rows")
                 .debug_selector(|| "db-overview-rows".into())
@@ -259,7 +259,7 @@ impl DbView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .children(o.sorted().into_iter().enumerate().map(|(i, c)| {
                     let (conn, db, name) = (o.conn.id.clone(), o.db.clone(), c.name.clone());
                     let drop_name = c.name.clone();
@@ -269,14 +269,11 @@ impl DbView {
                         .group("db-coll-row")
                         .flex()
                         .items_center()
-                        .min_h(px(40.))
-                        .border_b_1()
-                        .border_color(theme::border())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
+                        .min_h(px(24.))
+                        .hover(|s| s.bg(theme::ghost_hover()))
                         .on_click(cx.listener(move |_, ev: &gpui::ClickEvent, _, cx| cx.emit(Request::Db(if ev.click_count() >= 2 { DbRequest::Open } else { DbRequest::Preview }(Open::Data { conn: conn.clone(), path: vec![db.clone(), name.clone()] })))))
-                        .child(div().flex_1().min_w(px(NAME_MIN)).px(px(10.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg_bright()).child(SharedString::from(c.name.clone())))
-                        .child(div().w(px(150.)).flex_none().px(px(10.)).flex().flex_wrap().gap(px(4.)).when(c.props.is_empty(), |d| d.child("-")).children(c.props.iter().map(|p| ui::badge(p.to_uppercase(), theme::bg_input()))))
+                        .child(div().flex_1().min_w(px(NAME_MIN)).px(px(8.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg()).child(SharedString::from(c.name.clone())))
+                        .child(div().w(px(150.)).flex_none().px(px(8.)).flex().flex_wrap().gap(px(4.)).when(c.props.is_empty(), |d| d.child("-").text_color(theme::fg_muted())).children(c.props.iter().map(|p| ui::pill(p.to_uppercase(), theme::fg_dim()))))
                         .child(cell(opt(c.storage, size_text), 130.))
                         .child(cell(opt(c.data, size_text), 115.))
                         .child(cell(opt(c.docs, db::short_count), 115.))
@@ -285,20 +282,15 @@ impl DbView {
                         .child(cell(opt(c.index_size, size_text), 115.))
                         .child(
                             div().w(px(40.)).flex_none().flex().justify_center().child(
-                                div()
-                                    .id(("db-coll-drop", i))
+                                ui::icon_button(("db-coll-drop", i), "trash")
                                     .debug_selector(move || format!("db-coll-drop-{i}"))
                                     .invisible()
                                     .group_hover("db-coll-row", |s| s.visible())
-                                    .p(px(4.))
-                                    .rounded(px(4.))
-                                    .hover(|s| s.bg(theme::bg_input()))
                                     .tooltip(ui::tooltip("Drop Collection"))
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         cx.stop_propagation();
                                         v.ask_drop_collection(drop_name.clone(), cx);
-                                    }))
-                                    .child(ui::small_icon("trash", theme::fg_dim())),
+                                    })),
                             ),
                         )
                 }))
@@ -309,18 +301,21 @@ impl DbView {
             .flex()
             .flex_col()
             .size_full()
-            .px(px(20.))
-            .pt(px(14.))
-            .pb(px(10.))
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 // In a narrow split the buttons go under the name (nothing is drawn over it), and
                 // the name shortens with … only when even its own line is too narrow.
                 div()
                     .flex()
+                    .flex_none()
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
+                    .min_h(px(36.))
+                    .px(px(12.))
+                    .py(px(4.))
+                    .border_b_1()
+                    .border_color(theme::border())
                     .child(
                         div()
                             .debug_selector(|| "db-overview-title".into())
@@ -331,13 +326,14 @@ impl DbView {
                             .items_center()
                             .gap(px(6.))
                             .whitespace_nowrap()
-                            .text_size(px(14.))
-                            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(theme::git_added()).child(o.conn.title()))
+                            .text_size(theme::text_xl())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(theme::fg_muted()).child(o.conn.title()))
                             .child(div().flex_none().text_color(theme::fg_muted()).child("›"))
                             .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(theme::fg_bright()).child(o.db.clone())),
                     )
-                    .child(div().debug_selector(|| "db-overview-buttons".into()).flex().flex_wrap().items_center().gap(px(8.)).child(button("db-open-shell", "Open MongoDB shell", Some("terminal"), false).on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::Db(DbRequest::Open(Open::Query { conn: conn_id.clone(), path: vec![db.clone()] }))))))
-                    .child(button("db-coll-new", "Create collection", Some("plus"), true).on_click(cx.listener(|v, _, window, cx| {
+                    .child(div().debug_selector(|| "db-overview-buttons".into()).flex().flex_wrap().items_center().gap(px(6.)).child(button("db-open-shell", "Open MongoDB shell", Some("terminal"), false).on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::Db(DbRequest::Open(Open::Query { conn: conn_id.clone(), path: vec![db.clone()] }))))))
+                    .child(button("db-coll-new", "Create collection", Some("plus"), o.creating.is_none()).on_click(cx.listener(|v, _, window, cx| {
                         if let Some(o) = v.overview_mut() {
                             o.status = None;
                             o.creating = match o.creating.take() {
@@ -359,19 +355,17 @@ impl DbView {
                     .child(button("db-overview-refresh", "Refresh", Some("refresh"), false).on_click(cx.listener(|v, _, _, cx| v.load_overview(cx))))),
             )
             .when_some(o.creating.clone(), |el, e| {
+                let focused = super::has_focus(&e, window, cx);
                 el.child(
-                    div()
+                    ui::card()
                         .debug_selector(|| "db-coll-form".into())
-                        .flex()
+                        .flex_row()
                         .items_center()
                         .gap(px(8.))
-                        .p(px(10.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(theme::border_input())
-                        .bg(theme::bg_side())
-                        .child(div().text_size(px(12.)).child("Name"))
-                        .child(div().flex_1().h(px(28.)).px(px(8.)).flex().items_center().rounded(px(4.)).bg(theme::bg_input()).border_1().border_color(theme::border_input()).child(e))
+                        .mx(px(12.))
+                        .p(px(12.))
+                        .child(ui::label("Name"))
+                        .child(ui::field(e, focused).flex_1())
                         .child(button("db-coll-create", "Create", None, true).on_click(cx.listener(|v, _, _, cx| v.create_collection(cx))))
                         .child(button("db-coll-cancel", "Cancel", None, false).on_click(cx.listener(|v, _, _, cx| {
                             if let Some(o) = v.overview_mut() {
@@ -382,11 +376,10 @@ impl DbView {
                 )
             })
             .when_some(o.status.clone(), |el, s| {
-                let (text, color) = match s {
-                    Ok(t) => (t, theme::git_added()),
-                    Err(e) => (e, theme::git_deleted()),
-                };
-                el.child(div().debug_selector(|| "db-overview-status".into()).text_size(px(12.)).text_color(color).child(text))
+                el.child(match s {
+                    Ok(t) => div().debug_selector(|| "db-overview-status".into()).mx(px(12.)).text_size(theme::text_md()).text_color(theme::fg_dim()).child(t),
+                    Err(e) => div().debug_selector(|| "db-overview-status".into()).mx(px(12.)).p(px(8.)).rounded(theme::r_md()).bg(theme::soft(theme::danger())).text_size(theme::text_md()).text_color(theme::fg()).child(e),
+                })
             })
             .child(
                 div()
@@ -394,10 +387,7 @@ impl DbView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(theme::border_input())
-                    .text_size(px(12.5))
+                    .text_size(theme::text_md())
                     .overflow_hidden()
                     // Narrower than the columns need: the whole table scrolls sideways.
                     .child(
@@ -406,8 +396,7 @@ impl DbView {
                             .debug_selector(|| "db-overview-x".into())
                             .flex_1()
                             .min_h_0()
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
+                            .overflow_x_scrollbar()
                             .child(
                                 div()
                                     .flex()
@@ -420,14 +409,15 @@ impl DbView {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .h(px(34.))
-                            .bg(theme::bg_side())
+                            .h(theme::h_ctl())
+                            .bg(theme::bg_editor())
                             .border_b_1()
                             .border_color(theme::border())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::fg_bright())
+                            .text_size(theme::text_sm())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::fg_dim())
                             .child(head("db-sort-name", "Collection name", Col::Name, None, cx))
-                            .child(div().w(px(150.)).flex_none().px(px(10.)).child("Properties"))
+                            .child(div().w(px(150.)).flex_none().px(px(8.)).child("Properties"))
                             .child(head("db-sort-storage", "Storage size", Col::Storage, Some(130.), cx))
                             .child(head("db-sort-data", "Data size", Col::Data, Some(115.), cx))
                             .child(head("db-sort-docs", "Documents", Col::Docs, Some(115.), cx))

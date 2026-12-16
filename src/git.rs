@@ -10,15 +10,33 @@ use std::sync::Arc;
 
 #[path = "gh.rs"]
 pub mod gh;
-#[path = "git_draft.rs"]
-pub mod draft;
+#[path = "git_more.rs"]
+pub mod more;
 #[path = "git_undo.rs"]
 pub mod undo;
 
 pub const UNCOMMITTED: &str = "0000000000000000000000000000000000000000";
 
+/// The `git` to run, by its full path. A bare name makes every call copy the whole app's process
+/// first (fork), and macOS's own /usr/bin/git looks for the real one each time: together many
+/// times slower than git itself.
+pub fn program() -> &'static Path {
+    // Before and after the shell's PATH is known: it may name another git (Homebrew's).
+    static FOUND: [std::sync::OnceLock<PathBuf>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    let shell = crate::tools::shell_path_ready();
+    FOUND[shell.is_some() as usize].get_or_init(|| {
+        let path = shell.cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+        let found = std::env::split_paths(&path).map(|d| d.join("git")).find(|p| p.is_file()).unwrap_or("git".into());
+        if found != Path::new("/usr/bin/git") {
+            return found;
+        }
+        let real = Command::new("/usr/bin/xcrun").args(["-f", "git"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok();
+        real.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).filter(|p| p.is_file()).unwrap_or(found)
+    })
+}
+
 fn git(root: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(program());
     cmd.current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -168,6 +186,8 @@ pub struct Status {
     pub ignored: Vec<String>,
     /// A merge / rebase / cherry-pick / revert waiting to be finished.
     pub op: Option<OpState>,
+    /// A bisect in progress.
+    pub bisect: Option<more::Bisect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,15 +337,33 @@ pub struct Comparison {
     pub behind: usize,
 }
 
+/// The other side of a comparison that is the files as they are now: the branch checked out, with
+/// what isn't committed yet. (No branch can have a space in its name.)
+pub const WORK: &str = "my changes";
+
 pub fn compare(root: &Path, base: &str, other: &str) -> Result<Comparison> {
-    let mb = run(root, &["merge-base", base, other])?.trim().to_string();
-    let tip = run(root, &["rev-parse", other])?.trim().to_string();
-    let files = run(root, &["diff", "-z", "-M", "--name-status", &mb, &tip])?;
+    let work = other == WORK;
+    let mb = run(root, &["merge-base", base, if work { "HEAD" } else { other }])?.trim().to_string();
+    let tip = run(root, &["rev-parse", if work { "HEAD" } else { other }])?.trim().to_string();
     let count = |range: String| run(root, &["rev-list", "--count", &range]).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let (ahead, behind) = (count(format!("{mb}..{tip}")), count(format!("{tip}..{base}")));
-    let details = CommitDetails {
-        sha: tip,
-        parents: vec![mb],
+    let details = range_details(root, &mb, if work { WORK } else { &tip }, format!("{other} compared with {base}"))?;
+    Ok(Comparison { details, ahead, behind })
+}
+
+/// What changed from `from` to `to` (a commit, a tree, or WORK: the files on disk, new ones too),
+/// commit-like: `from` is the "parent".
+fn range_details(root: &Path, from: &str, to: &str, message: String) -> Result<CommitDetails> {
+    let work = to == WORK;
+    let mut files = if work { run(root, &["diff", "-z", "-M", "--name-status", from])? } else { run(root, &["diff", "-z", "-M", "--name-status", from, to])? };
+    if work {
+        for new in run(root, &["ls-files", "-z", "--others", "--exclude-standard"])?.split('\0').filter(|p| !p.is_empty()) {
+            files.push_str(&format!("A\0{new}\0"));
+        }
+    }
+    Ok(CommitDetails {
+        sha: to.into(),
+        parents: vec![from.into()],
         author: String::new(),
         email: String::new(),
         date: String::new(),
@@ -333,10 +371,71 @@ pub fn compare(root: &Path, base: &str, other: &str) -> Result<Comparison> {
         committer: String::new(),
         signature: 'N',
         refs: Vec::new(),
-        message: format!("{other} compared with {base}"),
+        message,
         files: parse_name_status(&files),
+    })
+}
+
+/// A commit of a compared range, to pick which ones to review.
+#[derive(Clone, Debug)]
+pub struct RangeCommit {
+    pub sha: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+/// The commits after `from` up to `to`, newest first.
+pub fn commits_between(root: &Path, from: &str, to: &str) -> Result<Vec<RangeCommit>> {
+    let out = run(root, &["log", "--topo-order", "--format=%H%x1f%an%x1f%at%x1f%s", &format!("{from}..{to}")])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\x1f');
+            Some(RangeCommit { sha: f.next()?.into(), author: f.next()?.into(), time: f.next()?.parse().ok()?, subject: f.next().unwrap_or("").into() })
+        })
+        .collect())
+}
+
+/// Only some commits of a range (`all`, newest first), picked in a row, and with `work` the
+/// uncommitted changes (only with the newest commit): from the commit before the oldest picked
+/// one to the newest (or to the files on disk).
+pub fn compare_picked(root: &Path, all: &[String], picked: &std::collections::HashSet<String>, work: bool) -> Result<CommitDetails> {
+    let oldest_first: Vec<&String> = all.iter().rev().filter(|c| picked.contains(*c)).collect();
+    let at = |c: &String| all.iter().position(|x| x == c).unwrap_or(0);
+    let in_a_row = oldest_first.windows(2).all(|w| at(w[0]) == at(w[1]) + 1) && (!work || oldest_first.last().is_none_or(|c| at(c) == 0));
+    if !in_a_row {
+        bail!("Pick commits that follow each other.");
+    }
+    let from = match oldest_first.first() {
+        // A first commit has no parent: the empty tree.
+        Some(c) => run(root, &["rev-parse", &format!("{c}^")]).map(|s| s.trim().to_string()).unwrap_or_else(|_| "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into()),
+        None => run(root, &["rev-parse", "HEAD"])?.trim().to_string(),
     };
-    Ok(Comparison { details, ahead, behind })
+    let to = if work { WORK.to_string() } else { oldest_first.last().map(|c| c.to_string()).unwrap_or_else(|| from.clone()) };
+    range_details(root, &from, &to, format!("{} picked commit{}", oldest_first.len(), if oldest_first.len() == 1 { "" } else { "s" }))
+}
+
+/// Picking in a list where what's picked is always one run `(first, last)` (None: all `n`):
+/// ticking `x` stretches the run to it, unticking an end shrinks it, unticking inside cuts it
+/// there and keeps the longer side (the newer one, first in the list, on a tie). The last one
+/// can't be unticked. Whole again is None.
+pub fn pick_run(run: Option<(usize, usize)>, n: usize, x: usize) -> Option<(usize, usize)> {
+    let (lo, hi) = run.unwrap_or((0, n.saturating_sub(1)));
+    let next = if x < lo || x > hi {
+        (lo.min(x), hi.max(x))
+    } else if lo == hi {
+        (lo, hi)
+    } else if x == lo {
+        (lo + 1, hi)
+    } else if x == hi {
+        (lo, hi - 1)
+    } else if x - lo >= hi - x {
+        (lo, x - 1)
+    } else {
+        (x + 1, hi)
+    };
+    (next != (0, n.saturating_sub(1))).then_some(next)
 }
 
 impl Status {
@@ -363,6 +462,7 @@ pub fn status(root: &Path) -> Result<Status> {
     )?;
     let mut st = parse_status(&out);
     st.op = op_state(root);
+    st.bisect = more::bisect_state(root);
     Ok(st)
 }
 
@@ -463,7 +563,7 @@ pub struct Commit {
     pub time: i64,
     pub refs: Vec<Ref>,
     pub subject: String,
-    /// The message after its first line (shown when hovering the commit in the graph).
+    /// The message after its first line (shown when hovering the commit in the history).
     pub body: String,
 }
 
@@ -677,6 +777,8 @@ pub enum Rev {
     Empty,
     /// A merge stage: 2 = current (ours), 3 = incoming (theirs).
     Stage(u8),
+    /// A file on disk, in or out of the repository (Compare with clipboard, Compare with selected).
+    File(PathBuf),
 }
 
 impl Rev {
@@ -689,6 +791,7 @@ impl Rev {
             Rev::Stage(2) => "Current (ours)".into(),
             Rev::Stage(3) => "Incoming (theirs)".into(),
             Rev::Stage(n) => format!("Stage {n}"),
+            Rev::File(p) => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         }
     }
 }
@@ -697,6 +800,7 @@ pub fn read_rev(root: &Path, rev: &Rev, path: &str) -> Option<String> {
     let bytes = match rev {
         Rev::Empty => return Some(String::new()),
         Rev::Working => std::fs::read(root.join(path)).ok()?,
+        Rev::File(p) => std::fs::read(p).ok()?,
         Rev::Index => git(root).args(["show", &format!(":{path}")]).output().ok().filter(|o| o.status.success())?.stdout,
         Rev::Stage(n) => git(root).args(["show", &format!(":{n}:{path}")]).output().ok().filter(|o| o.status.success())?.stdout,
         Rev::Commit(sha) => git(root).args(["show", &format!("{sha}:{path}")]).output().ok().filter(|o| o.status.success())?.stdout,
@@ -714,6 +818,7 @@ pub fn rev_file(root: &Path, rev: &Rev, path: &str) -> Option<PathBuf> {
     let spec = match rev {
         Rev::Empty => return None,
         Rev::Working => return Some(root.join(path)).filter(|p| p.is_file()),
+        Rev::File(p) => return Some(p.clone()).filter(|p| p.is_file()),
         Rev::Index => format!(":{path}"),
         Rev::Stage(n) => format!(":{n}:{path}"),
         Rev::Commit(sha) => format!("{sha}:{path}"),
@@ -755,7 +860,14 @@ pub struct Blame {
 /// Blame `path`. With `rev`, blames that revision; with `contents`, blames
 /// that text as if it were the working copy (so unsaved edits line up).
 pub fn blame(root: &Path, path: &str, rev: Option<&str>, contents: Option<&str>) -> Result<Blame> {
-    let mut args = vec!["blame", "--porcelain"];
+    // Lines moved or copied keep their first author; whitespace changes don't count; the
+    // commits in .git-blame-ignore-revs (a reformat) are looked past.
+    let mut args = vec!["blame", "--porcelain", "-w", "-M", "-C"];
+    let ignore = root.join(".git-blame-ignore-revs");
+    let ignore_arg = format!("--ignore-revs-file={}", ignore.display());
+    if ignore.is_file() {
+        args.push(&ignore_arg);
+    }
     if contents.is_some() {
         args.extend(["--contents", "-"]);
     }
@@ -908,11 +1020,14 @@ impl std::fmt::Display for CommitFailed {
 
 impl std::error::Error for CommitFailed {}
 
-/// Commits the index with `message`. An amend with no message keeps the last one.
-/// Waits for the shell's PATH first, so hooks find their tools; a refusal is a `CommitFailed`.
-pub fn commit(root: &Path, message: &str, amend: bool) -> Result<String> {
+/// Commits the index with `message`. An amend with no message keeps the last one; `no_verify`
+/// skips the hooks. Waits for the shell's PATH first, so hooks find their tools; a refusal is a `CommitFailed`.
+pub fn commit(root: &Path, message: &str, amend: bool, no_verify: bool) -> Result<String> {
     crate::tools::init_shell_path();
     let mut args = vec!["commit"];
+    if no_verify {
+        args.push("--no-verify");
+    }
     if amend && message.is_empty() {
         args.extend(["--amend", "--no-edit"]);
     } else {
@@ -982,10 +1097,20 @@ pub fn strip_ansi(text: &str) -> String {
     out
 }
 
+/// Every branch: the main one and the current one first (here, then on the remote), then the
+/// rest, local before remote.
 pub fn branches(root: &Path) -> Vec<String> {
-    run(root, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])
-        .map(|s| s.lines().filter(|l| !l.ends_with("/HEAD")).map(String::from).collect())
-        .unwrap_or_default()
+    let remotes = remotes(root);
+    let main = default_branch(root, &remotes);
+    let current = run(root, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    let (local, remote) = branches_split(root);
+    let rank = |b: &str| {
+        let short = remotes.iter().find_map(|r| b.strip_prefix(&format!("{r}/"))).unwrap_or(b);
+        if Some(short) == main.as_deref() { 0 } else if short == current { 1 } else { 2 }
+    };
+    let mut all: Vec<String> = local.into_iter().chain(remote).collect();
+    all.sort_by_key(|b| rank(b));
+    all
 }
 
 /// Local and remote branches for the graph's filter, most useful first: the current branch,
@@ -1057,6 +1182,20 @@ pub struct Branch {
     /// The upstream was deleted on the remote.
     pub gone: bool,
     pub head: bool,
+    /// Another local branch it is stacked on: that one's tip is in its history, and neither is
+    /// merged into the default branch (see `more::stack_parents`).
+    pub parent: Option<String>,
+}
+
+/// A line of HEAD's reflog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReflogEntry {
+    /// "HEAD@{0}"
+    pub name: String,
+    pub sha: String,
+    /// What happened: "rebase (finish): returning to refs/heads/main", "reset: moving to HEAD~1"…
+    pub action: String,
+    pub time: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1094,6 +1233,8 @@ pub struct RepoRefs {
     /// Newest first.
     pub tags: Vec<String>,
     pub stashes: Vec<Stash>,
+    /// HEAD's reflog, newest first (the last 300 lines).
+    pub reflog: Vec<ReflogEntry>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
     /// The repository tracks files with Git LFS (its `.gitattributes` says so).
@@ -1107,7 +1248,7 @@ pub fn repo_refs(root: &Path) -> RepoRefs {
         let f: Vec<&str> = l.split('\x1f').collect();
         let [name, up, track, head] = f[..] else { continue };
         let num = |key: &str| track.split(key).nth(1).and_then(|s| s.trim_start().split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).unwrap_or(0);
-        refs.local.push(Branch { name: name.into(), upstream: (!up.is_empty()).then(|| up.into()), ahead: num("ahead"), behind: num("behind"), gone: track.contains("gone"), head: head == "*" });
+        refs.local.push(Branch { name: name.into(), upstream: (!up.is_empty()).then(|| up.into()), ahead: num("ahead"), behind: num("behind"), gone: track.contains("gone"), head: head == "*", parent: None });
     }
     let current = refs.local.iter().find(|b| b.head).map(|b| b.name.clone()).unwrap_or_default();
     let names: Vec<String> = refs.local.iter().map(|b| b.name.clone()).collect();
@@ -1116,6 +1257,7 @@ pub fn repo_refs(root: &Path) -> RepoRefs {
     let mut local = names.clone();
     order_branches(&mut local, &mut [], &current, default.as_deref(), &remote_names);
     refs.local.sort_by_key(|b| local.iter().position(|n| *n == b.name));
+    more::stack_parents(root, &mut refs.local, default.as_deref());
     let all_remote = lines(&["for-each-ref", "--format=%(refname:short)", "refs/remotes"]);
     for r in &remote_names {
         let prefix = format!("{r}/");
@@ -1128,6 +1270,13 @@ pub fn repo_refs(root: &Path) -> RepoRefs {
         .filter_map(|l| {
             let mut f = l.splitn(3, '\x1f');
             Some(Stash { name: f.next()?.into(), sha: f.next()?.into(), subject: f.next().unwrap_or("").into() })
+        })
+        .collect();
+    refs.reflog = lines(&["reflog", "-n300", "--format=%gd%x1f%H%x1f%ct%x1f%gs"])
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\x1f');
+            Some(ReflogEntry { name: f.next()?.into(), sha: f.next()?.into(), time: f.next()?.parse().ok()?, action: f.next().unwrap_or("").into() })
         })
         .collect();
     refs.worktrees = parse_worktrees(&lines(&["worktree", "list", "--porcelain"]));
@@ -1184,17 +1333,37 @@ pub fn log_file(root: &Path, path: &str, limit: usize) -> Result<(Vec<Commit>, H
     Ok((commits, names))
 }
 
+/// The history search's prefixes: what each looks for, and its name in the search box.
+const SEARCH_MODES: [(&str, &str); 3] = [("text:", "Added or removed text"), ("regex:", "Regex in the diff"), ("path:", "Touched path")];
+
+/// A search's mode (its prefix: `text:`, `regex:` or `path:`) and what to look for; `None`
+/// is the message, author or hash search.
+pub fn search_mode(query: &str) -> (Option<(&'static str, &'static str)>, &str) {
+    SEARCH_MODES.iter().find_map(|m| query.strip_prefix(m.0).map(|q| (Some(*m), q.trim()))).unwrap_or((None, query))
+}
+
 /// Commits on any branch whose message or author contains `query`, or whose hash starts with
-/// it; newest first.
+/// it; newest first. `text:x` finds those that added or removed x (`git log -S`), `regex:x`
+/// those with a diff line matching x (`-G`), `path:x` those that touched x.
 pub fn search_log(root: &Path, query: &str, limit: usize) -> Result<Vec<Commit>> {
     let n = format!("-n{limit}");
     let mut shas: Vec<String> = Vec::new();
-    // Together, --grep and --author would both have to match.
-    for by in ["--grep", "--author"] {
-        let out = run(root, &["log", "--exclude=refs/stash", "--all", "-i", "--fixed-strings", &n, "--format=%H", &format!("{by}={query}")])?;
-        shas.extend(out.lines().map(String::from));
+    let (mode, query) = search_mode(query);
+    // Together, --grep and --author would both have to match: one pass each.
+    let passes: Vec<Vec<String>> = match mode {
+        None => ["--grep", "--author"].map(|by| vec!["-i".into(), "--fixed-strings".into(), format!("{by}={query}")]).into(),
+        _ if query.is_empty() => Vec::new(),
+        Some(("text:", _)) => vec![vec![format!("-S{query}")]],
+        Some(("regex:", _)) => vec![vec![format!("-G{query}")]],
+        Some(_) => vec![vec!["--".into(), query.into()]],
+    };
+    for pass in passes {
+        let mut args = vec!["log", "--exclude=refs/stash", "--all", &n, "--format=%H"];
+        args.extend(pass.iter().map(String::as_str));
+        shas.extend(run(root, &args)?.lines().map(String::from));
     }
-    if query.len() >= 4
+    if mode.is_none()
+        && query.len() >= 4
         && query.bytes().all(|b| b.is_ascii_hexdigit())
         && let Ok(sha) = run(root, &["rev-parse", "--verify", "-q", &format!("{query}^{{commit}}")])
     {
@@ -1332,6 +1501,46 @@ pub fn list_files(root: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A bare "git" makes every call copy the app's process first.
+    #[test]
+    fn git_is_run_by_its_full_path() {
+        assert!(super::program().is_absolute() && super::program() != std::path::Path::new("/usr/bin/git"), "{:?}", super::program());
+        assert!(super::run(&std::env::temp_dir(), &["--version"]).unwrap().starts_with("git version"));
+    }
+
+    #[test]
+    fn history_search_by_what_changed_and_the_reflog_lists_a_reset() {
+        let dir = std::env::temp_dir().join(format!("oskl-search-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |c: &str| assert!(std::process::Command::new("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false && echo base > a.txt && git add . && git commit -qm base");
+        sh("echo 'needle here' > b.txt && git add . && git commit -qm second && echo more >> a.txt && git add . && git commit -qm third");
+        let subjects = |q: &str| super::search_log(&dir, q, 50).unwrap().into_iter().map(|c| c.subject).collect::<Vec<_>>();
+        assert_eq!(subjects("text:needle"), ["second"], "added the word");
+        assert_eq!(subjects("regex:nee+dle"), ["second"], "a diff line matches");
+        assert_eq!(subjects("path:b.txt"), ["second"], "touched the path");
+        assert_eq!(subjects("text:"), Vec::<String>::new(), "nothing typed after the prefix");
+        assert_eq!(subjects("needle"), Vec::<String>::new(), "no message says it");
+        sh("git reset -q --hard HEAD~1");
+        let reflog = super::repo_refs(&dir).reflog;
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(reflog[0].action.starts_with("reset: moving to HEAD~1"), "{reflog:?}");
+        assert_eq!(reflog.len(), 4, "base, second, third, the reset");
+    }
+
+    #[test]
+    fn comparing_my_work_counts_commits_edits_and_new_files() {
+        let dir = std::env::temp_dir().join(format!("oskl-work-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |c: &str| assert!(std::process::Command::new("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false && echo a > a.txt && git add . && git commit -qm base");
+        sh("git switch -qc topic && echo b > b.txt && git add . && git commit -qm b && echo aa > a.txt && echo c > c.txt");
+        let mut paths: Vec<String> = super::compare(&dir, "main", super::WORK).unwrap().details.files.into_iter().map(|c| c.path).collect();
+        paths.sort();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(paths, ["a.txt", "b.txt", "c.txt"], "edited, committed, and not yet added");
+    }
+
     #[test]
     fn filter_reads_local_and_remote_branches_of_a_repo() {
         let base = std::env::temp_dir().join(format!("oskl-branches-{}", std::process::id()));
@@ -1340,7 +1549,7 @@ mod tests {
         let sh = |cmd: &str| {
             std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(&base).output().unwrap();
         };
-        sh("git init -q -b main up && cd up && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m one && git branch alpha && git branch zed");
+        sh("git init -q -b main up && cd up && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m one && git branch alpha && git branch zed");
         sh("git clone -q up work && cd work && git switch -qc topic");
         let (local, remote) = super::branches_split(&base.join("work"));
         assert_eq!(local, ["topic", "main"]);
@@ -1443,6 +1652,53 @@ mod live {
         sh("git switch -qc feature && printf 'theirs\\nkeep\\n' > a.txt && git commit -qam feat");
         sh("git switch -q main && printf 'ours\\nkeep\\n' > a.txt && git commit -qam mine");
         dir
+    }
+
+    #[test]
+    fn picking_keeps_one_run() {
+        use super::pick_run;
+        // 5 rows, all picked: untick the middle one, the longer side stays (a tie: the first).
+        assert_eq!(pick_run(None, 5, 2), Some((0, 1)));
+        assert_eq!(pick_run(None, 5, 1), Some((2, 4)));
+        assert_eq!(pick_run(None, 5, 0), Some((1, 4)));
+        assert_eq!(pick_run(None, 5, 4), Some((0, 3)));
+        // Ticking past a gap fills it; whole again is None.
+        assert_eq!(pick_run(Some((1, 1)), 5, 3), Some((1, 3)));
+        assert_eq!(pick_run(Some((1, 4)), 5, 0), None);
+        // The last one stays.
+        assert_eq!(pick_run(Some((2, 2)), 5, 2), Some((2, 2)));
+    }
+
+    #[test]
+    fn only_picked_commits_in_a_row_are_compared() {
+        let dir = std::env::temp_dir().join(format!("oskl-git-picked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |cmd: &str| Command::new("sh").arg("-c").arg(cmd).current_dir(&dir).output().unwrap();
+        sh("git init -q -b main && git config user.email t@t && git config user.name Tess && git config commit.gpgsign false");
+        sh("echo base > base.txt && git add . && git commit -qm base && git switch -qc feature");
+        sh("echo a > a.txt && git add . && git commit -qm one && echo b > b.txt && git add . && git commit -qm two && echo c > c.txt && git add . && git commit -qm three");
+        sh("echo d > d.txt && git add d.txt && echo more >> a.txt");
+        let mb = run(&dir, &["merge-base", "main", "HEAD"]).unwrap().trim().to_string();
+        let commits = super::commits_between(&dir, &mb, "HEAD").unwrap();
+        assert_eq!(commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["three", "two", "one"]);
+        assert_eq!(commits[0].author, "Tess");
+        let all: Vec<String> = commits.iter().map(|c| c.sha.clone()).collect();
+        let files = |d: super::CommitDetails| d.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        // One and three, not two: not in a row.
+        let gap: std::collections::HashSet<String> = [all[2].clone(), all[0].clone()].into();
+        assert!(super::compare_picked(&dir, &all, &gap, false).is_err());
+        let one: std::collections::HashSet<String> = [all[2].clone()].into();
+        let d = super::compare_picked(&dir, &all, &one, false).unwrap();
+        assert_eq!(d.parents, vec![mb.clone()]);
+        assert_eq!(files(d), ["a.txt"]);
+        // Two and three in a row, with the uncommitted changes: a plain diff to the files on disk.
+        let row: std::collections::HashSet<String> = [all[1].clone(), all[0].clone()].into();
+        let d = super::compare_picked(&dir, &all, &row, true).unwrap();
+        assert_eq!(d.sha, super::WORK);
+        assert_eq!(files(d), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+        assert!(super::compare_picked(&dir, &all, &one, true).is_err(), "uncommitted changes only with the newest commit");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

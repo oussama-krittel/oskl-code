@@ -83,6 +83,30 @@ fn class(c: char) -> CharClass {
     }
 }
 
+/// What a char is for moving by the parts of a name (camelCase, snake_case).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Upper,
+    Lower,
+    Digit,
+    Under,
+    Other(CharClass),
+}
+
+fn part(c: char) -> Part {
+    if c == '_' || c == '$' {
+        Part::Under
+    } else if c.is_uppercase() {
+        Part::Upper
+    } else if c.is_lowercase() {
+        Part::Lower
+    } else if c.is_numeric() {
+        Part::Digit
+    } else {
+        Part::Other(class(c))
+    }
+}
+
 pub struct Buffer {
     pub rope: Rope,
     pub sel: Sel,
@@ -265,25 +289,7 @@ impl Buffer {
 
     /// The line as displayed (tabs expanded) and the byte offset in it of every char column.
     pub fn display_line(&self, row: usize) -> (String, Vec<usize>) {
-        let line = self.line(row);
-        let mut out = String::with_capacity(line.len());
-        let mut map = Vec::with_capacity(line.len() + 1);
-        let mut d = 0;
-        for ch in line.chars() {
-            map.push(out.len());
-            if ch == '\t' {
-                let next = (d / self.tab_width + 1) * self.tab_width;
-                for _ in d..next {
-                    out.push(' ');
-                }
-                d = next;
-            } else {
-                out.push(ch);
-                d += 1;
-            }
-        }
-        map.push(out.len());
-        (out, map)
+        expand_tabs(&self.line(row), self.tab_width)
     }
 
     // ------------------------------------------------------------ editing core
@@ -506,6 +512,45 @@ impl Buffer {
         self.merge_cursors();
     }
 
+    /// A cursor on the line above the top one, or below the bottom one, in the same column
+    /// (the one the cursor was moved with, across short lines); it becomes the main cursor.
+    pub fn add_cursor_vertical(&mut self, down: bool) {
+        let all = self.all_sels();
+        let edge = if down { all.last() } else { all.first() }.copied().unwrap_or(self.sel);
+        let (row, col) = self.pos_to_rc(edge.head);
+        let target = if down { row + 1 } else { row.wrapping_sub(1) };
+        if target >= self.line_count() {
+            return;
+        }
+        let goal = if edge == self.sel { self.goal_col } else { None }.unwrap_or_else(|| self.display_col(row, col));
+        self.extra.push(self.sel);
+        self.sel = Sel::at(self.rc_to_pos(target, self.col_for_display(target, goal)));
+        self.merge_cursors();
+        self.goal_col = Some(goal);
+    }
+
+    /// One cursor at the end of each line a selection covers (selections inside a line stay).
+    pub fn split_selection_into_lines(&mut self) {
+        let mut out = Vec::new();
+        for s in self.all_sels() {
+            let r = s.range();
+            let (a, _) = self.pos_to_rc(r.start);
+            let (mut z, zcol) = self.pos_to_rc(r.end);
+            if z > a && zcol == 0 {
+                z -= 1;
+            }
+            if a == z {
+                out.push(s);
+            } else {
+                out.extend((a..=z).map(|row| Sel::at(self.line_start(row) + self.line_len(row))));
+            }
+        }
+        self.sel = out.pop().unwrap_or(self.sel);
+        self.extra = out;
+        self.merge_cursors();
+        self.goal_col = None;
+    }
+
     fn occurrences(&self, needle: &str, whole_word: bool) -> Vec<Range<usize>> {
         if needle.is_empty() {
             return Vec::new();
@@ -693,6 +738,84 @@ impl Buffer {
             }
         }
         pos
+    }
+
+    /// The end of the next part of a name: `camel|Case`, `snake|_case`, `HTML|Parser`, `v|2`.
+    pub fn part_right_pos(&self, from: usize) -> usize {
+        let len = self.len();
+        let at = |p: usize| part(self.rope.char(p));
+        let mut pos = from;
+        while pos < len && class(self.rope.char(pos)) == CharClass::Space {
+            pos += 1;
+        }
+        if pos < len && class(self.rope.char(pos)) == CharClass::Newline {
+            return pos + 1;
+        }
+        while pos < len && at(pos) == Part::Under {
+            pos += 1;
+        }
+        if pos >= len {
+            return pos;
+        }
+        let first = at(pos);
+        let start = pos;
+        while pos < len && at(pos) == first {
+            pos += 1;
+        }
+        if first == Part::Upper && pos < len && at(pos) == Part::Lower {
+            if pos - start > 1 {
+                // `HTMLParser`: the last capital starts the next part.
+                pos -= 1;
+            } else {
+                while pos < len && at(pos) == Part::Lower {
+                    pos += 1;
+                }
+            }
+        }
+        pos
+    }
+
+    /// The start of the part of a name before `from` (the mirror of `part_right_pos`).
+    pub fn part_left_pos(&self, from: usize) -> usize {
+        let at = |p: usize| part(self.rope.char(p));
+        let mut pos = from;
+        while pos > 0 && class(self.rope.char(pos - 1)) == CharClass::Space {
+            pos -= 1;
+        }
+        if pos > 0 && class(self.rope.char(pos - 1)) == CharClass::Newline {
+            return pos - 1;
+        }
+        if pos > 0 && at(pos - 1) != Part::Under {
+            let last = at(pos - 1);
+            while pos > 0 && at(pos - 1) == last {
+                pos -= 1;
+            }
+            if last == Part::Lower && pos > 0 && at(pos - 1) == Part::Upper {
+                pos -= 1;
+            }
+        }
+        while pos > 0 && at(pos - 1) == Part::Under {
+            pos -= 1;
+        }
+        pos
+    }
+
+    pub fn move_part(&mut self, forward: bool, extend: bool) {
+        self.goal_col = None;
+        let pos = if forward { self.part_right_pos(self.sel.head) } else { self.part_left_pos(self.sel.head) };
+        self.move_to(pos, extend);
+    }
+
+    /// ⌃⌥⌫: deletes the part of a name before the cursor.
+    pub fn delete_part(&mut self) {
+        if !self.sel.is_empty() {
+            return self.backspace();
+        }
+        let p = self.sel.head;
+        let start = self.part_left_pos(p);
+        if start < p {
+            self.replace(start..p, "", Some(Sel::at(start)), EditKind::Other);
+        }
     }
 
     pub fn move_word(&mut self, forward: bool, extend: bool) {
@@ -901,6 +1024,34 @@ impl Buffer {
         end.map(|e| (row, e))
     }
 
+    /// A Markdown heading's section as a fold (`row+1..=end`): up to the next heading of the same or
+    /// a higher level, trailing blank lines left out. A `#` line inside a fenced code block is
+    /// code, not a heading. None when `row` isn't a heading or its section is empty.
+    pub fn heading_fold(&self, row: usize) -> Option<(usize, usize)> {
+        let level = md_heading(&self.line(row))?;
+        let (mut open, mut end) = (None, None);
+        for (r, line) in self.rope.lines().enumerate() {
+            let line = line.to_string();
+            let fenced = md_in_fence(&line, &mut open);
+            if r < row {
+                continue;
+            }
+            if r == row {
+                if fenced {
+                    return None;
+                }
+                continue;
+            }
+            if !fenced && md_heading(&line).is_some_and(|l| l <= level) {
+                break;
+            }
+            if !line.trim().is_empty() {
+                end = Some(r);
+            }
+        }
+        end.map(|e| (row, e))
+    }
+
     /// Merge conflict blocks (`<<<<<<<` … `=======` … `>>>>>>>`, optionally with a `|||||||` base).
     pub fn conflicts(&self) -> Vec<Conflict> {
         let mut out = Vec::new();
@@ -981,6 +1132,33 @@ impl Buffer {
         } else {
             self.replace(r, &format!("\n{indent}"), None, EditKind::Other);
         }
+    }
+
+    /// Enter in a Markdown list, checklist, numbered list or quote: the next line starts the same
+    /// way (numbers count up, a checkbox is unticked). On an empty item it ends the list instead.
+    /// False (nothing done) when the cursor isn't after such a mark, or is in a code fence.
+    pub fn newline_markdown(&mut self) -> bool {
+        if !self.sel.is_empty() {
+            return false;
+        }
+        let (row, col) = self.pos_to_rc(self.sel.head);
+        let line = self.line(row);
+        let Some(MdStart { next, len, .. }) = md_start(&line) else { return false };
+        if col < len {
+            return false;
+        }
+        let mut open = None;
+        if self.rope.lines().take(row + 1).fold(false, |_, l| md_in_fence(&l.to_string(), &mut open)) {
+            return false;
+        }
+        if line.chars().skip(len).all(char::is_whitespace) {
+            let start = self.line_start(row);
+            self.replace(start..start + self.line_len(row), "", Some(Sel::at(start)), EditKind::Other);
+        } else {
+            let at = self.sel.head;
+            self.replace(at..at, &format!("\n{next}"), None, EditKind::Other);
+        }
+        true
     }
 
     pub fn newline_below(&mut self) {
@@ -1302,6 +1480,80 @@ impl Buffer {
     }
 }
 
+/// How a Markdown line starts, if it's a list item, checklist item, numbered item or quote.
+pub struct MdStart {
+    /// What the next line starts with (numbers count up, a checkbox is unticked).
+    pub next: String,
+    /// How many chars this line's own start takes (marks and the spaces after them).
+    pub len: usize,
+    /// A checklist item's box: the column of the char inside `[ ]`, and whether it's ticked.
+    pub task: Option<(usize, bool)>,
+}
+
+pub fn md_start(line: &str) -> Option<MdStart> {
+    let c: Vec<char> = line.chars().collect();
+    let spaces = |from: usize| c[from.min(c.len())..].iter().take_while(|x| **x == ' ').count();
+    let mut i = c.iter().take_while(|x| matches!(x, ' ' | '\t')).count();
+    let quoted = c.get(i) == Some(&'>');
+    while c.get(i) == Some(&'>') {
+        i += 1;
+        i += spaces(i);
+    }
+    let mut next: String = c[..i].iter().collect();
+    let digits = c[i.min(c.len())..].iter().take_while(|x| x.is_ascii_digit()).count();
+    let mark_end = if matches!(c.get(i), Some('-' | '*' | '+')) && c.get(i + 1) == Some(&' ') {
+        next.push(c[i]);
+        i + 1
+    } else if (1..10).contains(&digits) && matches!(c.get(i + digits), Some('.' | ')')) && c.get(i + digits + 1) == Some(&' ') {
+        let n: u64 = c[i..i + digits].iter().collect::<String>().parse().ok()?;
+        next.push_str(&format!("{}{}", n + 1, c[i + digits]));
+        i + digits + 1
+    } else {
+        return quoted.then_some(MdStart { next, len: i, task: None });
+    };
+    let gap = spaces(mark_end);
+    next.extend(&c[mark_end..mark_end + gap]);
+    let mut len = mark_end + gap;
+    let mut task = None;
+    if c.get(len) == Some(&'[') && matches!(c.get(len + 1), Some(' ' | 'x' | 'X')) && c.get(len + 2) == Some(&']') && c.get(len + 3).is_none_or(|x| *x == ' ') {
+        let gap = spaces(len + 3);
+        task = Some((len + 1, c[len + 1] != ' '));
+        next.push_str("[ ]");
+        next.extend(&c[len + 3..len + 3 + gap]);
+        len += 3 + gap;
+    }
+    Some(MdStart { next, len, task })
+}
+
+/// A Markdown heading line's level (`## Title` is 2): `#`s, then a space or the line's end.
+pub fn md_heading(line: &str) -> Option<usize> {
+    let t = line.trim_end_matches(['\r', '\n']);
+    let lead = t.len() - t.trim_start_matches(' ').len();
+    let hashes = t[lead..].chars().take_while(|c| *c == '#').count();
+    (lead < 4 && (1..=6).contains(&hashes) && t[lead + hashes..].chars().next().is_none_or(|c| c == ' ')).then_some(hashes)
+}
+
+/// Feed a Markdown file's lines in order: whether this one is part of a fenced code block (its
+/// opening and closing lines too). `open` is the fence being inside of, between calls.
+pub fn md_in_fence(line: &str, open: &mut Option<(char, usize)>) -> bool {
+    let t = line.trim();
+    let mark = t.chars().next().filter(|c| matches!(c, '`' | '~')).map(|c| (c, t.chars().take_while(|x| *x == c).count())).filter(|(_, n)| *n >= 3);
+    match (*open, mark) {
+        // Closing: the same mark, at least as long, and nothing else on the line.
+        (Some((c, n)), Some((m, run))) if m == c && run >= n && t.chars().all(|x| x == c) => {
+            *open = None;
+            true
+        }
+        (Some(_), _) => true,
+        // A backtick fence's info string has no backtick, else it's `code` in a line.
+        (None, Some((c, run))) if c == '~' || !t[run..].contains('`') => {
+            *open = Some((c, run));
+            true
+        }
+        (None, _) => false,
+    }
+}
+
 fn detect_indent(text: &str) -> String {
     let (mut tabs, mut spaces2, mut spaces4) = (0, 0, 0);
     for line in text.lines().take(500) {
@@ -1328,8 +1580,37 @@ fn detect_indent(text: &str) -> String {
     }
 }
 
+/// A line as displayed (tabs expanded to the next stop) and the byte offset in it of every char column.
+pub fn expand_tabs(line: &str, tab_width: usize) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(line.len());
+    let mut map = Vec::with_capacity(line.len() + 1);
+    let mut d = 0;
+    for ch in line.chars() {
+        map.push(out.len());
+        if ch == '\t' {
+            let next = (d / tab_width + 1) * tab_width;
+            for _ in d..next {
+                out.push(' ');
+            }
+            d = next;
+        } else {
+            out.push(ch);
+            d += 1;
+        }
+    }
+    map.push(out.len());
+    (out, map)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tabs_expand_to_the_next_stop() {
+        // A highlight at char 2 ('a') must land after both tabs, at byte 8.
+        assert_eq!(super::expand_tabs("\t\ta", 4), ("        a".to_string(), vec![0, 4, 8, 9]));
+        assert_eq!(super::expand_tabs("ab\tc", 4).1, vec![0, 1, 2, 4, 5]);
+    }
+
     use super::*;
 
     #[test]
@@ -1361,6 +1642,22 @@ mod tests {
         assert_eq!(b.word_right_pos(3), 4);
         assert_eq!(b.word_right_pos(7), 12);
         assert_eq!(b.word_left_pos(12), 9);
+    }
+
+    #[test]
+    fn parts_of_names() {
+        let b = Buffer::new("fooBar_baz HTMLParser v2 x");
+        let right: Vec<usize> = std::iter::successors(Some(0), |p| Some(b.part_right_pos(*p)).filter(|n| n != p)).collect();
+        // foo|Bar|_baz| HTML|Parser| v|2| x|
+        assert_eq!(right, [0, 3, 6, 10, 15, 21, 23, 24, 26]);
+        let left: Vec<usize> = std::iter::successors(Some(26), |p| Some(b.part_left_pos(*p)).filter(|n| n != p)).collect();
+        assert_eq!(left, [26, 25, 23, 22, 15, 11, 6, 3, 0]);
+        let mut b = Buffer::new("snake_case");
+        b.sel = Sel::at(10);
+        b.delete_part();
+        assert_eq!(b.text(), "snake");
+        b.delete_part();
+        assert_eq!(b.text(), "");
     }
 
     #[test]
@@ -1485,6 +1782,34 @@ mod tests {
     }
 
     #[test]
+    fn cursors_above_and_below_keep_their_column() {
+        let mut b = Buffer::new("abcdef\nab\nabcdef");
+        b.sel = Sel::at(5);
+        b.add_cursor_vertical(true);
+        b.add_cursor_vertical(true);
+        let at: Vec<_> = b.all_sels().iter().map(|s| b.pos_to_rc(s.head)).collect();
+        assert_eq!(at, [(0, 5), (1, 2), (2, 5)]);
+        b.add_cursor_vertical(true); // nothing below the last line
+        assert_eq!(b.all_sels().len(), 3);
+        b.add_cursor_vertical(false); // above the top one: none
+        assert_eq!(b.all_sels().len(), 3);
+        b.single_cursor();
+        b.goal_col = None;
+        b.sel = Sel::at(9); // end of "ab"
+        b.add_cursor_vertical(false);
+        assert_eq!((b.pos_to_rc(b.sel.head), b.all_sels().len()), ((0, 2), 2));
+    }
+
+    #[test]
+    fn selection_splits_into_one_cursor_per_line() {
+        let mut b = Buffer::new("one\ntwo\nthree\n");
+        b.sel = Sel { anchor: 1, head: 8 }; // "ne\ntwo\n"
+        b.split_selection_into_lines();
+        let at: Vec<_> = b.all_sels().iter().map(|s| b.pos_to_rc(s.head)).collect();
+        assert_eq!(at, [(0, 3), (1, 3)]);
+    }
+
+    #[test]
     fn line_ops_run_once_per_line() {
         let mut b = Buffer::new("one\ntwo");
         b.sel = Sel::at(0);
@@ -1510,6 +1835,51 @@ mod tests {
         b.type_char("\"");
         assert_eq!(b.text(), "\"x\"", "wraps the selection");
         assert_eq!(b.sel.range(), 1..2);
+    }
+
+    #[test]
+    fn enter_continues_markdown_lists() {
+        let enter = |text: &str| {
+            let mut b = Buffer::new(text);
+            b.sel = Sel::at(b.len());
+            let done = b.newline_markdown();
+            (done, b.text(), b.sel.head)
+        };
+        assert_eq!(enter("- one").1, "- one\n- ");
+        assert_eq!(enter("  * nested").1, "  * nested\n  * ");
+        assert_eq!(enter("9. nine").1, "9. nine\n10. ");
+        assert_eq!(enter("- [x] done").1, "- [x] done\n- [ ] ", "a new checkbox starts unticked");
+        assert_eq!(enter("> quoted").1, "> quoted\n> ");
+        assert_eq!(enter("> - in a quote").1, "> - in a quote\n> - ");
+        assert_eq!(md_start("  - [x] a").unwrap().task, Some((5, true)));
+        assert_eq!(md_start("> 3) [ ] a").unwrap().task, Some((6, false)));
+        assert!(md_start("- [] a").unwrap().task.is_none() && md_start("text").is_none());
+        // An empty item ends the list; plain text and fenced code are left to the normal Enter.
+        assert_eq!(enter("- one\n- "), (true, "- one\n".to_string(), 6));
+        assert_eq!(enter("1. one\n2. [ ] ").1, "1. one\n");
+        assert!(!enter("just text").0);
+        assert!(!enter("```\n- in code").0);
+        assert!(enter("```\ncode\n```\n- after").0);
+        // In the middle of an item the rest moves down with the mark.
+        let mut b = Buffer::new("- ab");
+        b.sel = Sel::at(3);
+        assert!(b.newline_markdown());
+        assert_eq!(b.text(), "- a\n- b");
+        // Before the mark it's a plain Enter.
+        let mut b = Buffer::new("- ab");
+        b.sel = Sel::at(1);
+        assert!(!b.newline_markdown());
+    }
+
+    #[test]
+    fn markdown_headings_fold_their_section() {
+        let b = Buffer::new("# A\ntext\n\n## B\nb1\n\n```\n# not a heading\n```\n\n# C\nc\n```\n# open fence");
+        assert_eq!(b.heading_fold(0), Some((0, 8)), "up to the next # heading, the fence's # skipped, blank lines left out");
+        assert_eq!(b.heading_fold(3), Some((3, 8)));
+        assert_eq!(b.heading_fold(7), None, "inside a fence");
+        assert_eq!(b.heading_fold(1), None, "not a heading");
+        assert_eq!(b.heading_fold(10), Some((10, 13)));
+        assert_eq!(Buffer::new("# Empty\n# Next").heading_fold(0), None);
     }
 
     #[test]
