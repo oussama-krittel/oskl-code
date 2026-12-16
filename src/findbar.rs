@@ -10,7 +10,7 @@ use crate::ui::px;
 use std::ops::Range;
 use std::sync::Arc;
 
-actions!(findbar, [ReplaceAll, ToggleFindCase, ToggleFindWord, ToggleFindRegex]);
+actions!(findbar, [ReplaceAll, ToggleFindCase, ToggleFindWord, ToggleFindRegex, ToggleFindInSelection]);
 
 pub fn bind_keys() {
     let c = Some("FindBar");
@@ -19,6 +19,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("alt-cmd-c", ToggleFindCase, c),
         crate::keybindings::kb("alt-cmd-w", ToggleFindWord, c),
         crate::keybindings::kb("alt-cmd-r", ToggleFindRegex, c),
+        crate::keybindings::kb("alt-cmd-s", ToggleFindInSelection, c),
     ]);
 }
 
@@ -29,19 +30,55 @@ pub enum FindEvent {
 
 impl EventEmitter<FindEvent> for FindBar {}
 
+/// What's searched without being editable: it marks and shows its own matches.
+#[derive(Clone)]
+pub enum ReadOnly {
+    Diff(WeakEntity<crate::diff_view::DiffView>),
+    Page(WeakEntity<crate::preview::PreviewView>),
+    Terminal(WeakEntity<crate::terminal::TerminalView>),
+}
+
+impl ReadOnly {
+    /// How many matches there are, and the one shown.
+    fn set_find(&self, re: Option<regex::Regex>, cx: &mut App) -> (usize, Option<usize>) {
+        match self {
+            ReadOnly::Diff(d) => d.update(cx, |d, cx| d.set_find(re, cx)),
+            ReadOnly::Page(p) => p.update(cx, |p, cx| p.set_find(re, cx)),
+            ReadOnly::Terminal(t) => t.update(cx, |t, cx| t.set_find(re, cx)),
+        }
+        .unwrap_or_default()
+    }
+
+    fn find_step(&self, forward: bool, cx: &mut App) -> Option<usize> {
+        match self {
+            ReadOnly::Diff(d) => d.update(cx, |d, cx| d.find_step(forward, cx)),
+            ReadOnly::Page(p) => p.update(cx, |p, cx| p.find_step(forward, cx)),
+            ReadOnly::Terminal(t) => t.update(cx, |t, cx| t.find_step(forward, cx)),
+        }
+        .ok()
+        .flatten()
+    }
+}
+
 pub struct FindBar {
     pub query: Entity<Editor>,
     replace: Entity<Editor>,
     pub show_replace: bool,
     opts: Options,
     target: Option<WeakEntity<Editor>>,
-    /// Searching a read-only diff instead of an editor (no replace there).
-    diff: Option<WeakEntity<crate::diff_view::DiffView>>,
+    /// Searching a read-only diff or page instead of an editor (no replace there).
+    diff: Option<ReadOnly>,
     matches: Arc<Vec<Range<usize>>>,
     current: Option<usize>,
     error: Option<String>,
     /// Where the cursor was when the bar opened; typing searches from here.
     origin: usize,
+    /// "Find in selection": the lines that were selected when it was turned on (or the bar opened
+    /// on a multi-line selection), and the text as last seen, to move the range along with edits.
+    range: Option<Range<usize>>,
+    seen: Option<String>,
+    /// The multi-line selection the bar opened on, for turning "in selection" on later.
+    open_sel: Option<Range<usize>>,
     _subs: Vec<Subscription>,
     _target_sub: Option<Subscription>,
 }
@@ -87,6 +124,9 @@ impl FindBar {
             current: None,
             error: None,
             origin: 0,
+            range: None,
+            seen: None,
+            open_sel: None,
             _subs: subs,
             _target_sub: None,
         }
@@ -94,8 +134,8 @@ impl FindBar {
 
     /// Opens on `target`, starting from its selection (used as the query when it's one line).
     pub fn open(&mut self, target: Entity<Editor>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.diff.take().and_then(|d| d.upgrade()) {
-            d.update(cx, |d, cx| d.set_find(None, cx));
+        if let Some(d) = self.diff.take() {
+            d.set_find(None, cx);
         }
         let (sel_text, origin) = {
             let e = target.read(cx);
@@ -103,6 +143,15 @@ impl FindBar {
             (e.buf.slice(r.clone()), r.start)
         };
         self.origin = origin;
+        // A selection of several lines is what to search in, like VS Code; the bar already open on
+        // this editor keeps its range when ⌘F is pressed again.
+        let again = self.target().as_ref() == Some(&target);
+        let lines = sel_text.contains('\n').then(|| target.read(cx).buf.sel.range());
+        if lines.is_some() || !again {
+            self.range = lines.clone();
+            self.seen = lines.as_ref().map(|_| target.read(cx).buf.text());
+            self.open_sel = lines;
+        }
         self.show_replace |= replace;
         self._target_sub = Some(cx.subscribe(&target, |bar, _, ev: &EditorEvent, cx| {
             if let EditorEvent::Changed = ev {
@@ -122,11 +171,11 @@ impl FindBar {
         self.refresh(true, cx);
     }
 
-    /// Opens on a read-only diff: the same search, matches highlighted in its rows.
-    pub fn open_diff(&mut self, target: Entity<crate::diff_view::DiffView>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens on a read-only diff or page: the same search, its matches highlighted there.
+    pub fn open_read_only(&mut self, target: ReadOnly, window: &mut Window, cx: &mut Context<Self>) {
         self.close(cx);
         self.show_replace = false;
-        self.diff = Some(target.downgrade());
+        self.diff = Some(target);
         self.query.update(cx, |q, cx| {
             q.buf.select_all();
             cx.notify();
@@ -137,13 +186,18 @@ impl FindBar {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(t) = self.target.as_ref().and_then(|t| t.upgrade()) {
-            t.update(cx, |e, cx| e.set_find_matches(Arc::default(), None, cx));
+            t.update(cx, |e, cx| {
+                e.set_find_matches(Arc::default(), None, cx);
+                e.set_find_scope(None, cx);
+            });
         }
-        if let Some(d) = self.diff.take().and_then(|d| d.upgrade()) {
-            d.update(cx, |d, cx| d.set_find(None, cx));
+        if let Some(d) = self.diff.take() {
+            d.set_find(None, cx);
         }
         self.target = None;
         self._target_sub = None;
+        self.range = None;
+        self.seen = None;
     }
 
     fn target(&self) -> Option<Entity<Editor>> {
@@ -154,7 +208,7 @@ impl FindBar {
     fn refresh(&mut self, jump: bool, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text();
         self.error = None;
-        if let Some(diff) = self.diff.as_ref().and_then(|d| d.upgrade()) {
+        if let Some(diff) = self.diff.clone() {
             let re = match SearchPanel::matcher(&query, self.opts) {
                 Ok(re) if !query.is_empty() => Some(re),
                 Ok(_) => None,
@@ -163,12 +217,18 @@ impl FindBar {
                     None
                 }
             };
-            let (n, current) = diff.update(cx, |d, cx| d.set_find(re, cx));
+            let (n, current) = diff.set_find(re, cx);
             self.matches = Arc::new(vec![0..0; n]);
             self.current = current;
             return cx.notify();
         }
         let Some(target) = self.target() else { return };
+        if self.range.is_some() {
+            let now = target.read(cx).buf.text();
+            self.follow_edits(&now);
+            self.seen = Some(now);
+        }
+        let range = self.range.clone();
         let matches: Vec<Range<usize>> = if query.is_empty() {
             Vec::new()
         } else {
@@ -178,8 +238,9 @@ impl FindBar {
                     let text = e.buf.text();
                     re.find_iter(&text)
                         .filter(|m| m.start() < m.end())
-                        .take(20_000)
                         .map(|m| e.buf.rope.byte_to_char(m.start())..e.buf.rope.byte_to_char(m.end()))
+                        .filter(|m| range.as_ref().is_none_or(|r| m.start >= r.start && m.end <= r.end))
+                        .take(20_000)
                         .collect()
                 }
                 Err(e) => {
@@ -195,15 +256,38 @@ impl FindBar {
             let m = self.matches[i].clone();
             target.update(cx, |e, cx| e.select_range(m, cx));
         }
-        let (matches, current) = (self.matches.clone(), self.current);
-        target.update(cx, |e, cx| e.set_find_matches(matches, current, cx));
+        let (matches, current, range) = (self.matches.clone(), self.current, self.range.clone());
+        target.update(cx, |e, cx| {
+            e.set_find_matches(matches, current, cx);
+            e.set_find_scope(range, cx);
+        });
         cx.notify();
+    }
+
+    /// Moves the searched range along with an edit made since the text was last seen: one inside
+    /// it grows or shrinks it, one before it shifts it.
+    // shortcut: finds the edit as the first char that differs and assumes a single edit, upgrade to the buffer's own edit list if several can happen between two refreshes.
+    fn follow_edits(&mut self, now: &str) {
+        let (Some(r), Some(old)) = (self.range.clone(), self.seen.as_deref()) else { return };
+        if old == now {
+            return;
+        }
+        let at = old.chars().zip(now.chars()).take_while(|(a, b)| a == b).count();
+        let delta = now.chars().count() as isize - old.chars().count() as isize;
+        let shift = |p: usize| (p as isize + delta).max(0) as usize;
+        self.range = Some(if at < r.start {
+            shift(r.start).max(at)..shift(r.end).max(at)
+        } else if at <= r.end {
+            r.start..shift(r.end).max(r.start)
+        } else {
+            r
+        });
     }
 
     /// Next (or previous) match after the cursor, wrapping around.
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if let Some(diff) = self.diff.as_ref().and_then(|d| d.upgrade()) {
-            self.current = diff.update(cx, |d, cx| d.find_step(forward, cx));
+        if let Some(diff) = self.diff.clone() {
+            self.current = diff.find_step(forward, cx);
             return cx.notify();
         }
         let Some(target) = self.target() else { return };
@@ -279,10 +363,15 @@ impl FindBar {
         }
         let Ok(re) = SearchPanel::matcher(&query, self.opts) else { return };
         let rep = self.replace.read(cx).text();
-        let text = target.read(cx).buf.text();
         let count = self.matches.len();
-        let new = if self.opts.regex { re.replace_all(&text, rep.as_str()).into_owned() } else { re.replace_all(&text, regex::NoExpand(&rep)).into_owned() };
-        target.update(cx, |e, cx| e.apply_format(&new, cx));
+        let replaced = |text: &str| if self.opts.regex { re.replace_all(text, rep.as_str()).into_owned() } else { re.replace_all(text, regex::NoExpand(&rep)).into_owned() };
+        if let Some(r) = self.range.clone() {
+            let new = replaced(&target.read(cx).buf.slice(r.clone()));
+            target.update(cx, |e, cx| e.replace_range(r, &new, cx));
+        } else {
+            let new = replaced(&target.read(cx).buf.text());
+            target.update(cx, |e, cx| e.apply_format(&new, cx));
+        }
         self.refresh(false, cx);
         cx.emit(FindEvent::Message(format!("Replaced {count} occurrence{}", if count == 1 { "" } else { "s" })));
     }
@@ -291,46 +380,51 @@ impl FindBar {
         match which {
             0 => self.opts.case = !self.opts.case,
             1 => self.opts.word = !self.opts.word,
-            _ => self.opts.regex = !self.opts.regex,
+            2 => self.opts.regex = !self.opts.regex,
+            // Off, remembering the lines (as edits moved them) for turning it on again.
+            _ if self.range.is_some() => {
+                self.open_sel = self.range.take();
+                self.seen = None;
+            }
+            _ => {
+                // The lines the bar opened on, or the ones selected now.
+                let target = self.target();
+                let now = target.as_ref().map(|t| t.read(cx).buf.sel.range()).filter(|r| target.as_ref().is_some_and(|t| t.read(cx).buf.slice(r.clone()).contains('\n')));
+                let Some((range, target)) = self.open_sel.clone().or(now).zip(target) else {
+                    return cx.emit(FindEvent::Message("Select some lines to search in first".into()));
+                };
+                self.seen = Some(target.read(cx).buf.text());
+                self.range = Some(range);
+            }
         }
         self.refresh(true, cx);
     }
 
     fn opt_button(&self, id: &'static str, label: &'static str, on: bool, which: u8, tip: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(20.))
-            .rounded(px(3.))
-            .text_size(px(10.5))
-            .font_family(theme::MONO_FONT)
-            .cursor_pointer()
-            .when(on, |d| d.bg(theme::frame_focused().opacity(0.25)).border_1().border_color(theme::frame_focused()).text_color(theme::fg_bright()))
-            .when(!on, |d| d.text_color(theme::fg_dim()).hover(|s| s.bg(theme::hover())))
-            .tooltip(ui::tooltip(tip))
-            .on_click(cx.listener(move |b, _, _, cx| b.toggle(which, cx)))
-            .child(label)
+        option_toggle(id, label, on, tip).on_click(cx.listener(move |b, _, _, cx| b.toggle(which, cx)))
     }
 
     fn field(&self, ed: &Entity<Editor>, window: &Window, cx: &App) -> Div {
         let focused = ed.read(cx).is_focused(window);
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .h(px(24.))
-            .pl(px(4.))
-            .pr(px(2.))
-            .gap(px(2.))
-            .bg(theme::bg_input())
-            .border_1()
-            .rounded(px(3.))
-            .border_color(if focused { theme::focus_border() } else { theme::border_input() })
-            .child(div().flex_1().min_w_0().child(ed.clone()))
+        ui::field(ed.clone(), focused).flex_1().pr(px(4.)).gap(px(2.))
     }
+}
+
+/// A small mono toggle (Aa, ab, .*) inside a search field; chain `.on_click`. Shared with the search panel.
+pub(crate) fn option_toggle(id: &'static str, label: &'static str, on: bool, tip: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(20.))
+        .rounded(theme::r_sm())
+        .text_size(theme::text_sm())
+        .font_family(theme::mono_font())
+        .when(on, |d| d.bg(theme::accent_soft()).text_color(theme::accent_text()))
+        .when(!on, |d| d.text_color(theme::fg_muted()).hover(|s| s.bg(theme::ghost_hover())))
+        .tooltip(ui::tooltip(tip))
+        .child(label)
 }
 
 impl Render for FindBar {
@@ -342,41 +436,41 @@ impl Render for FindBar {
             (_, n, Some(i)) => format!("{} of {n}", i + 1),
             (_, n, None) => format!("{n} found"),
         };
-        let icon_btn = |id: &'static str, icon: &'static str, tip: &'static str| ui::icon_button(id, icon).size(px(20.)).tooltip(ui::tooltip(tip));
+        let icon_btn = |id: &'static str, icon: &'static str, tip: &'static str| ui::icon_button(id, icon).tooltip(ui::tooltip(tip));
         div()
             .key_context("FindBar")
             .on_action(cx.listener(Self::replace_all))
             .on_action(cx.listener(|b, _: &ToggleFindCase, _, cx| b.toggle(0, cx)))
             .on_action(cx.listener(|b, _: &ToggleFindWord, _, cx| b.toggle(1, cx)))
             .on_action(cx.listener(|b, _: &ToggleFindRegex, _, cx| b.toggle(2, cx)))
+            .on_action(cx.listener(|b, _: &ToggleFindInSelection, _, cx| b.toggle(3, cx)))
             .occlude()
             .w(px(440.))
             .max_w_full()
-            .p(px(5.))
+            .p(px(4.))
             .flex()
             .gap(px(4.))
             .bg(theme::bg_popup())
             .border_1()
-            .border_color(theme::border_input())
-            .rounded(px(6.))
-            .shadow_lg()
-            .text_size(px(11.))
+            .border_color(theme::border())
+            .rounded(theme::r_lg())
+            .shadow_md()
+            .text_size(theme::text_sm())
             .child(
                 div()
                     .id("find-toggle-replace")
                     .flex()
                     .justify_center()
                     .w(px(16.))
-                    .pt(px(5.))
-                    .cursor_pointer()
-                    .rounded(px(3.))
-                    .hover(|s| s.bg(theme::hover()))
+                    .pt(px(6.))
+                    .rounded(theme::r_sm())
+                    .hover(|s| s.bg(theme::ghost_hover()))
                     .tooltip(ui::tooltip("Toggle replace (⌥⌘F)"))
                     .on_click(cx.listener(|b, _, _, cx| {
                         b.show_replace = !b.show_replace;
                         cx.notify();
                     }))
-                    .child(ui::small_icon(if self.show_replace { "chevron-down" } else { "chevron-right" }, theme::fg())),
+                    .child(ui::small_icon(if self.show_replace { "chevron-down" } else { "chevron-right" }, theme::fg_muted()).size(px(10.))),
             )
             .child(
                 div()
@@ -394,9 +488,10 @@ impl Render for FindBar {
                                 self.field(&self.query, window, cx)
                                     .child(self.opt_button("find-case", "Aa", self.opts.case, 0, "Match case (⌥⌘C)", cx))
                                     .child(self.opt_button("find-word", "ab", self.opts.word, 1, "Whole word (⌥⌘W)", cx))
-                                    .child(self.opt_button("find-regex", ".*", self.opts.regex, 2, "Regex (⌥⌘R)", cx)),
+                                    .child(self.opt_button("find-regex", ".*", self.opts.regex, 2, "Regex (⌥⌘R)", cx))
+                                    .when(self.diff.is_none(), |d| d.child(self.opt_button("find-selection", "≡", self.range.is_some(), 3, "Find in selection (⌥⌘S)", cx))),
                             )
-                            .child(div().w(px(62.)).flex_none().text_color(if self.error.is_some() || (self.matches.is_empty() && self.has_query(cx)) { theme::git_deleted() } else { theme::fg_dim() }).child(count))
+                            .child(div().w(px(62.)).flex_none().text_color(if self.error.is_some() || (self.matches.is_empty() && self.has_query(cx)) { theme::danger() } else { theme::fg_muted() }).child(count))
                             .child(icon_btn("find-prev", "arrow-up", "Previous match (↑ · ⇧⌘G)").on_click(cx.listener(|b, _, _, cx| b.step(false, cx))))
                             .child(icon_btn("find-next", "arrow-down", "Next match (↓ · Enter · ⌘G)").on_click(cx.listener(|b, _, _, cx| b.step(true, cx))))
                             .child(icon_btn("find-close", "close", "Close (Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Close)))),
@@ -408,21 +503,19 @@ impl Render for FindBar {
                                 .items_center()
                                 .gap(px(4.))
                                 .child(self.field(&self.replace, window, cx))
-                                .child(icon_btn("find-replace-one", "check", "Replace (Enter)").on_click(cx.listener(|b, _, _, cx| b.replace_one(cx))))
                                 .child(
-                                    div()
-                                        .id("find-replace-all")
-                                        .px(px(6.))
-                                        .h(px(20.))
-                                        .flex()
-                                        .items_center()
-                                        .rounded(px(3.))
-                                        .cursor_pointer()
-                                        .text_color(theme::fg())
-                                        .hover(|s| s.bg(theme::hover()))
+                                    ui::button("find-replace-one", "Replace", None, ui::Btn::Secondary)
+                                        .h(theme::row_h())
+                                        .px(px(8.))
+                                        .tooltip(ui::tooltip("Replace (Enter)"))
+                                        .on_click(cx.listener(|b, _, _, cx| b.replace_one(cx))),
+                                )
+                                .child(
+                                    ui::button("find-replace-all", "Replace All", None, ui::Btn::Secondary)
+                                        .h(theme::row_h())
+                                        .px(px(8.))
                                         .tooltip(ui::tooltip("Replace all (⌥Enter)"))
-                                        .on_click(cx.listener(|b, _, w, cx| b.replace_all(&ReplaceAll, w, cx)))
-                                        .child("All"),
+                                        .on_click(cx.listener(|b, _, w, cx| b.replace_all(&ReplaceAll, w, cx))),
                                 ),
                         )
                     }),

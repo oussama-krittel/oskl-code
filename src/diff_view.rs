@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-actions!(diff_view, [NextRow, PrevRow, NextHunk, PrevHunk, ToggleBlame, ToggleInline, OpenFile, CopyRow, SelectAllNew, Top, Bottom, PageDownRows, PageUpRows]);
+actions!(diff_view, [NextRow, PrevRow, NextHunk, PrevHunk, ToggleBlame, ToggleInline, OpenFile, CopyRow, SelectAllNew, CommentLine, CommentToLine, ToggleSpaces, UnstageChange, Top, Bottom, PageDownRows, PageUpRows, SpaceKey]);
 
 pub fn bind_keys() {
     // Not while typing a comment on a line: n, p, b and v are letters there.
@@ -31,16 +31,58 @@ pub fn bind_keys() {
         crate::keybindings::kb("shift-f7", PrevHunk, c),
         crate::keybindings::kb("b", ToggleBlame, c),
         crate::keybindings::kb("v", ToggleInline, c),
+        crate::keybindings::kb("w", ToggleSpaces, c),
+        crate::keybindings::kb("u", UnstageChange, c),
+        crate::keybindings::kb("cmd-alt-y", UnstageChange, c),
+        // In a pull request: comment on the selected line, or on the lines up to it.
+        crate::keybindings::kb("c", CommentLine, c),
+        crate::keybindings::kb("shift-c", CommentToLine, c),
         crate::keybindings::kb("enter", OpenFile, c),
         crate::keybindings::kb("o", OpenFile, c),
         crate::keybindings::kb("cmd-c", CopyRow, c),
         crate::keybindings::kb("cmd-a", SelectAllNew, c),
         crate::keybindings::kb("g", Top, c),
         crate::keybindings::kb("shift-g", Bottom, c),
-        crate::keybindings::kb("space", PageDownRows, c),
+        // Mark reviewed in a diff of uncommitted work, else a page down.
+        crate::keybindings::kb("space", SpaceKey, c),
         crate::keybindings::kb("pagedown", PageDownRows, c),
         crate::keybindings::kb("pageup", PageUpRows, c),
     ]);
+}
+
+/// Whether diffs ignore spaces now (the last choice, for the diffs opened next).
+pub fn ignoring_spaces() -> bool {
+    IGNORE_SPACES.get()
+}
+
+pub fn set_ignoring_spaces(on: bool) {
+    IGNORE_SPACES.set(on);
+}
+
+/// A diff's header strip: 36 points on the editor surface, a hairline under it.
+pub fn header_bar() -> Div {
+    // In a narrow split the buttons go on a second row instead of off the edge.
+    ui::bar().h_auto().min_h(ui::px(36.)).py(ui::px(4.)).flex_wrap().gap(ui::px(8.)).bg(theme::bg_editor())
+}
+
+/// A run of related header buttons.
+pub fn group() -> Div {
+    div().flex().items_center().gap(ui::px(4.))
+}
+
+/// A hairline between two groups of header buttons.
+pub fn group_sep() -> Div {
+    div().flex_none().w(ui::px(1.)).h(ui::px(16.)).bg(theme::border())
+}
+
+/// "Mark reviewed" with its key, in the header of a diff of uncommitted work.
+pub fn mark_reviewed_button(id: &'static str) -> Stateful<Div> {
+    ui::button(id, "Mark reviewed", None, ui::Btn::Secondary)
+        .debug_selector(move || id.into())
+        .h(theme::row_h())
+        .px(ui::px(8.))
+        .child(ui::kbd("space"))
+        .tooltip(ui::tooltip("Check this file off and open the next (Space)"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,11 +102,20 @@ struct Row {
     r: Option<usize>,
     l_hl: Vec<Range<usize>>,
     r_hl: Vec<Range<usize>>,
+    /// A gap: how many lines it stands for, and the first of them among all the rows.
     hidden: usize,
+    from: usize,
+}
+
+thread_local! {
+    /// Diffs ignore spaces: the last choice, for the diffs opened next (not kept over a
+    /// restart, so a change is never hidden without someone having asked today).
+    static IGNORE_SPACES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 type BlameLines = Vec<Option<Arc<BlameCommit>>>;
 
+#[derive(Clone)]
 struct Loaded {
     left: Vec<String>,
     right: Vec<String>,
@@ -80,9 +131,15 @@ struct Loaded {
 
 pub struct DiffView {
     focus: FocusHandle,
-    root: PathBuf,
+    pub root: PathBuf,
+    /// In a pull request: whether this file is checked off (Some), for "Mark reviewed" in the
+    /// header (the uncommitted work's diff has its own).
+    pub review: Option<bool>,
     pub spec: DiffSpec,
     data: Option<Arc<Loaded>>,
+    /// What `data` was made from (both sides and the spaces setting), to skip a reload that
+    /// would show the same.
+    read: Option<u64>,
     error: Option<String>,
     left_blame: Option<Arc<BlameLines>>,
     right_blame: Option<Arc<BlameLines>>,
@@ -111,6 +168,10 @@ pub struct DiffView {
     pub font_size: f32,
     /// A + on each line's number, to comment on it (a pull request's review).
     pub commentable: bool,
+    /// Only the new side takes comments (the old one isn't the pull request's base).
+    pub new_side_only: bool,
+    /// Lines that differ only in spaces count as the same.
+    ignore_spaces: bool,
     /// The file's history button (off in a pull request, where it has no place).
     pub history: bool,
     /// What shows under a row: (old line, new line), 1-based, as the row shows them.
@@ -124,6 +185,8 @@ pub struct DiffView {
     hunks: std::rc::Rc<Vec<u32>>,
     /// The parts as git cuts them (what GitHub goes by), once read: they decide over `hunks`.
     pub git_hunks: Option<Vec<crate::git::gh::Hunk>>,
+    /// The right-click menu, while open.
+    menu: Option<ui::PopMenu<DiffView>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -138,11 +201,17 @@ impl EventEmitter<CommentOn> for DiffView {}
 
 impl DiffView {
     pub fn new(root: PathBuf, spec: DiffSpec, user_email: Option<String>, show_blame: bool, font_size: f32, cx: &mut Context<Self>) -> Self {
+        crate::util::trace_render(&format!("diff created {}", spec.path));
+        // Files compared by hand (clipboard, two files) have no history.
+        let history = !matches!(spec.left, Rev::File(_)) && !matches!(spec.right, Rev::File(_));
         let mut view = Self {
             focus: cx.focus_handle(),
             root,
             spec,
+            review: None,
+            menu: None,
             data: None,
+            read: None,
             error: None,
             left_blame: None,
             right_blame: None,
@@ -164,7 +233,9 @@ impl DiffView {
             sel_new: Default::default(),
             font_size,
             commentable: false,
-            history: true,
+            new_side_only: false,
+            ignore_spaces: IGNORE_SPACES.get(),
+            history,
             annotate: None,
             marked: None,
             comment_drag: None,
@@ -208,6 +279,12 @@ impl DiffView {
         cx.notify();
     }
 
+    /// The line-number column: its widest number at this code size.
+    fn num_w(&self) -> f32 {
+        let lines = self.data.as_ref().map_or(0, |d| d.left.len().max(d.right.len()));
+        lines.to_string().len().max(3) as f32 * self.font_size * 0.62 + self.font_size + 12.
+    }
+
     fn row_h(&self) -> f32 {
         (self.font_size * 1.7).round()
     }
@@ -224,27 +301,49 @@ impl DiffView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let spec = self.spec.clone();
+        let spaces = self.ignore_spaces;
         let load = cx.background_executor().spawn(async move {
             let left_path = spec.old_path.clone().unwrap_or(spec.path.clone());
             let left = git::read_rev(&root, &spec.left, &left_path);
             let right = git::read_rev(&root, &spec.right, &spec.path);
-            match (left, right) {
-                (Some(l), Some(r)) => Ok(prepare(&l, &r, &spec.path)),
+            let read = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (&left, &right, spaces).hash(&mut h);
+                h.finish()
+            };
+            (read, match (left, right) {
+                (Some(l), Some(r)) => Ok(prepare(&l, &r, &spec.path, spaces)),
                 _ => Err("Binary file or missing revision — nothing to show.".to_string()),
-            }
+            })
         });
         let task = cx.spawn(async move |this, cx| {
-            let result = load.await;
+            let (read, result) = load.await;
             this.update(cx, |view, cx| {
+                // The same as shown: nothing redraws, the place in it stays.
+                if view.read == Some(read) {
+                    return;
+                }
+                let again = view.read.is_some();
+                view.read = Some(read);
+                if again {
+                    view.load_blame(cx);
+                }
                 match result {
                     Ok(data) => {
-                        let first_hunk = data.side.iter().position(|r| r.kind != Kind::Equal);
+                        crate::util::trace_render(&format!("diff rebuilt {}", view.spec.path));
+                        let top = view.list.logical_scroll_top();
                         view.data = Some(Arc::new(data));
+                        if again {
+                            view.sync_list();
+                            view.list.scroll_to(top);
+                        }
                         view.error = None;
                         view.collect_hits();
                         if view.selected.is_none()
-                            && let Some(ix) = first_hunk
+                            && let Some(ix) = view.find_hits.first().map(|h| h.0).or_else(|| view.first_change())
                         {
+                            view.find_current = (!view.find_hits.is_empty()).then_some(0);
                             view.selected = Some(ix);
                             view.sync_list();
                             view.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(5), offset_in_item: gpui::px(0.) });
@@ -258,7 +357,10 @@ impl DiffView {
         });
         self._tasks = vec![task];
         // Always read: the selected line shows who wrote it even with the blame column off.
-        self.load_blame(cx);
+        // (A reload reads it once it knows the file changed.)
+        if self.read.is_none() {
+            self.load_blame(cx);
+        }
     }
 
     fn load_blame(&mut self, cx: &mut Context<Self>) {
@@ -309,6 +411,17 @@ impl DiffView {
         }
     }
 
+    /// The first changed row, as the rows are shown now (folded or not).
+    fn first_change(&self) -> Option<usize> {
+        self.rows().iter().position(|r| !matches!(r.kind, Kind::Equal | Kind::Gap))
+    }
+
+    /// The selected row's line and the row at the top of the view (tests).
+    #[cfg(test)]
+    pub fn place(&self) -> (Option<usize>, usize) {
+        (self.selected.and_then(|s| self.rows().get(s)).and_then(|r| r.r.or(r.l)).map(|l| l + 1), self.list.logical_scroll_top().item_ix)
+    }
+
     /// How many lines each gap row stands for, in order (tests).
     #[cfg(test)]
     pub fn gap_rows(&self) -> Vec<usize> {
@@ -331,10 +444,11 @@ impl DiffView {
         self.changes_only = on;
         self.selected = None;
         self.collect_hits();
-        if let Some(line) = line
-            && let Some(ix) = self.rows().iter().position(|r| r.r == Some(line) || r.l == Some(line))
-        {
-            self.select(ix, cx);
+        // The line you were on stays in view, with the lines before it; the first change when it
+        // was a fold or is folded away now.
+        let at = line.and_then(|line| self.rows().iter().position(|r| r.r == Some(line)).or_else(|| self.rows().iter().position(|r| r.l == Some(line))));
+        if let Some(ix) = at.or_else(|| self.first_change()) {
+            self.go_to_hunk(ix, cx);
         }
         cx.notify();
     }
@@ -427,25 +541,53 @@ impl DiffView {
         self.select(usize::MAX, cx);
     }
 
+    /// The first changed row of each part of the diff (the same parts the outline marks).
     fn hunk_starts(&self) -> Vec<usize> {
-        let rows = self.rows();
-        (0..rows.len())
-            .filter(|&i| !matches!(rows[i].kind, Kind::Equal | Kind::Gap) && (i == 0 || matches!(rows[i - 1].kind, Kind::Equal | Kind::Gap)))
+        let mut last = 0;
+        self.rows()
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| {
+                let id = self.hunks.get(*i).copied().unwrap_or(0);
+                let starts = id != 0 && id != last && !matches!(r.kind, Kind::Equal | Kind::Gap);
+                if starts {
+                    last = id;
+                }
+                starts
+            })
+            .map(|(i, _)| i)
             .collect()
     }
 
+    /// Which part of the diff has the keyboard (1-based) and how many there are.
+    fn hunk_position(&self) -> (usize, usize) {
+        let starts = self.hunk_starts();
+        let at = self.selected.map_or(0, |s| starts.partition_point(|&h| h <= s));
+        // On a row inside a part, that part; between parts, the one just passed.
+        let cur = self.selected.and_then(|s| self.hunks.get(s)).filter(|h| **h != 0).map_or(at, |h| *h as usize);
+        (cur, starts.len())
+    }
+
+    /// Selects a part of the diff and scrolls it up with a few lines of context above it.
+    fn go_to_hunk(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.select(ix, cx);
+        self.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(5), offset_in_item: gpui::px(0.) });
+    }
+
     fn next_hunk(&mut self, _: &NextHunk, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync_list();
         let cur = self.selected.unwrap_or(0);
         let hunks = self.hunk_starts();
         if let Some(&h) = hunks.iter().find(|&&h| h > cur).or(hunks.first()) {
-            self.select(h, cx);
+            self.go_to_hunk(h, cx);
         }
     }
     fn prev_hunk(&mut self, _: &PrevHunk, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync_list();
         let cur = self.selected.unwrap_or(0);
         let hunks = self.hunk_starts();
         if let Some(&h) = hunks.iter().rev().find(|&&h| h < cur).or(hunks.last()) {
-            self.select(h, cx);
+            self.go_to_hunk(h, cx);
         }
     }
 
@@ -498,6 +640,23 @@ impl DiffView {
         self.spec.left == Rev::Commit("HEAD".into()) && self.spec.right == Rev::Index
     }
 
+    /// The right side is the working tree or the index: a diff of work not committed yet.
+    fn uncommitted(&self) -> bool {
+        matches!(self.spec.right, Rev::Working | Rev::Index)
+    }
+
+    fn mark_reviewed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(Request::MarkReviewed { root: self.root.clone(), path: self.spec.path.clone() });
+    }
+
+    fn space(&mut self, _: &SpaceKey, w: &mut Window, cx: &mut Context<Self>) {
+        if self.uncommitted() || self.review.is_some() {
+            self.mark_reviewed(cx);
+        } else {
+            self.page_down(&PageDownRows, w, cx);
+        }
+    }
+
     /// Unstages the change at the selected row.
     pub fn unstage_part(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows();
@@ -519,6 +678,10 @@ impl DiffView {
     }
 
     fn open_file(&mut self, _: &OpenFile, _: &mut Window, cx: &mut Context<Self>) {
+        // On folded lines: show them.
+        if let Some(ix) = self.selected.filter(|s| self.rows().get(*s).is_some_and(|r| r.kind == Kind::Gap)) {
+            return self.open_gap(ix, cx);
+        }
         let line = self.selected.and_then(|s| self.rows().get(s)).and_then(|r| r.r.or(r.l));
         self.emit_open(line, cx);
     }
@@ -528,6 +691,75 @@ impl DiffView {
             return cx.emit(Request::Error("File was deleted".into()));
         }
         cx.emit(Request::OpenFile { path: self.root.join(&self.spec.path), line, preview: false });
+    }
+
+    /// Shows the lines the gap at row `ix` stands for (in both layouts).
+    fn open_gap(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(gap) = self.rows().get(ix).filter(|r| r.kind == Kind::Gap).cloned() else { return };
+        let Some(data) = &mut self.data else { return };
+        let full = if self.inline || self.spec.left == Rev::Empty || self.spec.right == Rev::Empty { &data.inline } else { &data.side };
+        let Some(first) = full.get(gap.from).map(|r| (r.l, r.r)) else { return };
+        let d = Arc::make_mut(data);
+        for (all, short) in [(&d.side, &mut d.side_short), (&d.inline, &mut d.inline_short)] {
+            let at = short.iter().position(|r| r.kind == Kind::Gap && all.get(r.from).is_some_and(|f| (f.l, f.r) == first));
+            if let Some(at) = at {
+                let (from, n) = (short[at].from, short[at].hidden);
+                short.splice(at..=at, all[from..from + n].iter().cloned());
+            }
+        }
+        if let Some(s) = self.selected.filter(|s| *s > ix) {
+            self.selected = Some(s + gap.hidden - 1);
+        }
+        let top = self.list.logical_scroll_top();
+        self.collect_hits();
+        self.sync_list();
+        self.list.scroll_to(top);
+        cx.notify();
+    }
+
+    /// The button or `w`: lines that differ only in spaces count as the same, or not.
+    fn toggle_spaces(&mut self, _: &ToggleSpaces, _: &mut Window, cx: &mut Context<Self>) {
+        self.ignore_spaces = !self.ignore_spaces;
+        IGNORE_SPACES.set(self.ignore_spaces);
+        self.selected = None;
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// `c`: a comment on the selected line (shift: on the lines from the open box's to it).
+    fn comment_line(&mut self, extend: bool, cx: &mut Context<Self>) {
+        if !self.commentable {
+            return;
+        }
+        let Some(row) = self.selected.and_then(|s| self.rows().get(s)) else { return };
+        let (new_side, line) = match (row.r, row.l.filter(|_| !self.new_side_only)) {
+            (Some(r), _) => (true, r + 1),
+            (None, Some(l)) => (false, l + 1),
+            _ => return,
+        };
+        if self.hunk_of(new_side, line).is_none() {
+            return cx.emit(Request::Error("GitHub takes comments only on a change and the 3 lines around it".into()));
+        }
+        cx.emit(CommentOn(new_side, line, extend, None));
+    }
+
+    /// The new side's lines `a` to `b` (1-based).
+    pub fn new_lines(&self, a: usize, b: usize) -> String {
+        let lines = self.data.as_ref().map(|d| d.right.as_slice()).unwrap_or(&[]);
+        lines.get(a.saturating_sub(1)..b.min(lines.len())).unwrap_or(&[]).join("\n")
+    }
+
+    /// The link to row `row` on GitHub: the new side's line, or the old one's when removed.
+    fn web_link(&self, l: Option<usize>, r: Option<usize>) -> anyhow::Result<String> {
+        let (rev, path, line) = match r {
+            Some(r) => (&self.spec.right, &self.spec.path, r),
+            None => (&self.spec.left, self.spec.old_path.as_ref().unwrap_or(&self.spec.path), l.unwrap_or(0)),
+        };
+        let rev = match rev {
+            Rev::Commit(c) => Some(c.as_str()),
+            _ => None,
+        };
+        git::gh::link(&self.root, git::gh::Spot::File { rev, path, line: Some(line + 1) })
     }
 
     /// ⌘C: the selected text (either side), else the selected row's line.
@@ -541,6 +773,96 @@ impl DiffView {
         if let Some(text) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    /// Everything the right-click menu on row `ix` can do.
+    fn open_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(data) = self.data.clone() else { return };
+        let Some(row) = self.rows().get(ix).cloned() else { return };
+        self.selected = Some(ix);
+        let picked = [&self.sel_new, &self.sel_old].into_iter().map(|s| s.text()).find(|t| !t.is_empty());
+        let line = row.r.map(|i| data.right[i].clone()).or_else(|| row.l.map(|i| data.left[i].clone())).unwrap_or_default();
+        let (copy_label, copy) = match picked {
+            Some(t) => ("Copy", t),
+            None => ("Copy Line", line),
+        };
+        let put = |text: String| move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let mut items = vec![ui::pop_item(copy_label, "⌘C", put(copy))];
+        if let Some(text) = self.change_text(ix) {
+            items.push(ui::pop_item("Copy Change", "", put(text)));
+        }
+        let whole = if self.spec.right == Rev::Empty { &data.left } else { &data.right };
+        items.push(ui::pop_item("Copy Whole File", "", put(whole.join("\n"))));
+        items.push(ui::pop_item("Select All", "⌘A", |v: &mut Self, w, cx| v.select_all_new(&SelectAllNew, w, cx)));
+        // Lines picked in a commit's diff: split the commit by them.
+        if let Some((sha, rows)) = self.split_pick() {
+            items.push(None);
+            for (label, remove) in [("Move These Lines to a New Commit", false), ("Remove These Lines from the Commit", true)] {
+                let (sha, rows) = (sha.clone(), rows.clone());
+                items.push(ui::pop_item(label, "", move |v: &mut Self, _, cx| {
+                    cx.emit(Request::SplitCommit { root: v.root.clone(), sha: sha.clone(), path: v.spec.path.clone(), rows: rows.clone(), remove });
+                }));
+            }
+        }
+        items.push(None);
+        let (rel, full) = (self.spec.path.clone(), self.root.join(&self.spec.path));
+        let n = row.r.or(row.l).map_or(1, |i| i + 1);
+        items.push(ui::pop_item("Copy Path", "", put(full.to_string_lossy().to_string())));
+        items.push(ui::pop_item("Copy Relative Path", "", put(rel.clone())));
+        items.push(ui::pop_item("Copy Path and Line", "", put(format!("{rel}:{n}"))));
+        let (l, r) = (row.l, row.r);
+        items.push(ui::pop_item("Copy GitHub Link", "", move |v: &mut Self, _, cx| match v.web_link(l, r) {
+            Ok(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                cx.emit(Request::Message("Copied the link".into()));
+            }
+            Err(e) => cx.emit(Request::Error(e.to_string())),
+        }));
+        items.push(ui::pop_item("Open on GitHub", "", move |v: &mut Self, _, cx| match v.web_link(l, r) {
+            Ok(url) => cx.open_url(&url),
+            Err(e) => cx.emit(Request::Error(e.to_string())),
+        }));
+        items.push(None);
+        if self.commentable && row.kind != Kind::Gap {
+            items.push(ui::pop_item("Comment on This Line", "C", |v: &mut Self, _, cx| v.comment_line(false, cx)));
+            items.push(None);
+        }
+        if full.exists() {
+            items.push(ui::pop_item("Open File Here", "Enter", |v: &mut Self, w, cx| v.open_file(&OpenFile, w, cx)));
+            let f = full.clone();
+            items.push(ui::pop_item("Open in Default App", "", move |_: &mut Self, _, cx| cx.emit(Request::OpenDefault(f.clone()))));
+            let f = full.clone();
+            items.push(ui::pop_item("Reveal in Finder", "", move |_: &mut Self, _, cx| cx.reveal_path(&f)));
+        }
+        if self.history {
+            items.push(ui::pop_item("File History", "", move |_: &mut Self, _, cx| cx.emit(Request::FileHistory(full.clone()))));
+        }
+        self.menu = Some(ui::PopMenu::new(at, items));
+        cx.notify();
+    }
+
+    /// In a commit's own diff, with lines picked on the new side: the commit and those lines'
+    /// numbers in the file (a range, 0-based).
+    fn split_pick(&self) -> Option<(String, Range<usize>)> {
+        let (Some(Back::Commit(sha)), Rev::Commit(_) | Rev::Empty) = (&self.spec.back, &self.spec.left) else { return None };
+        if self.spec.right != Rev::Commit(sha.clone()) || self.spec.old_path.is_some() {
+            return None;
+        }
+        let picked = self.sel_new.lines()?;
+        let rows = self.rows();
+        let lines: Vec<usize> = rows.iter().enumerate().filter(|(i, _)| picked.contains(&(*i as u64))).filter_map(|(_, r)| r.r).collect();
+        Some((sha.clone(), *lines.first()?..lines.last()? + 1))
+    }
+
+    /// The new lines of the change row `ix` is in (the old ones when it only removes lines).
+    fn change_text(&self, ix: usize) -> Option<String> {
+        let data = self.data.as_ref()?;
+        let id = self.hunks.get(ix).copied().filter(|h| *h != 0)?;
+        let rows: Vec<&Row> = self.rows().iter().enumerate().filter(|(i, r)| self.hunks.get(*i) == Some(&id) && r.kind != Kind::Equal).map(|(_, r)| r).collect();
+        let new: Vec<&str> = rows.iter().filter_map(|r| r.r.map(|i| data.right[i].as_str())).collect();
+        let old: Vec<&str> = rows.iter().filter_map(|r| r.l.map(|i| data.left[i].as_str())).collect();
+        let lines = if new.is_empty() { old } else { new };
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// ⌘A: the whole new version (the old one for a deleted file).
@@ -561,106 +883,127 @@ impl DiffView {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let added = self.data.as_ref().map(|d| d.side.iter().filter(|r| r.r.is_some() && r.kind != Kind::Equal).count()).unwrap_or(0);
         let removed = self.data.as_ref().map(|d| d.side.iter().filter(|r| r.l.is_some() && r.kind != Kind::Equal).count()).unwrap_or(0);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(32.))
-            .px(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(theme::border())
+        let (cur, hunks) = self.hunk_position();
+        header_bar()
             .when_some(self.spec.back.clone(), |d, back| {
                 let (label, tip) = match &back {
                     Back::Commit(sha) => (format!("commit {}", &sha[..sha.len().min(7)]), "Back to the commit (⌃-)"),
                     Back::Compare(base, other) => (format!("{base} ← {other}"), "Back to the branch comparison (⌃-)"),
                 };
                 d.child(
-                    div()
-                        .id("back-to-commit")
+                    ui::button("back-to-commit", label, Some("chevron-left"), ui::Btn::Ghost)
                         .debug_selector(|| "back-to-commit".into())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(2.))
-                        .px(px(6.))
-                        .h(px(20.))
-                        .rounded(px(4.))
-                        .bg(theme::bg_input())
-                        .text_color(theme::accent())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
+                        .h(theme::row_h())
+                        .px(ui::px(8.))
                         .tooltip(ui::tooltip(tip))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(match &back {
                                 Back::Commit(sha) => Request::OpenCommit(sha.clone()),
                                 Back::Compare(base, other) => Request::Compare { base: Some(base.clone()), other: other.clone() },
                             })
-                        }))
-                        .child(ui::small_icon("chevron-left", theme::accent()).size(px(12.)))
-                        .child(label),
+                        })),
                 )
             })
             // One line, whatever the width: a long path and the two versions' names shorten.
             .child(ui::file_icon(&self.spec.path).flex_none())
-            .child(div().min_w(px(40.)).overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(theme::MONO_FONT).text_color(theme::fg_bright()).child(self.spec.path.clone()))
+            .child(div().min_w(ui::px(40.)).overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(theme::mono_font()).text_size(theme::text_md()).font_weight(FontWeight::MEDIUM).text_color(theme::fg()).child(self.spec.path.clone()))
+            .child(ui::icon_button("diff-copy-path", "copy").debug_selector(|| "diff-copy-path".into()).tooltip(ui::tooltip("Copy the path")).on_click(cx.listener(|v, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(v.spec.path.clone()));
+                cx.emit(Request::Message(format!("Copied {}", v.spec.path)));
+            })))
             .child(
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
+                    .text_size(theme::text_sm())
                     .text_color(theme::fg_muted())
                     .child(format!("{} ↔ {}", self.spec.left.label(), self.spec.right.label())),
             )
-            .child(div().flex_none().text_color(theme::git_added()).child(format!("+{added}")))
-            .child(div().flex_none().text_color(theme::git_deleted()).child(format!("-{removed}")))
+            .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::success()).child(format!("+{added}")))
+            .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::danger()).child(format!("−{removed}")))
             .child(div().flex_1())
-            .when(self.is_staged_diff(), |d| {
-                d.child(ui::icon_button("unstage-hunk", "minus").debug_selector(|| "unstage-hunk".into()).tooltip(ui::tooltip("Unstage the selected change")).on_click(cx.listener(|v, _, _, cx| v.unstage_part(cx))))
-            })
-            .child(ui::icon_button("prev-hunk", "arrow-up").on_click(cx.listener(|v, _, w, cx| v.prev_hunk(&PrevHunk, w, cx))))
-            .child(ui::icon_button("next-hunk", "arrow-down").on_click(cx.listener(|v, _, w, cx| v.next_hunk(&NextHunk, w, cx))))
             .child(
-                ui::icon_button("toggle-changes-only", if self.changes_only { "unfold-changes" } else { "fold-changes" })
-                    .debug_selector(|| "toggle-changes-only".into())
-                    .tooltip(ui::tooltip(if self.changes_only { "Show the whole file" } else { "Show only the changes" }))
-                    .when(self.changes_only, |b| b.bg(theme::selected()))
-                    .on_click(cx.listener(|v, _, _, cx| v.toggle_changes_only(cx))),
+                // The review flow, left to right: move through the changes, choose the view,
+                // act on the file, and last the one primary action.
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .max_w_full()
+                    .items_center()
+                    .gap(ui::px(8.))
+                    .child(
+                        group()
+                            .child(ui::icon_button("prev-hunk", "arrow-up").tooltip(ui::tooltip("Previous change (P)")).on_click(cx.listener(|v, _, w, cx| v.prev_hunk(&PrevHunk, w, cx))))
+                            .child(ui::icon_button("next-hunk", "arrow-down").tooltip(ui::tooltip("Next change (N)")).on_click(cx.listener(|v, _, w, cx| v.next_hunk(&NextHunk, w, cx))))
+                            .when(hunks > 0, |d| d.child(div().min_w(ui::px(32.)).text_center().child(ui::count(format!("{cur} / {hunks}"))))),
+                    )
+                    .child(group_sep())
+                    .child(
+                        group()
+                            .child(
+                                ui::icon_toggle("toggle-changes-only", if self.changes_only { "unfold-changes" } else { "fold-changes" }, self.changes_only)
+                                    .debug_selector(|| "toggle-changes-only".into())
+                                    .tooltip(ui::tooltip(if self.changes_only { "Show the whole file" } else { "Show only the changes" }))
+                                    .on_click(cx.listener(|v, _, _, cx| v.toggle_changes_only(cx))),
+                            )
+                            .when(!self.one_sided(), |d| {
+                                d.child(
+                                    ui::icon_toggle("toggle-inline", if self.inline { "split" } else { "inline" }, self.inline)
+                                        .debug_selector(|| "toggle-inline".into())
+                                        .tooltip(ui::tooltip(if self.inline { "Show side by side (V)" } else { "Show in one column (V)" }))
+                                        .on_click(cx.listener(|v, _, w, cx| v.toggle_inline(&ToggleInline, w, cx))),
+                                )
+                            })
+                            .child(
+                                ui::icon_toggle("toggle-spaces", "space", self.ignore_spaces)
+                                    .debug_selector(|| "toggle-spaces".into())
+                                    .tooltip(ui::tooltip(if self.ignore_spaces { "Show changes in spaces too (W)" } else { "Ignore changes in spaces (W)" }))
+                                    .on_click(cx.listener(|v, _, w, cx| v.toggle_spaces(&ToggleSpaces, w, cx))),
+                            )
+                            .child(
+                                ui::icon_toggle("toggle-blame", "blame", self.show_blame)
+                                    .tooltip(ui::tooltip("Blame: who wrote each line, on both sides (B)"))
+                                    .on_click(cx.listener(|v, _, w, cx| v.on_toggle_blame(&ToggleBlame, w, cx))),
+                            ),
+                    )
+                    .child(group_sep())
+                    .child(
+                        group()
+                            .when(self.is_staged_diff(), |d| {
+                                d.child(ui::icon_button("unstage-hunk", "minus").debug_selector(|| "unstage-hunk".into()).tooltip(ui::tooltip("Unstage the selected change (U)")).on_click(cx.listener(|v, _, _, cx| v.unstage_part(cx))))
+                            })
+                            .when(crate::preview::has_preview(std::path::Path::new(&self.spec.path)), |d| {
+                                d.child(
+                                    ui::icon_button("diff-preview", "eye")
+                                        .debug_selector(|| "diff-preview".into())
+                                        .tooltip(ui::tooltip("Show it rendered, as it is on the new side (the old side when deleted)"))
+                                        .on_click(cx.listener(|v, _, _, cx| {
+                                            let (rev, path) = v.shown_side();
+                                            cx.emit(Request::PreviewRev { rev, path });
+                                        })),
+                                )
+                            })
+                            .when(self.history, |d| d.child(ui::icon_button("file-history", "history").debug_selector(|| "file-history".into()).tooltip(ui::tooltip("This file's history")).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::FileHistory(v.root.join(&v.spec.path)))))))
+                            .child(ui::icon_button("open-file", "open").debug_selector(|| "open-file".into()).tooltip(ui::tooltip("Open the file (Enter)")).on_click(cx.listener(|v, _, w, cx| v.open_file(&OpenFile, w, cx)))),
+                    )
+                    .when(self.uncommitted() && self.review.is_none(), |d| d.child(mark_reviewed_button("mark-reviewed").on_click(cx.listener(|v, _, _, cx| v.mark_reviewed(cx)))))
+                    .when_some(self.review, |d, done| {
+                        d.child(
+                            ui::button("pr-mark-reviewed", if done { "Reviewed" } else { "Mark reviewed" }, done.then_some("check"), if done { ui::Btn::Ghost } else { ui::Btn::Secondary })
+                                .debug_selector(|| "pr-mark-reviewed".into())
+                                .tooltip(ui::tooltip(if done { "Take the check back" } else { "Check this file off and open the next one (Space)" }))
+                                .on_click(cx.listener(|v, _, _, cx| v.mark_reviewed(cx))),
+                        )
+                    }),
             )
-            .when(!self.one_sided(), |d| {
-                d.child(
-                    ui::icon_button("toggle-inline", if self.inline { "split" } else { "inline" })
-                        .debug_selector(|| "toggle-inline".into())
-                        .tooltip(ui::tooltip(if self.inline { "Show side by side" } else { "Show in one column" }))
-                        .on_click(cx.listener(|v, _, w, cx| v.toggle_inline(&ToggleInline, w, cx))),
-                )
-            })
-            .child(
-                ui::icon_button("toggle-blame", "blame")
-                    .tooltip(ui::tooltip("Blame: who wrote each line, on both sides (B)"))
-                    .when(self.show_blame, |b| b.bg(theme::selected()))
-                    .on_click(cx.listener(|v, _, w, cx| v.on_toggle_blame(&ToggleBlame, w, cx))),
-            )
-            .when(crate::preview::has_preview(std::path::Path::new(&self.spec.path)), |d| {
-                d.child(
-                    ui::icon_button("diff-preview", "eye")
-                        .debug_selector(|| "diff-preview".into())
-                        .tooltip(ui::tooltip("Show it rendered, as it is on the new side (the old side when deleted)"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            let (rev, path) = v.shown_side();
-                            cx.emit(Request::PreviewRev { rev, path });
-                        })),
-                )
-            })
-            .when(self.history, |d| d.child(ui::icon_button("file-history", "history").debug_selector(|| "file-history".into()).tooltip(ui::tooltip("This file's history")).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::FileHistory(v.root.join(&v.spec.path)))))))
-            .child(ui::icon_button("open-file", "open").debug_selector(|| "open-file".into()).tooltip(ui::tooltip("Open the file")).on_click(cx.listener(|v, _, w, cx| v.open_file(&OpenFile, w, cx))))
     }
 }
 
 fn blame_side(root: &std::path::Path, rev: &Rev, path: &str) -> Option<BlameLines> {
     let blame = match rev {
-        Rev::Empty | Rev::Stage(_) => return None,
+        Rev::Empty | Rev::Stage(_) | Rev::File(_) => return None,
         Rev::Commit(sha) => git::blame(root, path, Some(sha), None),
         Rev::Working => git::blame(root, path, None, None),
         Rev::Index => {
@@ -673,8 +1016,8 @@ fn blame_side(root: &std::path::Path, rev: &Rev, path: &str) -> Option<BlameLine
 
 /// The diff of two versions, with `.env` values hidden (the diff itself is computed on the real
 /// text) and syntax colours for both sides.
-fn prepare(left: &str, right: &str, path: &str) -> Loaded {
-    let mut d = compute(left, right);
+fn prepare(left: &str, right: &str, path: &str, ignore_spaces: bool) -> Loaded {
+    let mut d = compute(left, right, ignore_spaces);
     let path = std::path::Path::new(path);
     if crate::secrets::is_env_path(path) {
         for line in d.left.iter_mut().chain(d.right.iter_mut()) {
@@ -688,13 +1031,20 @@ fn prepare(left: &str, right: &str, path: &str) -> Loaded {
     d
 }
 
-fn compute(left: &str, right: &str) -> Loaded {
+/// `s` with every space and tab taken out but its line breaks kept: the same lines, for `git diff -w`.
+pub fn without_spaces(s: &str) -> String {
+    s.chars().filter(|c| *c == '\n' || !c.is_whitespace()).collect()
+}
+
+fn compute(left: &str, right: &str, ignore_spaces: bool) -> Loaded {
     let left_lines: Vec<String> = left.split('\n').map(String::from).collect();
     let right_lines: Vec<String> = right.split('\n').map(String::from).collect();
-    let diff = TextDiff::configure().timeout(Duration::from_secs(2)).diff_lines(left, right);
+    // Without spaces: the same lines, each with its spaces taken out (`git diff -w`).
+    let (l, r) = if ignore_spaces { (without_spaces(left), without_spaces(right)) } else { (left.to_string(), right.to_string()) };
+    let diff = TextDiff::configure().timeout(Duration::from_secs(2)).diff_lines(&l, &r);
     let mut side = Vec::new();
     let mut inline = Vec::new();
-    let row = |kind, l, r| Row { kind, l, r, l_hl: Vec::new(), r_hl: Vec::new(), hidden: 0 };
+    let row = |kind, l, r| Row { kind, l, r, l_hl: Vec::new(), r_hl: Vec::new(), hidden: 0, from: 0 };
     for op in diff.ops() {
         match *op {
             DiffOp::Equal { old_index, new_index, len } => {
@@ -726,12 +1076,12 @@ fn compute(left: &str, right: &str) -> Loaded {
                         (Some(l), Some(r)) => word_highlights(&left_lines[l], &right_lines[r]),
                         _ => (Vec::new(), Vec::new()),
                     };
-                    side.push(Row { kind: Kind::Change, l, r, l_hl: l_hl.clone(), r_hl: r_hl.clone(), hidden: 0 });
+                    side.push(Row { kind: Kind::Change, l, r, l_hl: l_hl.clone(), r_hl: r_hl.clone(), hidden: 0, from: 0 });
                     if let Some(l) = l {
-                        dels.push(Row { kind: Kind::Delete, l: Some(l), r: None, l_hl, r_hl: Vec::new(), hidden: 0 });
+                        dels.push(Row { kind: Kind::Delete, l: Some(l), r: None, l_hl, r_hl: Vec::new(), hidden: 0, from: 0 });
                     }
                     if let Some(r) = r {
-                        ins.push(Row { kind: Kind::Insert, l: None, r: Some(r), l_hl: Vec::new(), r_hl, hidden: 0 });
+                        ins.push(Row { kind: Kind::Insert, l: None, r: Some(r), l_hl: Vec::new(), r_hl, hidden: 0, from: 0 });
                     }
                 }
                 inline.extend(dels);
@@ -758,17 +1108,18 @@ fn short(rows: &[Row]) -> Vec<Row> {
         while i < rows.len() && !keep[i] {
             i += 1;
         }
-        out.push(Row { kind: Kind::Gap, l: None, r: None, l_hl: Vec::new(), r_hl: Vec::new(), hidden: i - start });
+        out.push(Row { kind: Kind::Gap, l: None, r: None, l_hl: Vec::new(), r_hl: Vec::new(), hidden: i - start, from: start });
     }
     out
 }
 
 /// Byte ranges that differ between two versions of a line.
-fn word_highlights(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    if old.len() + new.len() > 2000 {
+pub(crate) fn word_highlights(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    if old.len() + new.len() > 4000 {
         return (Vec::new(), Vec::new());
     }
-    let diff = TextDiff::configure().diff_words(old, new);
+    let (old, new) = (word_tokens(old), word_tokens(new));
+    let diff = TextDiff::configure().diff_slices(&old, &new);
     let (mut l, mut r) = (Vec::new(), Vec::new());
     let (mut lo, mut ro) = (0usize, 0usize);
     for change in diff.iter_all_changes() {
@@ -791,6 +1142,25 @@ fn word_highlights(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>
     (l, r)
 }
 
+/// A line cut for comparing: runs of letters and digits, runs of spaces, and each other
+/// character alone (so an added `,` is a change of its own, not of the word it follows).
+fn word_tokens(s: &str) -> Vec<&str> {
+    let kind = |c: char| if c.is_alphanumeric() || c == '_' { 0 } else if c.is_whitespace() { 1 } else { 2 };
+    let (mut out, mut start, mut prev) = (Vec::new(), 0, None);
+    for (i, c) in s.char_indices() {
+        let k = kind(c);
+        if i > start && (k == 2 || prev != Some(k)) {
+            out.push(&s[start..i]);
+            start = i;
+        }
+        prev = Some(k);
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}
+
 fn push_range(v: &mut Vec<Range<usize>>, r: Range<usize>) {
     if let Some(last) = v.last_mut()
         && last.end == r.start
@@ -808,7 +1178,7 @@ pub(crate) fn styled_line(text: &str, syntax: &[(Range<usize>, u8)], highlights:
     if syntax.is_empty() && highlights.is_empty() {
         return StyledText::new(display);
     }
-    let mono = font(theme::MONO_FONT);
+    let mono = theme::mono();
     let mut italic = mono.clone();
     italic.style = FontStyle::Italic;
     let mut runs: Vec<TextRun> = Vec::new();
@@ -826,7 +1196,6 @@ pub(crate) fn styled_line(text: &str, syntax: &[(Range<usize>, u8)], highlights:
     StyledText::new(display).with_runs(runs)
 }
 
-const NUM_W: f32 = 44.;
 
 /// Which part of the diff each row is in, as GitHub cuts it: a change with up to 3 lines on
 /// either side (parts that touch are one); 0 for rows in none.
@@ -864,9 +1233,59 @@ fn hunk_ids(rows: &[Row]) -> Vec<u32> {
         })
         .collect()
 }
+/// Where a part of the diff is: the new side's lines it covers (the old side's when it has none).
+fn hunk_label(rows: &[Row], ids: &[u32], at: usize) -> String {
+    let part = || rows[at..].iter().zip(&ids[at..]).take_while(|(_, i)| **i == ids[at]).map(|(r, _)| r);
+    let span = |side: fn(&Row) -> Option<usize>| part().filter_map(side).fold(None, |s: Option<(usize, usize)>, l| Some(s.map_or((l, l), |(a, b)| (a.min(l), b.max(l)))));
+    match span(|r| r.r).or_else(|| span(|r| r.l)) {
+        Some((a, b)) if a != b => format!("lines {}–{}", a + 1, b + 1),
+        Some((a, _)) => format!("line {}", a + 1),
+        None => String::new(),
+    }
+}
+
 const BLAME_W: f32 = 190.;
 
 impl DiffView {
+    /// The quiet header over a part of the diff: where it is, and (in a staged diff) Unstage.
+    fn render_hunk_head(&self, ix: usize, id: u32, focused: bool, rows: &[Row], cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = hunk_label(rows, &self.hunks, ix);
+        let total = self.hunks.iter().rev().find(|h| **h != 0).copied().unwrap_or(id);
+        let at = (ix..rows.len()).take_while(|&j| self.hunks[j] == id).find(|&j| !matches!(rows[j].kind, Kind::Equal | Kind::Gap)).unwrap_or(ix);
+        div()
+            .id(("diff-hunk", ix))
+            .debug_selector(move || format!("diff-hunk-{id}"))
+            .group("diff-hunk")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(ui::px(8.))
+            .h(ui::px(30.))
+            .px(ui::px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .bg(if focused { theme::accent_soft() } else { theme::bg_card_head() })
+            .font_family(theme::mono_font())
+            .text_size(theme::text_sm())
+            .text_color(if focused { theme::fg() } else { theme::fg_muted() })
+            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(format!("Change {id} of {total}")))
+            .child(label)
+            .child(div().flex_1())
+            .when(self.is_staged_diff(), |d| {
+                d.child(
+                    ui::button(("unstage-part", ix), "Unstage", None, ui::Btn::Ghost)
+                        .h(theme::row_h())
+                        .px(ui::px(8.))
+                        .opacity(if focused { 1. } else { 0. })
+                        .group_hover("diff-hunk", |s| s.opacity(1.))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.selected = Some(at);
+                            v.unstage_part(cx);
+                        })),
+                )
+            })
+    }
+
     /// `top`: the first row on screen, which always names its commit (like the editor's gutter).
     fn render_side(&self, row: &Row, left: bool, data: &Loaded, row_ix: usize, top: bool, cx: &mut Context<Self>) -> Div {
         let selected = self.selected == Some(row_ix);
@@ -884,7 +1303,7 @@ impl DiffView {
             .iter()
             .enumerate()
             .filter(|(_, h)| h.0 == row_ix && h.1 == left)
-            .map(|(k, h)| (h.2.clone(), if Some(k) == self.find_current { theme::ca(0xff9d0077) } else { theme::find_match() }))
+            .map(|(k, h)| (h.2.clone(), if Some(k) == self.find_current { theme::warning().opacity(0.45) } else { theme::find_match() }))
             .collect();
         let highlights: Vec<(Range<usize>, Hsla)> =
             if found.is_empty() { (if left { &row.l_hl } else { &row.r_hl }).iter().map(|r| (r.clone(), hl)).collect() } else { found };
@@ -893,7 +1312,13 @@ impl DiffView {
         let blame = if left { &self.left_blame } else { &self.right_blame };
         let commit = line.and_then(|i| blame.as_ref().and_then(|b| b.get(i)).and_then(|c| c.clone()));
 
-        let mut side = div().flex().flex_1().min_w_0().h_full().overflow_hidden();
+        // A changed line: its number and sign in the change's color, after a solid edge.
+        let mark = match sign {
+            "+" => Some(theme::git_added()),
+            "-" => Some(theme::git_deleted()),
+            _ => None,
+        };
+        let mut side = div().relative().flex().flex_1().min_w_0().h_full().overflow_hidden();
         if let Some(bg) = bg {
             side = side.bg(bg);
         }
@@ -917,7 +1342,7 @@ impl DiffView {
             && new_side == cell_new
             && (a..=b).contains(&(i + 1))
         {
-            side = side.bg(theme::git_modified().opacity(0.22));
+            side = side.bg(theme::warning().opacity(0.22));
         }
         if self.show_blame {
             let starts = match (line, &commit) {
@@ -925,20 +1350,20 @@ impl DiffView {
                 _ => false,
             };
             // How old the line is, as a bar on every line (brighter is newer).
-            let age = commit.as_ref().map(|c| if c.is_uncommitted() { theme::accent() } else { theme::blame_age((util::now() - c.time) as f64 / 86400.) });
+            let age = commit.as_ref().map(|c| if c.is_uncommitted() { theme::warning() } else { theme::blame_age((util::now() - c.time) as f64 / 86400.) });
             let cell = div()
                 .id(("blame", row_ix * 2 + left as usize))
                 .flex_none()
-                .w(px(BLAME_W))
+                .w(ui::px(BLAME_W))
                 .h_full()
-                .pr(px(6.))
+                .pr(ui::px(6.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .bg(theme::bg_side())
-                .text_color(theme::fg_dim())
-                .text_size(px(11.))
+                .bg(theme::bg_card_head())
+                .text_color(theme::fg_muted())
+                .text_size(theme::text_sm())
                 .when(starts && !top, |cell| cell.border_t_1().border_color(theme::border()))
-                .child(div().flex_none().w(px(3.)).h_full().mr(px(5.)).when_some(age, |d, c| d.bg(c)))
+                .child(div().flex_none().w(ui::px(3.)).h_full().mr(ui::px(6.)).when_some(age, |d, c| d.bg(c)))
                 .flex()
                 .when_some(commit.clone().filter(|_| starts || top), |cell, c| {
                     let sha = c.sha.clone();
@@ -948,8 +1373,8 @@ impl DiffView {
                         let who = if self.user_email.as_deref() == Some(c.email.as_str()) { "You".to_string() } else { c.author.clone() };
                         format!("{} {} · {}", util::short_time(c.time), who, c.summary)
                     };
-                    cell.cursor_pointer()
-                        .hover(|s| s.text_color(theme::fg_bright()))
+                    cell
+                        .hover(|s| s.text_color(theme::fg()))
                         .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
                         .when(!c.is_uncommitted(), |cell| {
                             cell.on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::OpenCommit(sha.clone()))))
@@ -961,7 +1386,7 @@ impl DiffView {
             (Some(h), Some(i)) => crate::git::gh::hunk_index(h, cell_new, i + 1).is_some(),
             _ => self.hunks.get(row_ix).is_some_and(|h| *h != 0),
         };
-        let plus = line.filter(|_| self.commentable && in_hunk).map(|i| {
+        let plus = line.filter(|_| self.commentable && in_hunk && (cell_new || !self.new_side_only)).map(|i| {
             let new_side = !left || (self.show_inline() && row.r.is_some());
             div()
                 .id(("diff-comment", row_ix * 2 + left as usize))
@@ -973,14 +1398,13 @@ impl DiffView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
+                .rounded(theme::r_sm())
                 .bg(theme::accent())
                 .text_color(theme::on(theme::accent()))
-                .font_weight(FontWeight::BOLD)
-                .cursor_pointer()
+                .font_weight(FontWeight::MEDIUM)
                 .opacity(0.)
                 .group_hover("diff-row", |s| s.opacity(1.))
-                .tooltip(ui::tooltip("Comment on this line"))
+                .tooltip(ui::tooltip("Comment on this line (C)"))
                 // Press, then drag over more lines to pick them all (Shift-click adds to a box open).
                 .on_mouse_down(MouseButton::Left, cx.listener(move |view, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -993,19 +1417,19 @@ impl DiffView {
                 }))
                 .child("+")
         });
-        side.child(
+        side.when_some(mark, |d, c| d.child(div().absolute().left_0().top_0().bottom_0().w(ui::px(3.)).bg(c))).child(
             div()
                 .relative()
                 .flex_none()
-                .w(px(NUM_W))
-                .pr(px(8.))
+                .w(px(self.num_w()))
+                .pr(px(self.font_size * 0.6))
                 .flex()
                 .justify_end()
-                .text_color(theme::line_number())
+                .text_color(mark.unwrap_or(theme::line_number()))
                 .child(line.map(|i| (i + 1).to_string()).unwrap_or_default())
                 .children(plus),
         )
-        .child(div().flex_none().w(px(16.)).text_color(theme::fg_muted()).child(sign))
+        .child(div().flex_none().w(px(self.font_size * 1.8)).flex().justify_center().font_weight(FontWeight::BOLD).text_color(mark.unwrap_or(theme::fg_muted())).child(sign))
         .child(
             div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(
                 div()
@@ -1026,7 +1450,7 @@ impl DiffView {
                         let who = if self.user_email.as_deref() == Some(c.email.as_str()) || c.is_uncommitted() { "You".to_string() } else { c.author.clone() };
                         let note = if c.is_uncommitted() { format!("{who}, Uncommitted changes") } else { format!("{who}, {} • {}", util::relative_time(c.time), c.summary) };
                         let selector = format!("blame-note-{}", if left { "old" } else { "new" });
-                        d.child(div().debug_selector(move || selector).flex_none().ml(px(32.)).text_color(theme::fg_muted()).child(note))
+                        d.child(div().debug_selector(move || selector).flex_none().ml(ui::px(32.)).text_size(theme::text_sm()).text_color(theme::fg_muted()).child(note))
                     }),
             ),
         )
@@ -1045,15 +1469,17 @@ impl Render for DiffView {
         self.sel_old.begin_frame();
         self.sel_new.begin_frame();
         let body: AnyElement = if let Some(err) = &self.error {
-            div().p(px(20.)).text_color(theme::fg_muted()).child(err.clone()).into_any_element()
+            ui::empty_state("warning", "Nothing to show", err.clone())
+                .child(ui::button("diff-retry", "Retry", Some("refresh"), ui::Btn::Secondary).on_click(cx.listener(|v, _, _, cx| v.reload(cx))))
+                .into_any_element()
         } else if let Some(data) = self.data.clone() {
             let count = self.rows_of(&data).len();
             if count == 0 || (count == 1 && data.side.iter().all(|r| r.kind == Kind::Equal) && data.left == data.right) {
-                div().p(px(20.)).text_color(theme::fg_muted()).child("No changes.").into_any_element()
+                ui::empty_state("check", "No changes", "Both sides are the same.").into_any_element()
             } else {
                 self.sync_list();
                 let first = self.list.logical_scroll_top().item_ix;
-                list(
+                crate::ui::scrolled(list(
                     self.list.clone(),
                     cx.processor(move |view, ix: usize, window, cx| {
                         let rows = view.rows_of(&data);
@@ -1068,11 +1494,18 @@ impl Render for DiffView {
                                     .flex()
                                     .h(px(view.row_h()))
                                     .w_full()
-                                    .font_family(theme::MONO_FONT)
+                                    .font_family(theme::mono_font())
                                     .text_size(px(view.font_size))
-                                    .when(selected, |d| d.border_1().border_color(theme::focus_border()))
+                                    .relative()
+                                    .on_mouse_down(MouseButton::Right, cx.listener(move |view, ev: &MouseDownEvent, window, cx| {
+                                        window.focus(&view.focus, cx);
+                                        view.open_menu(ix, ev.position, cx);
+                                    }))
                                     .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
                                         view.selected = Some(ix);
+                                        if view.rows().get(ix).is_some_and(|r| r.kind == Kind::Gap) {
+                                            return view.open_gap(ix, cx);
+                                        }
                                         // Twice on a word selects it; twice elsewhere on the row opens the file there.
                                         if ev.click_count() >= 2 && !view.sel_new.has_selection() && !view.sel_old.has_selection() {
                                             let line = view.rows().get(ix).and_then(|r| r.r.or(r.l));
@@ -1086,7 +1519,7 @@ impl Render for DiffView {
                                 };
                                 let line = if row.kind == Kind::Gap {
                                     let n = row.hidden;
-                                    base.bg(theme::diff_filler()).items_center().px(px(10.)).text_color(theme::fg_muted()).child(format!("⋯ {n} unchanged {}", if n == 1 { "line" } else { "lines" }))
+                                    base.debug_selector(move || format!("diff-gap-{ix}")).cursor_pointer().hover(|s| s.text_color(theme::fg())).tooltip(ui::tooltip("Show these lines (Enter)")).bg(theme::diff_filler()).items_center().px(ui::px(8.)).text_size(theme::text_sm()).text_color(theme::fg_muted()).child(format!("⋯ {n} unchanged {}", if n == 1 { "line" } else { "lines" }))
                                 } else if view.show_inline() {
                                     let left = row.r.is_none();
                                     base.child(view.render_side(&row, left, &data, ix, top, cx))
@@ -1095,36 +1528,64 @@ impl Render for DiffView {
                                     base.child(div().flex().flex_none().w(relative(split)).h_full().child(view.render_side(&row, true, &data, ix, top, cx)))
                                         .child(
                                             // Drag to resize old vs new.
-                                            div()
-                                                .id(("diff-divider", ix))
-                                                .flex()
-                                                .flex_none()
-                                                .justify_center()
-                                                .w(px(5.))
-                                                .h_full()
-                                                .cursor(CursorStyle::ResizeLeftRight)
-                                                .hover(|s| s.bg(theme::frame_focused().opacity(0.35)))
+                                            ui::splitter(("diff-divider", ix), true, view.dragging_split)
                                                 .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, cx| {
                                                     view.dragging_split = true;
                                                     cx.stop_propagation();
-                                                }))
-                                                .child(div().w(px(1.)).h_full().bg(theme::border())),
+                                                })),
                                         )
                                         .child(view.render_side(&row, false, &data, ix, top, cx))
                                 };
-                                match note {
-                                    Some(note) => div().flex().flex_col().w_full().child(line).child(note).into_any_element(),
-                                    None => line.into_any_element(),
+                                // The row with the keyboard: a line tint and a bar at its left edge.
+                                let line = line.when(selected, |d| {
+                                    d.child(div().absolute().inset_0().bg(theme::line_highlight()))
+                                        .child(div().absolute().top_0().bottom_0().left_0().w(ui::px(2.)).bg(theme::accent()))
+                                });
+                                // Only the changes: each part of the diff is a block, a hairline and a quiet header
+                                // over its first row, and a 1-point accent outline around the one that has the
+                                // keyboard. The whole file reads as one piece, with nothing between its lines.
+                                let id = if view.changes_only { view.hunks.get(ix).copied().unwrap_or(0) } else { 0 };
+                                let first = id != 0 && (ix == 0 || view.hunks[ix - 1] != id);
+                                let last = id != 0 && view.hunks.get(ix + 1) != Some(&id);
+                                let focused = id != 0 && view.selected.and_then(|s| view.hunks.get(s)) == Some(&id);
+                                if !first && !focused && note.is_none() {
+                                    return line.into_any_element();
+                                }
+                                let head = first.then(|| view.render_hunk_head(ix, id, focused, rows, cx));
+                                let block = div()
+                                    .relative()
+                                    .flex()
+                                    .flex_col()
+                                    .w_full()
+                                    .children(head)
+                                    .child(line)
+                                    .children(note)
+                                    .when(focused, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .border_color(theme::accent())
+                                                .border_l_1()
+                                                .border_r_1()
+                                                .when(first, |d| d.border_t_1())
+                                                .when(last, |d| d.border_b_1()),
+                                        )
+                                    });
+                                if first && ix > 0 {
+                                    div().flex().flex_col().w_full().child(div().h(ui::px(16.))).child(block).into_any_element()
+                                } else {
+                                    block.into_any_element()
                                 }
                             }
                         }
                     }),
                 )
-                .flex_1()
+                .flex_1(), &self.list)
                 .into_any_element()
             }
         } else {
-            div().p(px(20.)).text_color(theme::fg_muted()).child("Loading diff…").into_any_element()
+            ui::empty_state("refresh", "Loading the diff", "Reading both sides.").into_any_element()
         };
 
         div()
@@ -1140,11 +1601,22 @@ impl Render for DiffView {
             .on_action(cx.listener(Self::prev_hunk))
             .on_action(cx.listener(Self::on_toggle_blame))
             .on_action(cx.listener(Self::toggle_inline))
+            .on_action(cx.listener(|v, _: &UnstageChange, _, cx| {
+                if v.is_staged_diff() {
+                    v.unstage_part(cx);
+                }
+            }))
+            .on_action(cx.listener(Self::toggle_spaces))
+            .on_action(cx.listener(|v, _: &CommentLine, _, cx| v.comment_line(false, cx)))
+            .on_action(cx.listener(|v, _: &CommentToLine, _, cx| v.comment_line(true, cx)))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::copy_row))
             .on_action(cx.listener(Self::select_all_new))
             // A press starts afresh: the old selection goes (a drag on text makes a new one).
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                if ev.button != MouseButton::Left {
+                    return;
+                }
                 if view.sel_old.has_selection() || view.sel_new.has_selection() {
                     view.sel_old.clear();
                     view.sel_new.clear();
@@ -1155,6 +1627,7 @@ impl Render for DiffView {
             .on_action(cx.listener(Self::bottom))
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::space))
             .on_mouse_down(MouseButton::Left, cx.listener(|view, _, window, cx| window.focus(&view.focus, cx)))
             .on_mouse_move(cx.listener(|view, ev: &MouseMoveEvent, _, cx| {
                 if !view.dragging_split {
@@ -1198,9 +1671,12 @@ impl Render for DiffView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
+                    .mx(ui::px(12.))
+                    .mt(ui::px(10.))
                     .child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full())
                     .child(body)
             })
+            .when_some(self.menu.as_ref(), |d, m| d.child(ui::pop_menu(m, |v: &mut Self| &mut v.menu, window, cx)))
     }
 }
 
@@ -1212,22 +1688,30 @@ mod tests {
     fn only_lines_near_a_change_take_comments_and_far_changes_are_apart() {
         let old: String = (1..=30).map(|i| format!("line {i}\n")).collect();
         let new = old.replace("line 10\n", "ten\n").replace("line 25\n", "twenty-five\n");
-        let d = prepare(&old, &new, "a.txt");
+        let d = prepare(&old, &new, "a.txt", false);
         let ids = super::hunk_ids(&d.side);
         let at = |line: usize| ids[d.side.iter().position(|r| r.r == Some(line - 1)).unwrap()];
         assert_eq!(at(1), 0, "far from any change");
         assert!(at(7) != 0 && at(10) == at(7) && at(13) == at(7), "3 lines either side");
         assert_eq!(at(14), 0);
         assert!(at(25) != 0 && at(25) != at(10), "another part");
+        let first = d.side.iter().position(|r| r.r == Some(6)).unwrap();
+        assert_eq!(super::hunk_label(&d.side, &ids, first), "lines 7–13");
+    }
+
+    #[test]
+    fn spaces_can_be_ignored() {
+        let changed = |ignore| prepare("a\n  b\nc\n", "a\n\tb \nd\n", "a.txt", ignore).side.iter().filter(|r| r.kind != super::Kind::Equal).count();
+        assert_eq!((changed(false), changed(true)), (2, 1));
     }
 
     #[test]
     fn both_sides_get_syntax_colours() {
-        let d = prepare("fn a() {}\n", "fn a() {}\nlet x = \"hi\";\n", "src/main.rs");
+        let d = prepare("fn a() {}\n", "fn a() {}\nlet x = \"hi\";\n", "src/main.rs", false);
         let (l, r) = (d.left_syn.expect("left coloured"), d.right_syn.expect("right coloured"));
         assert!(!l[0].is_empty() && !r[1].is_empty(), "keywords and strings get spans");
-        assert!(prepare("a\n", "b\n", "notes.unknownext").right_syn.is_none());
-        let env = prepare("KEY=old\n", "KEY=new\n", ".env");
+        assert!(prepare("a\n", "b\n", "notes.unknownext", false).right_syn.is_none());
+        let env = prepare("KEY=old\n", "KEY=new\n", ".env", false);
         assert_eq!(env.right[0], "KEY=***", "env values stay hidden");
     }
 }

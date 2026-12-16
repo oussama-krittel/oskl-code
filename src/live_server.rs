@@ -4,6 +4,7 @@
 //! (each request answered on its own short-lived one), and the file watcher the app already
 //! uses. Stopped (dropped), the thread, the watcher and the browsers' connections all go.
 
+use crate::util::{url_decode as decode, url_encode as encode};
 use anyhow::{Context as _, Result, bail};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -20,8 +21,17 @@ pub const DEFAULT_PORT: u16 = 5500;
 /// Folders whose changes never reload the page (dependencies, builds, version control).
 const IGNORED_DIRS: &[&str] = &["node_modules", ".git", "dist", "build", ".next", "target", ".cache", ".parcel-cache", ".svelte-kit", "coverage"];
 
-/// Put into every HTML page served: reloads it when the server says so.
+/// Put into every HTML page served: reloads it when the server says so. `SCRIPTS_OFF` names it by
+/// its hash: changed here, change it there (a test checks).
 const CLIENT: &str = "<script>(()=>{const s=new EventSource('/__live_reload');s.onmessage=e=>{if(e.data==='reload')location.reload()};})();</script>";
+
+/// Sent with everything served until scripts are turned on: the browser then runs none of a
+/// page's scripts (inline, from files, `onclick`, `javascript:` links), only the reload one above.
+const SCRIPTS_OFF: &str = "Content-Security-Policy: script-src 'sha256-Y2k5Ya+60Ojy9Nm4y6BtM/zNwf5SgcghulotuhaYbMQ='; object-src 'none'\r\n";
+
+/// Says so on a page that has scripts. Only the app turns them on: a button here, the page
+/// itself could press.
+const SCRIPTS_NOTE: &str = "<div style=\"all:initial;position:fixed;bottom:12px;right:12px;z-index:2147483647;max-width:320px;padding:8px 12px;border-radius:8px;background:#222;color:#fff;font:13px system-ui;box-shadow:0 2px 12px #0006\">Scripts are off for this page. To turn them on: OSKL Code, the live button in the status bar, Turn On Scripts.</div>";
 
 pub struct LiveServer {
     pub root: PathBuf,
@@ -29,6 +39,8 @@ pub struct LiveServer {
     /// The page opened first, as a URL path ("/pages/dashboard.html").
     pub entry: String,
     stop: Arc<AtomicBool>,
+    /// The pages' own scripts run (off until asked for: a page can be anyone's).
+    scripts: Arc<AtomicBool>,
     clients: Arc<Mutex<Vec<TcpStream>>>,
     _watcher: Option<notify::RecommendedWatcher>,
 }
@@ -46,24 +58,35 @@ impl LiveServer {
             None => "/".into(),
         };
         let stop = Arc::new(AtomicBool::new(false));
+        let scripts = Arc::new(AtomicBool::new(false));
         let clients: Arc<Mutex<Vec<TcpStream>>> = Default::default();
         {
-            let (root, stop, clients) = (root.clone(), stop.clone(), clients.clone());
+            let (root, stop, scripts, clients) = (root.clone(), stop.clone(), scripts.clone(), clients.clone());
             std::thread::Builder::new().name("live-server".into()).spawn(move || {
                 for conn in listener.incoming() {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
                     let Ok(conn) = conn else { continue };
-                    let (root, clients) = (root.clone(), clients.clone());
+                    let (root, scripts, clients) = (root.clone(), scripts.clone(), clients.clone());
                     let _ = std::thread::Builder::new().name("live-server-request".into()).spawn(move || {
-                        let _ = handle(conn, &root, &clients);
+                        let _ = handle(conn, &root, scripts.load(Ordering::Relaxed), &clients);
                     });
                 }
             })?;
         }
         let watcher = watch(&root, clients.clone());
-        Ok(Self { root, port, entry, stop, clients, _watcher: watcher })
+        Ok(Self { root, port, entry, stop, scripts, clients, _watcher: watcher })
+    }
+
+    pub fn scripts(&self) -> bool {
+        self.scripts.load(Ordering::Relaxed)
+    }
+
+    /// Lets the pages' scripts run, or stops them; the open pages reload.
+    pub fn set_scripts(&self, on: bool) {
+        self.scripts.store(on, Ordering::Relaxed);
+        broadcast(&self.clients);
     }
 
     pub fn url(&self) -> String {
@@ -107,7 +130,7 @@ impl Drop for LiveServer {
 }
 
 /// The first free port from `first`, on 127.0.0.1 only (no one else can reach it).
-fn bind_from(first: u16) -> Result<(TcpListener, u16)> {
+pub(crate) fn bind_from(first: u16) -> Result<(TcpListener, u16)> {
     for port in first..first.saturating_add(100) {
         if let Ok(l) = TcpListener::bind(("127.0.0.1", port)) {
             return Ok((l, port));
@@ -124,33 +147,7 @@ fn url_path(root: &Path, file: &Path) -> Option<String> {
     Some(format!("/{}", parts.join("/")))
 }
 
-fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
 
-fn decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(if b[i] == b'+' { b' ' } else { b[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 /// The file a request's path names, only if it's inside `root` (no "..", no link out of it).
 pub fn resolve(root: &Path, url: &str) -> Option<PathBuf> {
@@ -198,8 +195,8 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 
-fn respond(conn: &mut TcpStream, status: &str, kind: &str, body: &[u8], head_only: bool) -> std::io::Result<()> {
-    write!(conn, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n", body.len())?;
+fn respond(conn: &mut TcpStream, status: &str, kind: &str, policy: &str, body: &[u8], head_only: bool) -> std::io::Result<()> {
+    write!(conn, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{policy}Cache-Control: no-cache\r\nConnection: close\r\n\r\n", body.len())?;
     if !head_only {
         conn.write_all(body)?;
     }
@@ -207,7 +204,7 @@ fn respond(conn: &mut TcpStream, status: &str, kind: &str, body: &[u8], head_onl
 }
 
 /// One request: a file, the folder's index.html, the reload stream, or 404.
-fn handle(mut conn: TcpStream, root: &Path, clients: &Mutex<Vec<TcpStream>>) -> std::io::Result<()> {
+fn handle(mut conn: TcpStream, root: &Path, scripts: bool, clients: &Mutex<Vec<TcpStream>>) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut first = String::new();
@@ -220,9 +217,10 @@ fn handle(mut conn: TcpStream, root: &Path, clients: &Mutex<Vec<TcpStream>>) -> 
     let mut parts = first.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
     if method != "GET" && method != "HEAD" {
-        return respond(&mut conn, "405 Method Not Allowed", "text/plain", b"Only GET and HEAD", false);
+        return respond(&mut conn, "405 Method Not Allowed", "text/plain", "", b"Only GET and HEAD", false);
     }
     let head_only = method == "HEAD";
+    let policy = if scripts { "" } else { SCRIPTS_OFF };
     if target.split('?').next() == Some(RELOAD_PATH) {
         conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n")?;
         conn.flush()?;
@@ -233,7 +231,7 @@ fn handle(mut conn: TcpStream, root: &Path, clients: &Mutex<Vec<TcpStream>>) -> 
         return Ok(());
     }
     let Some(mut file) = resolve(root, target) else {
-        return respond(&mut conn, "404 Not Found", "text/html; charset=utf-8", not_found(target).as_bytes(), head_only);
+        return respond(&mut conn, "404 Not Found", "text/html; charset=utf-8", policy, not_found(target).as_bytes(), head_only);
     };
     if file.is_dir() {
         // A folder without its closing slash: its relative links need it.
@@ -245,19 +243,19 @@ fn handle(mut conn: TcpStream, root: &Path, clients: &Mutex<Vec<TcpStream>>) -> 
         }
         file = file.join("index.html");
         if !file.is_file() {
-            return respond(&mut conn, "404 Not Found", "text/html; charset=utf-8", not_found(target).as_bytes(), head_only);
+            return respond(&mut conn, "404 Not Found", "text/html; charset=utf-8", policy, not_found(target).as_bytes(), head_only);
         }
     }
     let kind = mime(&file);
     if kind.starts_with("text/html") {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        return respond(&mut conn, "200 OK", kind, inject(&text).as_bytes(), head_only);
+        return respond(&mut conn, "200 OK", kind, policy, inject(&text, scripts).as_bytes(), head_only);
     }
     let Ok(mut f) = std::fs::File::open(&file) else {
-        return respond(&mut conn, "404 Not Found", "text/html; charset=utf-8", not_found(target).as_bytes(), head_only);
+        return respond(&mut conn, "404 Not Found", "text/html; charset=utf-8", policy, not_found(target).as_bytes(), head_only);
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")?;
+    write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\n{policy}Cache-Control: no-cache\r\nConnection: close\r\n\r\n")?;
     if !head_only {
         // Streamed, not read whole: a big video costs no memory.
         std::io::copy(&mut (&mut f).take(len), &mut conn)?;
@@ -270,12 +268,14 @@ fn not_found(target: &str) -> String {
     format!("<!doctype html><title>404</title><body style=\"font-family:system-ui;padding:2em\"><h1>404</h1><p>Nothing at <code>{t}</code> in the served folder.</p></body>")
 }
 
-/// The page with the reload script before `</body>` (or at its end).
-fn inject(html: &str) -> String {
+/// The page with the reload script before `</body>` (or at its end), and the note when it has
+/// scripts that don't run.
+fn inject(html: &str, scripts: bool) -> String {
     let lower = html.to_ascii_lowercase();
+    let note = if !scripts && lower.contains("<script") { SCRIPTS_NOTE } else { "" };
     match lower.rfind("</body>") {
-        Some(i) => format!("{}{CLIENT}{}", &html[..i], &html[i..]),
-        None => format!("{html}{CLIENT}"),
+        Some(i) => format!("{}{note}{CLIENT}{}", &html[..i], &html[i..]),
+        None => format!("{html}{note}{CLIENT}"),
     }
 }
 
@@ -366,6 +366,24 @@ pub fn open_external(target: &str) -> std::io::Result<()> {
     }
 }
 
+/// Opens a file in the app macOS uses for its kind, or says why it can't (waits: not on the main thread).
+pub fn open_default(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        open_external(&path.to_string_lossy()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(test))]
+    {
+        let out = std::process::Command::new("open").arg(path).output().map_err(|e| e.to_string())?;
+        let said = String::from_utf8_lossy(&out.stderr);
+        match out.status.success() {
+            true => Ok(()),
+            false if said.contains("No application") => Err("no app is set to open this kind of file (Finder: Get Info, Open with)".into()),
+            false => Err(said.lines().next().unwrap_or("macOS refused").to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// What `open_external` was asked to open.
@@ -387,6 +405,12 @@ mod tests {
         c.read_to_end(&mut all).unwrap();
         let at = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         (String::from_utf8_lossy(&all[..at]).into_owned(), all[at + 4..].to_vec())
+    }
+
+    #[test]
+    fn bad_escapes_dont_crash() {
+        assert_eq!(decode("%aé"), "%aé");
+        assert_eq!(decode("a%20b%"), "a b%");
     }
 
     #[test]
@@ -413,6 +437,22 @@ mod tests {
         let body = String::from_utf8(body).unwrap();
         assert!(body.contains("<h1>Home</h1>") && body.contains("/__live_reload"), "index.html at /, with the reload script");
         assert!(body.find("__live_reload").unwrap() < body.find("</body>").unwrap());
+        // Scripts are off until turned on, in pages and in pictures (an SVG can hold some); only
+        // the reload script is let through, by its hash.
+        std::fs::write(root.join("app.html"), "<body><script>boom()</script></body>").unwrap();
+        std::fs::write(root.join("a.svg"), "<svg/>").unwrap();
+        use sha2::Digest as _;
+        let code = CLIENT.trim_start_matches("<script>").trim_end_matches("</script>");
+        let allowed = crate::util::base64(&sha2::Sha256::digest(code.as_bytes()));
+        for page in ["/", "/app.html", "/a.svg"] {
+            let (head, _) = get(s.port, page);
+            assert!(head.contains(&format!("Content-Security-Policy: script-src 'sha256-{allowed}';")), "{page}: {head}");
+        }
+        let note = |p: &str| String::from_utf8(get(s.port, p).1).unwrap().contains("Scripts are off");
+        assert!(note("/app.html") && !note("/"), "said only where there are some");
+        s.set_scripts(true);
+        assert!(!get(s.port, "/app.html").0.contains("Content-Security-Policy") && !note("/app.html"));
+        s.set_scripts(false);
         let (head, _) = get(s.port, "/pages/about%20me.html?x=1#top");
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         let (head, body) = get(s.port, "/style.css");

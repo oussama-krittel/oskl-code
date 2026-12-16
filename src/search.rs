@@ -14,7 +14,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-actions!(search, [ToggleCase, ToggleWord, ToggleRegex, ResultDown, ResultUp, OpenResult, DismissResult, ReplaceResult, CollapseFile, ExpandFile, FocusQuery]);
+actions!(search, [ToggleCase, ToggleWord, ToggleRegex, DismissResult, ReplaceResult, FocusQuery]);
+use crate::list_keys::{Collapse as CollapseFile, Delete, Down as ResultDown, Expand as ExpandFile, Open as OpenResult, Preview, Up as ResultUp};
 
 pub fn bind_keys() {
     let p = Some("SearchPanel");
@@ -25,23 +26,16 @@ pub fn bind_keys() {
     ]);
     let r = Some("SearchResults");
     crate::keybindings::collect([
-        crate::keybindings::kb("{down}", ResultDown, r),
-        crate::keybindings::kb("down", ResultDown, r),
-        crate::keybindings::kb("{up}", ResultUp, r),
-        crate::keybindings::kb("up", ResultUp, r),
-        crate::keybindings::kb("enter", OpenResult, r),
         crate::keybindings::kb("o", OpenResult, r),
         crate::keybindings::kb("x", DismissResult, r),
-        crate::keybindings::kb("delete", DismissResult, r),
         crate::keybindings::kb("backspace", DismissResult, r),
-        crate::keybindings::kb("r", ReplaceResult, r),
-        crate::keybindings::kb("{left}", CollapseFile, r),
-        crate::keybindings::kb("left", CollapseFile, r),
-        crate::keybindings::kb("{right}", ExpandFile, r),
-        crate::keybindings::kb("right", ExpandFile, r),
+        crate::keybindings::kb("cmd-shift-1", ReplaceResult, r),
         crate::keybindings::kb("/", FocusQuery, r),
     ]);
 }
+
+/// A comment marker, then TODO, FIXME, HACK or XXX: the rest of the line is what's to do.
+const TODOS: &str = r"(?://|#|/\*|<!--|--|;|%|^\s*\*)\s*(?:TODO|FIXME|HACK|XXX)\b.*";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
@@ -63,7 +57,9 @@ struct Match {
 }
 
 struct FileResult {
+    /// As shown: relative to its folder (an added folder's name in front of it).
     path: String,
+    abs: PathBuf,
     stamp: Option<(u64, SystemTime)>,
     matches: Vec<Match>,
     collapsed: bool,
@@ -106,13 +102,14 @@ pub struct SearchPanel {
     focus: FocusHandle,
     results_focus: FocusHandle,
     repo: Entity<Repo>,
+    /// The folders added to the workspace: searched too.
+    folders: Vec<Entity<Repo>>,
     pub query: Entity<Editor>,
     replace: Entity<Editor>,
     include: Entity<Editor>,
     exclude: Entity<Editor>,
     opts: Options,
     show_replace: bool,
-    show_filters: bool,
     results: Vec<FileResult>,
     rows: Vec<Row>,
     /// Each row's indent (the tree view's depth).
@@ -174,17 +171,20 @@ impl SearchPanel {
                 _ => {}
             }));
         }
+        // The include / exclude filters start folded (once per run; the fold is app-wide).
+        static FILTERS_FOLDED: std::sync::Once = std::sync::Once::new();
+        FILTERS_FOLDED.call_once(|| ui::toggle_fold("search.filters"));
         Self {
             focus: cx.focus_handle(),
             results_focus: cx.focus_handle(),
             repo,
+            folders: Vec::new(),
             query,
             replace,
             include,
             exclude,
             opts: Options::default(),
             show_replace: true,
-            show_filters: false,
             results: Vec::new(),
             rows: Vec::new(),
             depth: Vec::new(),
@@ -215,6 +215,38 @@ impl SearchPanel {
 
     pub fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
         self.query.update(cx, |q, cx| q.set_text(text, cx));
+    }
+
+    /// ":todos": every TODO, FIXME, HACK and XXX comment of the project, with no filters.
+    pub fn find_todos(&mut self, cx: &mut Context<Self>) {
+        self.opts = Options { case: true, word: false, regex: true };
+        for filter in [&self.include, &self.exclude] {
+            filter.update(cx, |f, cx| f.set_text("", cx));
+        }
+        self.set_query(TODOS, cx);
+        self.run_search(cx);
+    }
+
+    pub fn set_folders(&mut self, folders: Vec<Entity<Repo>>) {
+        self.folders = folders;
+    }
+
+    /// "Find in Folder": the include filter names `dir` (an added folder by its name), and the filters show.
+    pub fn find_in_folder(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let root = self.repo.read(cx).root.clone();
+        let named = self.folders.iter().find_map(|f| {
+            let r = f.read(cx).root.clone();
+            dir.strip_prefix(&r).ok().map(|rel| Path::new(r.file_name().unwrap_or_default()).join(rel))
+        });
+        let spec = match dir.strip_prefix(&root) {
+            Ok(rel) => rel.to_path_buf(),
+            Err(_) => named.unwrap_or_default(),
+        };
+        if ui::is_folded("search.filters") {
+            ui::toggle_fold("search.filters");
+        }
+        self.include.update(cx, |e, cx| e.set_text(&escape_glob(&spec.to_string_lossy()), cx));
+        cx.notify();
     }
 
     pub fn matcher(query: &str, opts: Options) -> Result<Regex, String> {
@@ -252,6 +284,14 @@ impl SearchPanel {
             }
         };
         let (inc, exc) = (globs(&include), globs(&exclude));
+        let extra: Vec<(PathBuf, String, std::sync::Arc<Vec<String>>)> = self
+            .folders
+            .iter()
+            .map(|f| {
+                let r = f.read(cx);
+                (r.root.clone(), r.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), r.files.clone())
+            })
+            .collect();
         let repo = self.repo.read(cx);
         let root = repo.root.clone();
         let files = repo.files.clone();
@@ -261,13 +301,23 @@ impl SearchPanel {
         self.last_search = Some(key);
         cx.notify();
         let work = cx.background_executor().spawn(async move {
+            // The filters read a path as the folder has it, and (added folders) with its name in front.
+            let wanted = |rel: &String, name: Option<&str>| {
+                let paths: Vec<String> = std::iter::once(rel.clone()).chain(name.map(|n| format!("{n}/{rel}"))).collect();
+                (inc.is_empty() || inc.iter().any(|g| paths.iter().any(|p| g.is_match(p)))) && !exc.iter().any(|g| paths.iter().any(|p| g.is_match(p)))
+            };
             // Ignored files too: every file under the folder (git's own folder aside).
             let files = if all { std::sync::Arc::new(every_file(&root, 300_000)) } else { files };
-            let candidates: Vec<&String> = files
-                .iter()
-                .filter(|f| (inc.is_empty() || inc.iter().any(|g| g.is_match(f))) && !exc.iter().any(|g| g.is_match(f)))
-                .collect();
-            search_files(&root, &candidates, &re)
+            let candidates: Vec<&String> = files.iter().filter(|f| wanted(f, None)).collect();
+            let (mut results, mut truncated) = search_files(&root, &candidates, &re);
+            for (dir, name, files) in extra {
+                let files = if all { std::sync::Arc::new(every_file(&dir, 300_000)) } else { files };
+                let candidates: Vec<&String> = files.iter().filter(|f| wanted(f, Some(&name))).collect();
+                let (more, cut) = search_files(&dir, &candidates, &re);
+                results.extend(more.into_iter().map(|r| FileResult { path: format!("{name}/{}", r.path), ..r }));
+                truncated |= cut;
+            }
+            (results, truncated)
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let (results, truncated) = work.await;
@@ -430,17 +480,16 @@ impl SearchPanel {
     }
 
     fn open(&self, row: Row, cx: &mut Context<Self>) {
-        let root = self.repo.read(cx).root.clone();
         match row {
             Row::Dir(_) => {}
             Row::File(fi) => {
                 let f = &self.results[fi];
                 let first = f.matches.iter().find(|m| !m.dismissed);
-                cx.emit(Request::OpenAt { path: root.join(&f.path), line: first.map(|m| m.line).unwrap_or(0), cols: first.map(|m| m.cols.clone()).unwrap_or(0..0) });
+                cx.emit(Request::OpenAt { path: f.abs.clone(), line: first.map(|m| m.line).unwrap_or(0), cols: first.map(|m| m.cols.clone()).unwrap_or(0..0) });
             }
             Row::Match(fi, mi) => {
                 let (f, m) = (&self.results[fi], &self.results[fi].matches[mi]);
-                cx.emit(Request::OpenAt { path: root.join(&f.path), line: m.line, cols: m.cols.clone() });
+                cx.emit(Request::OpenAt { path: f.abs.clone(), line: m.line, cols: m.cols.clone() });
             }
         }
     }
@@ -450,7 +499,6 @@ impl SearchPanel {
         let Some((query, opts, _, _)) = self.last_search.clone() else { return Err("Run a search first".into()) };
         let re = Self::matcher(&query, opts)?;
         let replacement = self.replace.read(cx).text();
-        let root = self.repo.read(cx).root.clone();
         let mut plan = ReplacePlan { files: Vec::new(), skipped: Vec::new() };
         for (fi, f) in self.results.iter().enumerate() {
             if f.dismissed {
@@ -466,7 +514,7 @@ impl SearchPanel {
             if keep.is_empty() {
                 continue;
             }
-            let path = root.join(&f.path);
+            let path = f.abs.clone();
             if stamp(&path) != f.stamp {
                 plan.skipped.push(f.path.clone());
                 continue;
@@ -501,11 +549,10 @@ impl SearchPanel {
     /// Called by the workspace after a replacement was applied: replaced matches go away,
     /// dismissed ones stay hidden (and untouched).
     pub fn after_replace(&mut self, replaced: &[PathBuf], cx: &mut Context<Self>) {
-        let root = self.repo.read(cx).root.clone();
         let scope = self.pending_scope.take().flatten();
         let dirs = std::mem::take(&mut self.dirs);
         for (fi, f) in self.results.iter_mut().enumerate() {
-            if !replaced.contains(&root.join(&f.path)) {
+            if !replaced.contains(&f.abs) {
                 continue;
             }
             let mut mi = 0;
@@ -570,37 +617,12 @@ impl SearchPanel {
     // ------------------------------------------------------------ rendering
 
     fn toggle_button(&self, id: &'static str, label: &'static str, on: bool, which: u8, tip: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(20.))
-            .rounded(px(3.))
-            .text_size(px(10.5))
-            .font_family(theme::MONO_FONT)
-            .cursor_pointer()
-            .when(on, |d| d.bg(theme::ca(0x2489db82)).border_1().border_color(theme::focus_border()).text_color(theme::fg_bright()))
-            .when(!on, |d| d.text_color(theme::fg_dim()).hover(|s| s.bg(theme::ca(0x5a5d5e50))))
-            .on_click(cx.listener(move |p, _, _, cx| p.toggle(which, cx)))
-            .tooltip(ui::tooltip(tip))
-            .child(label)
+        crate::findbar::option_toggle(id, label, on, tip).on_click(cx.listener(move |p, _, _, cx| p.toggle(which, cx)))
     }
 
     fn input_box(&self, ed: &Entity<Editor>, window: &Window, cx: &App) -> Div {
         let focused = ed.read(cx).is_focused(window);
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .min_w_0()
-            .h(px(26.))
-            .pl(px(4.))
-            .pr(px(2.))
-            .bg(theme::bg_input())
-            .border_1()
-            .border_color(if focused { theme::focus_border() } else { theme::border_input() })
-            .child(div().flex_1().min_w_0().child(ed.clone()))
+        ui::field(ed.clone(), focused).flex_1().pr(px(4.))
     }
 
     /// A folder of the tree: folded, or unfolded.
@@ -619,20 +641,10 @@ impl SearchPanel {
         let row = self.rows[ix];
         let indent = self.depth.get(ix).copied().unwrap_or(0) as f32 * 12.;
         let selected = self.selected == Some(row);
-        let base = div()
-            .id(("search-row", ix))
+        let base = ui::row(("search-row", ix), selected, focused)
+            // File and folder rows span the panel (their count sits at its edge); a match keeps its own width, so its text runs to the edge.
+            .when(!matches!(row, Row::Match(..)), |d| d.w_full())
             .group("srow")
-            .flex()
-            .items_center()
-            .h(theme::row_h())
-            .pr(px(6.))
-            .gap(px(4.))
-            .cursor_pointer()
-            .when(selected, |d| {
-                d.bg(if focused { theme::selected_focused() } else { theme::selected() })
-                    .when(focused, |d| d.border_1().border_color(theme::focus_border()))
-            })
-            .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
             .on_click(cx.listener(move |p, _, window, cx| {
                 window.focus(&p.results_focus, cx);
                 p.selected = Some(row);
@@ -649,7 +661,7 @@ impl SearchPanel {
         let actions = div()
             .flex()
             .flex_none()
-            .gap(px(1.))
+            .gap(px(2.))
             .invisible()
             .group_hover("srow", |s| s.visible())
             .when(self.show_replace, |d| {
@@ -668,11 +680,11 @@ impl SearchPanel {
                 let path = t.path.clone();
                 base.pl(px(6. + indent))
                     .debug_selector(move || format!("search-dir-{path}"))
-                    .child(ui::small_icon(if self.folded.contains(&t.path) { "chevron-right" } else { "chevron-down" }, theme::fg()))
+                    .child(ui::small_icon(if self.folded.contains(&t.path) { "chevron-right" } else { "chevron-down" }, theme::fg_muted()).size(px(10.)))
                     .child(ui::small_icon("folder", theme::fg_dim()))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg()).child(t.label.clone()))
                     .child(actions)
-                    .child(ui::badge(t.count.to_string(), theme::badge()))
+                    .child(ui::count(t.count.to_string()))
                     .into_any_element()
             }
             Row::File(fi) => {
@@ -680,7 +692,8 @@ impl SearchPanel {
                 let count = f.matches.iter().filter(|m| !m.dismissed).count();
                 let tree = self.tree;
                 base.pl(px(6. + indent))
-                    .child(ui::small_icon(if f.collapsed { "chevron-right" } else { "chevron-down" }, theme::fg()))
+                    .tooltip(ui::tooltip_text(f.path.clone()))
+                    .child(ui::small_icon(if f.collapsed { "chevron-right" } else { "chevron-down" }, theme::fg_muted()).size(px(10.)))
                     .child(ui::file_icon(ui::file_name(&f.path)))
                     .child(
                         div()
@@ -690,12 +703,12 @@ impl SearchPanel {
                             .gap(px(6.))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(div().text_color(theme::fg_bright()).child(ui::file_name(&f.path).to_string()))
+                            .child(div().text_color(theme::fg()).child(ui::file_name(&f.path).to_string()))
                             // In the tree its folder is above it.
-                            .when(!tree, |d| d.child(div().text_size(px(11.)).text_color(theme::fg_muted()).child(ui::file_dir(&f.path).to_string()))),
+                            .when(!tree, |d| d.child(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(ui::file_dir(&f.path).to_string()))),
                     )
                     .child(actions)
-                    .child(ui::badge(count.to_string(), theme::badge()))
+                    .child(ui::count(count.to_string()))
                     .into_any_element()
             }
             Row::Match(fi, mi) => {
@@ -714,7 +727,7 @@ impl SearchPanel {
                     text.push_str(replacement);
                     highlights.push((rs..text.len(), HighlightStyle { background_color: Some(theme::diff_ins_char()), ..Default::default() }));
                 } else {
-                    highlights.push((mstart..text.len(), HighlightStyle { background_color: Some(theme::find_match()), color: Some(theme::fg_bright()), ..Default::default() }));
+                    highlights.push((mstart..text.len(), HighlightStyle { background_color: Some(theme::find_match()), color: Some(theme::fg()), ..Default::default() }));
                 }
                 text.push_str(after);
                 base.pl(px(34. + indent - if self.tree { 12. } else { 0. }))
@@ -724,11 +737,13 @@ impl SearchPanel {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(px(11.5))
+                            .font_family(theme::mono_font())
+                            .text_size(theme::text_md())
+                            .text_color(theme::fg_dim())
                             .child(StyledText::new(text).with_highlights(highlights)),
                     )
                     .child(actions)
-                    .child(div().flex_none().text_size(px(10.5)).text_color(theme::fg_muted()).child(format!("{}", m.line + 1)))
+                    .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(format!("{}", m.line + 1)))
                     .into_any_element()
             }
         }
@@ -877,14 +892,44 @@ fn search_file(root: &Path, rel: &str, re: &Regex) -> Option<FileResult> {
         line_start += line.len();
     }
     let stamp = md.modified().ok().map(|t| (md.len(), t));
-    (!matches.is_empty()).then(|| FileResult { path: rel.to_string(), stamp, matches, collapsed: false, dismissed: false })
+    (!matches.is_empty()).then(|| FileResult { path: rel.to_string(), abs: path, stamp, matches, collapsed: false, dismissed: false })
+}
+
+/// `name` as a glob that matches only itself: a backslash before each character that means
+/// something in one (`a[1]` → `a\[1\]`).
+fn escape_glob(name: &str) -> String {
+    name.chars().fold(String::new(), |mut out, c| {
+        if "\\*?[]{},".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+        out
+    })
+}
+
+/// The comma-separated parts of a filter, leaving a comma after a backslash in its part.
+fn split_globs(spec: &str) -> Vec<String> {
+    let (mut parts, mut cur, mut chars) = (Vec::new(), String::new(), spec.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            ',' => parts.push(std::mem::take(&mut cur)),
+            '\\' => {
+                cur.push(c);
+                cur.extend(chars.next());
+            }
+            c => cur.push(c),
+        }
+    }
+    parts.push(cur);
+    parts
 }
 
 /// Turns "*.ts, src/**/x, dist" into matchers. A pattern without "/" matches at any depth,
-/// and a folder name also matches everything inside it.
+/// and a folder name also matches everything inside it. A backslash makes the next character plain.
 fn globs(spec: &str) -> Vec<Regex> {
-    spec.split(',')
-        .map(str::trim)
+    split_globs(spec)
+        .iter()
+        .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .filter_map(|g| {
             let g = g.trim_start_matches("./").trim_end_matches('/');
@@ -892,6 +937,7 @@ fn globs(spec: &str) -> Vec<Regex> {
             let mut chars = g.chars().peekable();
             while let Some(c) = chars.next() {
                 match c {
+                    '\\' => re.push_str(&regex::escape(&chars.next().unwrap_or('\\').to_string())),
                     '*' if chars.peek() == Some(&'*') => {
                         chars.next();
                         if chars.peek() == Some(&'/') {
@@ -936,6 +982,9 @@ impl Render for SearchPanel {
             String::new()
         };
         let rows_count = self.rows.len();
+        let show_filters = !ui::is_folded("search.filters");
+        let show_results = !ui::is_folded("search.results");
+        let can_reset = self.opts != Options::default() || !self.include.read(cx).text().is_empty() || !self.exclude.read(cx).text().is_empty();
 
         div()
             .key_context("SearchPanel")
@@ -950,61 +999,24 @@ impl Render for SearchPanel {
                 div()
                     .flex()
                     .flex_none()
-                    .items_center()
-                    .h(px(35.))
-                    .px(px(20.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::fg_bright())
-                    .child(div().flex_1().child("Search"))
-                    .child(
-                        ui::icon_button("search-tree", if self.tree { "list-flat" } else { "list-tree" })
-                            .tooltip(ui::tooltip(if self.tree { "View as List" } else { "View as Tree" }))
-                            .on_click(cx.listener(|p, _, _, cx| {
-                                let tree = !p.tree;
-                                p.set_tree(tree, cx);
-                            })),
-                    )
-                    .child(ui::icon_button("search-refresh", "refresh").on_click(cx.listener(|p, _, _, cx| p.run_search(cx))))
-                    .child(ui::icon_button("search-clear", "close").on_click(cx.listener(|p, _, _, cx| {
-                        p.query.update(cx, |q, cx| q.set_text("", cx));
-                        p.run_search(cx);
-                    })))
-                    .child(ui::icon_button("search-collapse", "minus").on_click(cx.listener(|p, _, _, cx| {
-                        let collapse = p.results.iter().any(|f| !f.collapsed) || (p.tree && p.folded.is_empty() && !p.dirs.is_empty());
-                        for f in &mut p.results {
-                            f.collapsed = collapse;
-                        }
-                        // The tree folds to its top folders.
-                        if p.tree {
-                            p.folded = if collapse { p.dirs.iter().map(|t| t.path.clone()).collect() } else { HashSet::new() };
-                        }
-                        p.rebuild_rows();
-                        cx.notify();
-                    }))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
                     .pl(px(4.))
-                    .pr(px(12.))
+                    .pr(px(8.))
+                    .pt(px(8.))
                     .gap(px(2.))
                     .child(
                         div()
                             .id("toggle-replace")
                             .flex()
                             .justify_center()
-                            .w(px(18.))
-                            .pt(px(5.))
-                            .cursor_pointer()
-                            .rounded(px(3.))
-                            .hover(|s| s.bg(theme::hover()))
+                            .w(px(16.))
+                            .pt(px(6.))
+                            .rounded(theme::r_sm())
+                            .hover(|s| s.bg(theme::ghost_hover()))
                             .on_click(cx.listener(|p, _, _, cx| {
                                 p.show_replace = !p.show_replace;
                                 cx.notify();
                             }))
-                            .child(ui::small_icon(if self.show_replace { "chevron-down" } else { "chevron-right" }, theme::fg())),
+                            .child(ui::small_icon(if self.show_replace { "chevron-down" } else { "chevron-right" }, theme::fg_muted()).size(px(10.))),
                     )
                     .child(
                         div()
@@ -1028,56 +1040,110 @@ impl Render for SearchPanel {
                                     ),
                                 )
                             })
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .child(ui::icon_button("toggle-filters", "ellipsis").on_click(cx.listener(|p, _, _, cx| {
-                                        p.show_filters = !p.show_filters;
-                                        cx.notify();
-                                    }))),
-                            )
-                            .when(self.show_filters, |d| {
-                                d.child(div().text_size(px(10.5)).text_color(theme::fg_dim()).child("files to include"))
-                                    .child(div().flex().child(self.input_box(&self.include, window, cx)))
-                                    .child(div().text_size(px(10.5)).text_color(theme::fg_dim()).child("files to exclude"))
-                                    .child(div().flex().child(self.input_box(&self.exclude, window, cx)))
-                                    .child(
-                                        // On by default: build output, dist, coverage, dependencies… stay out.
-                                        div()
-                                            .id("search-skip-ignored")
-                                            .debug_selector(|| "search-skip-ignored".into())
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .pt(px(2.))
-                                            .cursor_pointer()
-                                            .text_size(px(11.))
-                                            .text_color(theme::fg_dim())
-                                            .hover(|s| s.text_color(theme::fg()))
-                                            .tooltip(ui::tooltip("Leave out what git ignores (build output, dist, coverage, dependencies). Off: search every file."))
-                                            .on_click(cx.listener(|p, _, _, cx| {
-                                                p.skip_ignored = !p.skip_ignored;
-                                                p.run_search(cx);
-                                            }))
-                                            .child(ui::small_icon(if self.skip_ignored { "check" } else { "close" }, if self.skip_ignored { theme::git_added() } else { theme::fg_muted() }))
-                                            .child("Skip git-ignored files"),
-                                    )
-                            }),
                     ),
             )
+            .child({
+                let panel = cx.entity().downgrade();
+                let filters_on = !self.include.read(cx).text().is_empty() || !self.exclude.read(cx).text().is_empty();
+                ui::fold_caption("search.filters", "Files to include / exclude", {
+                    let panel = panel.clone();
+                    move |_, cx| {
+                        panel.update(cx, |_, cx| cx.notify()).ok();
+                    }
+                })
+                .when(!show_filters && filters_on, |d| d.child(ui::pill("on", theme::accent_text())))
+            })
+            .when(show_filters, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(4.))
+                        .px(px(8.))
+                        .pb(px(4.))
+                        .child(ui::label("Files to include"))
+                        .child(div().flex().child(self.input_box(&self.include, window, cx)))
+                        .child(ui::label("Files to exclude"))
+                        .child(div().flex().child(self.input_box(&self.exclude, window, cx)))
+                        .child(
+                            // On by default: build output, dist, coverage, dependencies… stay out.
+                            div()
+                                .id("search-skip-ignored")
+                                .debug_selector(|| "search-skip-ignored".into())
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .pt(px(2.))
+                                .text_size(theme::text_sm())
+                                .text_color(theme::fg_dim())
+                                .hover(|s| s.text_color(theme::fg()))
+                                .tooltip(ui::tooltip("Leave out what git ignores (build output, dist, coverage, dependencies). Off: search every file."))
+                                .on_click(cx.listener(|p, _, _, cx| {
+                                    p.skip_ignored = !p.skip_ignored;
+                                    p.run_search(cx);
+                                }))
+                                .child(ui::small_icon(if self.skip_ignored { "check" } else { "close" }, if self.skip_ignored { theme::success() } else { theme::fg_muted() }))
+                                .child("Skip git-ignored files"),
+                        ),
+                )
+            })
             .child(
-                div()
-                    .flex_none()
-                    .px(px(22.))
-                    .py(px(6.))
-                    .text_size(px(11.))
-                    .text_color(if self.error.is_some() { theme::git_deleted() } else { theme::fg_dim() })
-                    .child(summary),
+                ui::fold_caption("search.results", "Results", {
+                    let panel = cx.entity().downgrade();
+                    move |_, cx| {
+                        panel.update(cx, |_, cx| cx.notify()).ok();
+                    }
+                })
+                .group("search-caption")
+                .child(div().flex_1())
+                // A button's click stops there, so it does not also fold the section.
+                .child(
+                    div()
+                        .flex()
+                        .child(ui::icon_button("search-tree", if self.tree { "list-flat" } else { "list-tree" }).tooltip(ui::tooltip(if self.tree { "View as List" } else { "View as Tree" })).on_click(cx.listener(|p, _, _, cx| {
+                            cx.stop_propagation();
+                            let tree = !p.tree;
+                            p.set_tree(tree, cx);
+                        })))
+                        .child(ui::icon_button("search-refresh", "refresh").tooltip(ui::tooltip("Search again")).on_click(cx.listener(|p, _, _, cx| {
+                            cx.stop_propagation();
+                            p.run_search(cx)
+                        })))
+                        .child(ui::icon_button("search-clear", "close").tooltip(ui::tooltip("Clear Search")).on_click(cx.listener(|p, _, _, cx| {
+                            cx.stop_propagation();
+                            p.query.update(cx, |q, cx| q.set_text("", cx));
+                            p.run_search(cx);
+                        })))
+                        .child(ui::icon_button("search-collapse", "minus").tooltip(ui::tooltip("Collapse All")).on_click(cx.listener(|p, _, _, cx| {
+                            cx.stop_propagation();
+                            let collapse = p.results.iter().any(|f| !f.collapsed) || (p.tree && p.folded.is_empty() && !p.dirs.is_empty());
+                            for f in &mut p.results {
+                                f.collapsed = collapse;
+                            }
+                            // The tree folds to its top folders.
+                            if p.tree {
+                                p.folded = if collapse { p.dirs.iter().map(|t| t.path.clone()).collect() } else { HashSet::new() };
+                            }
+                            p.rebuild_rows();
+                            cx.notify();
+                        }))),
+                ),
             )
-            .child(
+            .when(show_results, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(8.))
+                        .pb(px(4.))
+                        .text_size(theme::text_sm())
+                        .text_color(if self.error.is_some() { theme::danger() } else { theme::fg_muted() })
+                        .child(summary),
+                )
+            })
+            .when(show_results, |d| d.child(
                 div()
-                    .key_context("SearchResults")
+                    .key_context("SearchResults ListPanel")
                     .track_focus(&self.results_focus)
                     .on_action(cx.listener(|p, _: &ResultDown, _, cx| p.move_sel(1, cx)))
                     .on_action(cx.listener(|p, _: &ResultUp, _, cx| p.move_sel(-1, cx)))
@@ -1106,6 +1172,8 @@ impl Render for SearchPanel {
                             p.do_replace(Some(r), cx);
                         }
                     }))
+                    .on_action(cx.listener(|_, _: &Delete, w, cx| w.dispatch_action(Box::new(DismissResult), cx)))
+                    .on_action(cx.listener(|_, _: &Preview, w, cx| w.dispatch_action(Box::new(OpenResult), cx)))
                     .on_action(cx.listener(|p, _: &CollapseFile, _, cx| p.set_collapsed(true, cx)))
                     .on_action(cx.listener(|p, _: &ExpandFile, _, cx| p.set_collapsed(false, cx)))
                     .on_action(cx.listener(|p, _: &FocusQuery, window, cx| p.focus_query(window, cx)))
@@ -1126,15 +1194,23 @@ impl Render for SearchPanel {
                             .items_center()
                             .justify_center()
                             .gap(px(8.))
-                            .px(px(20.))
+                            .px(px(16.))
                             .text_center()
-                            .text_size(px(12.))
-                            .text_color(theme::fg_dim())
-                            .child(div().text_size(px(14.)).text_color(theme::fg_bright()).child(title))
+                            .text_size(theme::text_md())
+                            .text_color(theme::fg_muted())
+                            .child(div().text_size(theme::text_lg()).font_weight(FontWeight::MEDIUM).text_color(theme::fg_bright()).child(title))
                             .child(hint)
+                            .when(self.last_search.is_some() && can_reset, |d| {
+                                d.child(ui::button("search-reset", "Reset options and filters", None, ui::Btn::Secondary).on_click(cx.listener(|p, _, _, cx| {
+                                    p.opts = Options::default();
+                                    p.include.update(cx, |e, cx| e.set_text("", cx));
+                                    p.exclude.update(cx, |e, cx| e.set_text("", cx));
+                                    p.run_search(cx);
+                                })))
+                            })
                             .into_any_element()
                     } else {
-                        uniform_list(
+                        crate::ui::scrolled(uniform_list(
                             "search-results",
                             rows_count,
                             cx.processor(move |p, range: Range<usize>, _window, cx| {
@@ -1142,16 +1218,16 @@ impl Render for SearchPanel {
                             }),
                         )
                         .track_scroll(&self.scroll)
-                        .size_full()
+                        .size_full(), &self.scroll)
                         .into_any_element()
                     }),
-            )
+            ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, SearchPanel, globs, replace_kept};
+    use super::{Options, SearchPanel, escape_glob, globs, replace_kept};
     use std::collections::HashSet;
 
     #[test]
@@ -1163,6 +1239,23 @@ mod tests {
         assert!(g[1].is_match("pkg/dist/x.js"));
         assert!(g[2].is_match("src/components/ui/a.tsx"));
         assert!(!g[2].is_match("lib/ui/a.tsx"));
+    }
+
+    #[test]
+    fn a_folder_name_with_glob_characters_matches_only_itself() {
+        for name in ["a[1]", "src/{x,y}/b?", "a*b", "back\\slash"] {
+            let esc = escape_glob(name);
+            let g = globs(&esc);
+            assert_eq!(g.len(), 1, "{esc}");
+            assert!(g[0].is_match(&format!("{name}/f.txt")), "{esc}");
+            assert!(g[0].is_match(&format!("pkg/{name}/f.txt")) || name.contains('/'), "{esc}");
+        }
+        assert!(!globs(&escape_glob("a*b"))[0].is_match("aXXb/f.txt"));
+        assert!(!globs(&escape_glob("b?"))[0].is_match("bx/f.txt"));
+        // Two filters, one with a comma in its name.
+        let g = globs(&format!("{}, dist", escape_glob("a,b")));
+        assert_eq!(g.len(), 2);
+        assert!(g[0].is_match("a,b/f") && !g[0].is_match("a/f"));
     }
 
     #[test]

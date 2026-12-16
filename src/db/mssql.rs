@@ -1,6 +1,7 @@
 //! SQL Server (tiberius, SQL Server login). Queries run as one batch, like in SSMS.
 
-use super::{Conn, Grid, Node, NodeKind, Page, PageSpec, cell};
+use super::sql::{self, Column, ForeignKey, Index, Structure, split_list};
+use super::{Conn, Grid, Kind, Node, NodeKind, Page, PageSpec, cell};
 use anyhow::{Result, anyhow};
 use futures::StreamExt;
 use tiberius::{AuthMethod, ColumnData, Config, EncryptionLevel, QueryItem};
@@ -24,7 +25,9 @@ pub async fn connect(conn: &Conn, secret: &str) -> Result<Client> {
         }
         // Off still encrypts the login (the password); Required encrypts everything.
         c.encryption(if conn.tls { EncryptionLevel::Required } else { EncryptionLevel::Off });
-        if conn.trust_cert || !conn.tls {
+        if !conn.ca_file.is_empty() {
+            c.trust_cert_ca(&conn.ca_file);
+        } else if conn.trust_cert || !conn.tls {
             c.trust_cert();
         }
         c
@@ -78,7 +81,7 @@ async fn run(c: &mut Client, sql: &str) -> Result<Vec<Grid>> {
                 if let Some(g) = cur.take() {
                     out.push(g);
                 }
-                cur = Some(Grid { columns: m.columns().iter().map(|c| c.name().to_string()).collect(), ..Default::default() });
+                cur = Some(Grid { columns: m.columns().iter().map(|c| c.name().to_string()).collect(), types: m.columns().iter().map(|c| format!("{:?}", c.column_type()).to_lowercase()).collect(), ..Default::default() });
             }
             QueryItem::Row(row) => {
                 if let Some(g) = cur.as_mut() {
@@ -156,7 +159,7 @@ pub async fn children(c: &mut Client, path: &[String]) -> Result<Vec<Node>> {
 pub async fn page(c: &mut Client, path: &[String], spec: &PageSpec) -> Result<Page> {
     let [db, schema, table] = path else { return Err(anyhow!("not a table")) };
     let from = format!("{}.{}.{} AS t", ident(db), ident(schema), ident(table));
-    let filter = if spec.search.trim().is_empty() {
+    let search = if spec.search.trim().is_empty() {
         String::new()
     } else {
         let pat = contains(spec.search.trim());
@@ -169,17 +172,74 @@ pub async fn page(c: &mut Client, path: &[String], spec: &PageSpec) -> Result<Pa
                 .collect(),
         };
         let any: Vec<String> = cols.iter().map(|col| format!("TRY_CAST(t.{} AS nvarchar(max)) LIKE {pat}", ident(col))).collect();
-        if any.is_empty() { String::new() } else { format!(" WHERE {}", any.join(" OR ")) }
+        any.join(" OR ")
     };
+    let filter = sql::where_sql(Kind::SqlServer, &search, spec).map_err(|e| anyhow!(e))?;
     let order = spec.sort.as_ref().map(|(col, desc)| format!("t.{} {}", ident(col), if *desc { "DESC" } else { "ASC" })).unwrap_or_else(|| "(SELECT NULL)".into());
     let grid = run(c, &format!("SELECT * FROM {from}{filter} ORDER BY {order} OFFSET {} ROWS FETCH NEXT {} ROWS ONLY", spec.offset, spec.limit.max(1))).await?.into_iter().next().unwrap_or_default();
     let n: u64 = scalar(c, &format!("SELECT count(*) FROM (SELECT TOP {} 1 AS x FROM {from}{filter}) q", COUNT_CAP + 1)).await?.and_then(|s| s.parse().ok()).unwrap_or(0);
     Ok(Page { grid: Grid { note: String::new(), ..grid }, total: Some(n.min(COUNT_CAP)), estimate: n > COUNT_CAP })
 }
 
+pub async fn structure(c: &mut Client, path: &[String]) -> Result<Structure> {
+    let [db, schema, table] = path else { return Err(anyhow!("not a table")) };
+    let (d, obj) = (ident(db), lit(&format!("{}.{}.{}", ident(db), ident(schema), ident(table))));
+    let mut s = Structure::default();
+    let ty = "CASE WHEN ty.name IN ('varchar','nvarchar','char','nchar','varbinary','binary') THEN ty.name + '(' + CASE WHEN c.max_length = -1 THEN 'max' WHEN ty.name IN ('nvarchar','nchar') THEN CAST(c.max_length / 2 AS varchar(10)) ELSE CAST(c.max_length AS varchar(10)) END + ')' \
+              WHEN ty.name IN ('decimal','numeric') THEN ty.name + '(' + CAST(c.precision AS varchar(10)) + ',' + CAST(c.scale AS varchar(10)) + ')' ELSE ty.name END";
+    for r in rows(c, &format!("SELECT c.name, {ty}, c.is_nullable, dc.definition FROM {d}.sys.columns c JOIN {d}.sys.types ty ON ty.user_type_id = c.user_type_id LEFT JOIN {d}.sys.default_constraints dc ON dc.object_id = c.default_object_id WHERE c.object_id = OBJECT_ID({obj}) ORDER BY c.column_id")).await? {
+        s.columns.push(Column { name: r[0].clone().unwrap_or_default(), ty: r[1].clone().unwrap_or_default(), nullable: r[2].as_deref() == Some("1"), default: r[3].clone(), ..Default::default() });
+    }
+    s.view = scalar(c, &format!("SELECT RTRIM(type) FROM {d}.sys.objects WHERE object_id = OBJECT_ID({obj})")).await?.as_deref() == Some("V");
+    for r in rows(c, &format!("SELECT i.name, i.is_unique, i.is_primary_key, (SELECT STRING_AGG(cc.name, CHAR(31)) WITHIN GROUP (ORDER BY ic.key_ordinal) FROM {d}.sys.index_columns ic JOIN {d}.sys.columns cc ON cc.object_id = ic.object_id AND cc.column_id = ic.column_id WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0) FROM {d}.sys.indexes i WHERE i.object_id = OBJECT_ID({obj}) AND i.type > 0 ORDER BY i.is_primary_key DESC, i.name")).await? {
+        let (columns, primary) = (split_list(&r[3]), r[2].as_deref() == Some("1"));
+        if primary {
+            s.keys = columns.clone();
+        }
+        s.indexes.push(Index { name: r[0].clone().unwrap_or_default(), columns, unique: r[1].as_deref() == Some("1"), primary });
+    }
+    let side = |end: &str| format!("(SELECT STRING_AGG(k.name, CHAR(31)) WITHIN GROUP (ORDER BY fkc.constraint_column_id) FROM {d}.sys.foreign_key_columns fkc JOIN {d}.sys.columns k ON k.object_id = fkc.{end}_object_id AND k.column_id = fkc.{end}_column_id WHERE fkc.constraint_object_id = fk.object_id)");
+    for r in rows(c, &format!("SELECT fk.name, {}, s.name, o.name, {} FROM {d}.sys.foreign_keys fk JOIN {d}.sys.objects o ON o.object_id = fk.referenced_object_id JOIN {d}.sys.schemas s ON s.schema_id = o.schema_id WHERE fk.parent_object_id = OBJECT_ID({obj}) ORDER BY fk.name", side("parent"), side("referenced"))).await? {
+        s.fks.push(ForeignKey { name: r[0].clone().unwrap_or_default(), columns: split_list(&r[1]), table: vec![db.clone(), r[2].clone().unwrap_or_default(), r[3].clone().unwrap_or_default()], ref_columns: split_list(&r[4]) });
+    }
+    Ok(s)
+}
+
+/// Runs the statements in one transaction; each must change exactly one row, else nothing is kept.
+pub async fn save_counted(c: &mut Client, statements: &[sql::Counted]) -> Result<()> {
+    c.execute("BEGIN TRANSACTION", &[]).await?;
+    let mut result = Ok(());
+    for (i, (s, want)) in statements.iter().enumerate() {
+        result = match c.execute(s.as_str(), &[]).await.map(|done| done.total()) {
+            Ok(n) if n == *want => continue,
+            Ok(n) => Err(anyhow!(sql::not_rows(i, n, *want))),
+            Err(e) => Err(e.into()),
+        };
+        break;
+    }
+    if result.is_ok() {
+        result = c.execute("COMMIT TRANSACTION", &[]).await.map(|_| ()).map_err(Into::into);
+        if result.is_ok() {
+            return result;
+        }
+    }
+    c.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION", &[]).await.ok();
+    result
+}
+
 pub async fn query(c: &mut Client, db: Option<&str>, text: &str) -> Result<Vec<Grid>> {
     if text.trim().is_empty() {
         return Ok(vec![Grid::note("Nothing to run")]);
+    }
+    // A plan request: SHOWPLAN is set in a batch of its own, and always set off again.
+    if let Some(inner) = super::plan::showplan_inner(text) {
+        if let Some(d) = db {
+            c.execute(format!("USE {}", ident(d)), &[]).await?;
+        }
+        c.execute("SET SHOWPLAN_XML ON", &[]).await?;
+        let planned = run(c, inner).await;
+        c.execute("SET SHOWPLAN_XML OFF", &[]).await?;
+        return planned;
     }
     // A query tab opened on a database runs there.
     let sql = match db {
@@ -203,10 +263,10 @@ fn text(d: &ColumnData<'static>) -> Option<String> {
         ColumnData::Guid(v) => v.map(|v| v.to_string().to_uppercase()),
         ColumnData::Binary(v) => v.as_ref().and_then(|b| {
             let mut s = String::from("0x");
-            for x in b.iter().take(super::MAX_CELL / 2) {
+            for x in b.iter().take(super::MAX_VALUE / 2) {
                 s.push_str(&format!("{x:02X}"));
             }
-            if b.len() > super::MAX_CELL / 2 {
+            if b.len() > super::MAX_VALUE / 2 {
                 s.push('…');
             }
             Some(s)
@@ -239,17 +299,9 @@ fn ticks(increments: u64, scale: u8) -> u64 {
     increments * 10u64.pow(7u32.saturating_sub(scale as u32)) / 10u64.pow((scale as u32).saturating_sub(7))
 }
 
-/// A date from days since 1970-01-01 (H. Hinnant's civil_from_days).
+/// A date from days since 1970-01-01.
 fn date(days: i64) -> String {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    let (y, m, d) = crate::api::vars::civil(days);
     format!("{y:04}-{m:02}-{d:02}")
 }
 

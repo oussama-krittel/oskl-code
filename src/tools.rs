@@ -145,6 +145,12 @@ fn run(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path) -> ToolO
     }
 }
 
+/// Whether ⌘S formats this file. Not Markdown: Prettier rewrites its lists, tables and line
+/// breaks, which makes a diff of every note; the Format command still formats it.
+pub fn formats_on_save(path: &Path) -> bool {
+    !matches!(ext(path).as_str(), "md" | "markdown" | "mdx")
+}
+
 /// Formats `text` (the unsaved buffer) for `path`. Returns the formatted text.
 pub fn format(root: &Path, path: &Path, text: &str) -> Result<(String, String), String> {
     let dir = path.parent().unwrap_or(root);
@@ -376,5 +382,16 @@ mod terraform_tests {
             Err(e) => assert!(e.contains("not found"), "only a missing tool may fail: {e}"),
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod md_tests {
+    #[test]
+    fn markdown_isnt_formatted_on_save() {
+        use std::path::Path;
+        assert!(!super::formats_on_save(Path::new("a/PLAN.md")));
+        assert!(!super::formats_on_save(Path::new("doc.MDX")));
+        assert!(super::formats_on_save(Path::new("a.ts")));
     }
 }

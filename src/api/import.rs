@@ -1,5 +1,6 @@
-//! Bringing requests in (cURL, Postman 2.1, Insomnia v4, OpenAPI 3, Bruno, .env) and out
-//! (cURL, Postman 2.1, OpenAPI 3).
+//! Bringing requests in (cURL, Postman 2.1, Insomnia v4, OpenAPI 3, .env) and out
+//! (cURL, Postman 2.1, OpenAPI 3). Bruno collections aren't imported: they're opened where
+//! they are (`store::open_collection`).
 
 use super::{Auth, Body, Collection, Environment, Folder, Item, Kind, Request, Row, new_id};
 use anyhow::{Result, anyhow, bail};
@@ -19,6 +20,7 @@ impl Imported {
             Kind::Http => req.method.clone(),
             Kind::Websocket => "WS".into(),
             Kind::Sse => "SSE".into(),
+            Kind::Grpc => "gRPC".into(),
         };
         let item = Item { id: req.id.clone(), name: req.name.clone(), method };
         self.collection.root.folder_or_self(folder).requests.push(item);
@@ -36,8 +38,11 @@ impl Imported {
             super::save_request(&mut c, r, None)?;
         }
         self.collection = c;
+        // The collection's own environments: files in its folder.
+        let dir = super::store::coll_dir(&self.collection);
         for mut e in self.environments {
             e.project = project.clone();
+            e.dir = dir.clone();
             super::save_environment(&e)?;
         }
         Ok(self.collection)
@@ -936,125 +941,6 @@ pub fn to_openapi(c: &Collection) -> Value {
 
 // ---------------------------------------------------------------- Bruno
 
-/// A Bruno collection's folder (`.bru` files, folders as folders).
-pub fn bruno(dir: &std::path::Path) -> Result<Imported> {
-    let name = std::fs::read_to_string(dir.join("bruno.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| s(&v, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Bruno".into()));
-    let mut imp = Imported { collection: Collection::new(&name, None), ..Default::default() };
-    let root = imp.collection.root.id.clone();
-    fn walk(imp: &mut Imported, dir: &std::path::Path, folder: &str) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-        entries.sort();
-        for p in entries {
-            let fname = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            if p.is_dir() {
-                if fname == "environments" {
-                    for e in std::fs::read_dir(&p).into_iter().flatten().flatten() {
-                        if let Ok(text) = std::fs::read_to_string(e.path()) {
-                            let blocks = bru_blocks(&text);
-                            let vars = blocks.iter().find(|(n, _)| n == "vars").map(|(_, b)| bru_rows(b)).unwrap_or_default();
-                            imp.environments.push(Environment { id: new_id(), name: e.path().file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), vars, ..Default::default() });
-                        }
-                    }
-                    continue;
-                }
-                if fname.starts_with('.') || fname == "node_modules" {
-                    continue;
-                }
-                let f = Folder { name: fname.clone(), auth: Auth::Inherit, ..Default::default() };
-                let id = f.id.clone();
-                imp.collection.root.find_mut(folder).unwrap().folders.push(f);
-                walk(imp, &p, &id);
-            } else if fname.ends_with(".bru") && fname != "folder.bru" && fname != "collection.bru" {
-                if let Ok(text) = std::fs::read_to_string(&p) {
-                    imp.item(Some(folder), bru_request(&text, &fname));
-                }
-            }
-        }
-    }
-    walk(&mut imp, dir, &root);
-    Ok(imp)
-}
-
-/// `name { … }` blocks of a .bru file.
-fn bru_blocks(text: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut lines = text.lines();
-    while let Some(l) = lines.next() {
-        let Some(head) = l.trim_end().strip_suffix('{') else { continue };
-        if l.starts_with(' ') {
-            continue;
-        }
-        let mut body = String::new();
-        for b in lines.by_ref() {
-            if b.trim_end() == "}" && !b.starts_with(' ') {
-                break;
-            }
-            body.push_str(b.strip_prefix("  ").unwrap_or(b));
-            body.push('\n');
-        }
-        out.push((head.trim().to_string(), body));
-    }
-    out
-}
-
-fn bru_rows(b: &str) -> Vec<Row> {
-    b.lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let (k, v) = l.split_once(':')?;
-            let (on, k) = match k.strip_prefix('~') {
-                Some(k) => (false, k),
-                None => (true, k),
-            };
-            Some(Row { on, ..Row::new(k.trim(), v.trim()) })
-        })
-        .collect()
-}
-
-fn bru_request(text: &str, fname: &str) -> Request {
-    let blocks = bru_blocks(text);
-    let get = |n: &str| blocks.iter().find(|(k, _)| k == n).map(|(_, b)| b.clone());
-    let meta = get("meta").map(|m| bru_rows(&m)).unwrap_or_default();
-    let mut req = Request { name: meta.iter().find(|r| r.key == "name").map(|r| r.value.clone()).unwrap_or_else(|| fname.trim_end_matches(".bru").to_string()), ..Default::default() };
-    for m in ["get", "post", "put", "patch", "delete", "head", "options"] {
-        if let Some(b) = get(m) {
-            req.method = m.to_uppercase();
-            let rows = bru_rows(&b);
-            req.url = rows.iter().find(|r| r.key == "url").map(|r| r.value.clone()).unwrap_or_default();
-            let body = rows.iter().find(|r| r.key == "body").map(|r| r.value.clone()).unwrap_or_default();
-            let auth = rows.iter().find(|r| r.key == "auth").map(|r| r.value.clone()).unwrap_or_default();
-            req.body = match body.as_str() {
-                "json" => Body::Json { text: get("body:json").unwrap_or_default().trim_end().to_string() },
-                "xml" => Body::Xml { text: get("body:xml").unwrap_or_default().trim_end().to_string() },
-                "text" => Body::Text { text: get("body:text").unwrap_or_default().trim_end().to_string() },
-                "formUrlEncoded" => Body::Form { rows: get("body:form-urlencoded").map(|b| bru_rows(&b)).unwrap_or_default() },
-                "multipartForm" => Body::Multipart { rows: get("body:multipart-form").map(|b| bru_rows(&b)).unwrap_or_default() },
-                "graphql" => Body::Graphql { query: get("body:graphql").unwrap_or_default(), variables: get("body:graphql:vars").unwrap_or_default() },
-                _ => Body::None,
-            };
-            let ar = |n: &str| get(n).map(|b| bru_rows(&b)).unwrap_or_default();
-            let val = |rows: &[Row], k: &str| rows.iter().find(|r| r.key == k).map(|r| r.value.clone()).unwrap_or_default();
-            req.auth = match auth.as_str() {
-                "bearer" => Auth::Bearer { token: val(&ar("auth:bearer"), "token"), prefix: "Bearer".into() },
-                "basic" => {
-                    let r = ar("auth:basic");
-                    Auth::Basic { user: val(&r, "username"), pass: val(&r, "password") }
-                }
-                "none" => Auth::None,
-                _ => Auth::Inherit,
-            };
-        }
-    }
-    req.headers = get("headers").map(|b| bru_rows(&b)).unwrap_or_default();
-    req.params = get("params:query").or(get("query")).map(|b| bru_rows(&b)).unwrap_or_else(|| super::send::query_rows(&req.url));
-    req.path_params = get("params:path").map(|b| bru_rows(&b)).unwrap_or_default();
-    req.pre_script = get("script:pre-request").unwrap_or_default().trim_end().replace("bru.", "tc.").replace("req.", "tc.request.");
-    req.post_script = get("tests").or(get("script:post-response")).unwrap_or_default().trim_end().replace("bru.", "tc.").replace("res.", "tc.response.");
-    req.docs = get("docs").unwrap_or_default();
-    req
-}
-
 /// A .env file as an environment.
 pub fn dotenv_environment(path: &std::path::Path) -> Environment {
     let mut vars: Vec<(String, String)> = super::vars::dotenv(&path.to_string_lossy()).into_iter().collect();
@@ -1178,7 +1064,7 @@ paths:
 
     #[test]
     fn bruno_files_come_in() {
-        let r = bru_request("meta {\n  name: Login\n  type: http\n}\n\npost {\n  url: {{base}}/login\n  body: json\n  auth: none\n}\n\nheaders {\n  X-A: 1\n  ~X-B: 2\n}\n\nbody:json {\n  {\n    \"u\": \"ada\"\n  }\n}\n", "login.bru");
+        let r = crate::api::bru::parse_request("meta {\n  name: Login\n  type: http\n}\n\npost {\n  url: {{base}}/login\n  body: json\n  auth: none\n}\n\nheaders {\n  X-A: 1\n  ~X-B: 2\n}\n\nbody:json {\n  {\n    \"u\": \"ada\"\n  }\n}\n", "login");
         assert_eq!((r.name.as_str(), r.method.as_str(), r.url.as_str()), ("Login", "POST", "{{base}}/login"));
         assert_eq!(r.headers, [Row::new("X-A", "1"), Row { on: false, ..Row::new("X-B", "2") }]);
         assert!(matches!(&r.body, Body::Json { text } if text.contains("\"u\": \"ada\"")), "{:?}", r.body);

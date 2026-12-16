@@ -16,6 +16,9 @@ postgres-native-tls = "0.5"
 native-tls = "0.2"
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "rustls"] }
 mongodb = "3"
+# MySQL (macOS TLS like the rest) and SQLite (its own source, so no system library is needed).
+mysql_async = { version = "0.37", default-features = false, features = ["minimal", "native-tls-tls"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
 security-framework = "3"
@@ -31,6 +34,14 @@ hmac = "0.13"
 md-5 = "0.11"
 fastrand = "2"
 futures-util = "0.3"
+# gRPC requests: .proto files parsed in Rust (protox), messages as JSON through descriptors
+# (prost-reflect), the call itself over HTTP/2 (h2, which already carries reqwest) with macOS TLS.
+protox = "0.10"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+h2 = "0.4"
+http = "1"
+tokio-native-tls = "0.3"
 anyhow = "1"
 # Objective-C blocks (the successor of `block`, already built for GPUI).
 block2 = "0.6"
@@ -41,14 +52,14 @@ gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["runtime_shaders"] }
 gpui-kit = "=0.9.1"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
-mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+# Mermaid's own layout (12.4) in Rust. Without `layout-elk`, which is under the EPL.
+merman = { version = "0.12.4", default-features = false, features = ["complete-svg", "all-diagrams", "system-clock", "system-timezone"] }
 # The one GPUI draws SVGs with: diagrams' text is turned into shapes with a font fallback that works.
 usvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 mimalloc = "0.1.52"
 # Big CSV files are read from disk as shown, not copied into memory.
 memmap2 = "0.9"
 # Word and Excel files are ZIPs of XML: inflated and read as they stream.
-miniz_oxide = "0.8"
 quick-xml = "0.41"
 # PDF pages drawn by macOS go to the GPU as bitmaps (the same crates GPUI uses).
 image = { version = "0.25", default-features = false }
@@ -78,7 +89,13 @@ tree-sitter-toml-ng = "0.7.0"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-yaml = "0.7.2"
 yaml-rust2 = "0.13.0"
-agent-client-protocol = "=5.2.0"
+sqlformat = "0.5.1"
+nucleo-matcher = "0.3.1"
+ignore = "0.4.35"
+base64 = "0.22"
+percent-encoding = "2.3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 # The objc crate's macros check `feature = "cargo-clippy"`, an old clippy convention.
 [lints.rust]
@@ -92,9 +109,20 @@ strip = true
 
 [profile.dev]
 opt-level = 1
+# Enough for file:line in backtraces; full debug info made target/debug tens of GB and slowed linking.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
+
+# `PROFILE=local packaging/build-app.sh`: release speed without LTO, for quick installs while
+# working (the script builds the release profile by default).
+[profile.local]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
 
 [dev-dependencies]
 resvg = "0.45.1"

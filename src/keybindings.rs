@@ -40,6 +40,12 @@ pub struct Entry {
     action: Box<dyn Action>,
 }
 
+impl Entry {
+    pub fn action(&self) -> Box<dyn Action> {
+        self.action.boxed_clone()
+    }
+}
+
 pub fn entries() -> Vec<Entry> {
     DEFAULTS.with(|d| {
         let mut out: Vec<Entry> = Vec::new();
@@ -66,7 +72,8 @@ pub fn entries() -> Vec<Entry> {
 fn section(ctx: Option<&str>, name: &str) -> String {
     let ns = name.split("::").next().unwrap_or("");
     match (ctx, ns) {
-        (Some("Editor"), _) => "Editor",
+        (Some("Editor" | "Editor && markdown"), _) => "Editor",
+        (Some(crate::list_keys::CTX), _) => "Lists and trees (every panel)",
         (Some("FileTree"), _) => "Explorer",
         (Some("GitPanel"), _) => "Source control",
         (Some("DiffView"), _) => "Diff (history)",
@@ -87,7 +94,7 @@ fn is_pane_action(name: &str) -> bool {
         || n.starts_with("MoveItem")
         || n.starts_with("Split")
         || n.starts_with("Buffer")
-        || matches!(n, "GoBack" | "GoForward" | "ClosePane" | "ZoomPane" | "NextTab" | "PrevTab" | "CloseTab" | "PaneBuffers" | "NewTerminal" | "ToggleTerminal")
+        || matches!(n, "GoBack" | "GoForward" | "ClosePane" | "ZoomPane" | "NextTab" | "PrevTab" | "CloseTab" | "ReopenClosedTab" | "PaneBuffers" | "NewTerminal" | "ToggleTerminal")
 }
 
 /// Human description from the action name ("MoveWordLeft" → "Move word left").
@@ -103,7 +110,13 @@ fn describe(name: &str, ctx: Option<&str>) -> String {
         "ToggleFindCase" => "Toggle match case",
         "ToggleFindWord" => "Toggle whole word",
         "ToggleFindRegex" => "Toggle regex",
+        "ToggleFindInSelection" => "Toggle find in selection",
         "FindNext" | "FindPrev" if ctx.is_none() => if short == "FindNext" { "Next match" } else { "Previous match" },
+        "ModeCode" => "Go to Code",
+        "ModeReview" => "Go to Review",
+        "ModeHistory" => "Go to History",
+        "ModeData" => "Go to Data",
+        "ModeApi" => "Go to API",
         "ShowFiles" => "Show explorer",
         "ShowGit" => "Show source control",
         "ToggleOutput" => "Toggle output panel",
@@ -115,6 +128,11 @@ fn describe(name: &str, ctx: Option<&str>) -> String {
         "ZoomPane" => "Maximize split / back to all splits",
         "ClosePane" => "Close split",
         "CloseTab" => "Close the file shown in the split",
+        "ReopenClosedTab" => "Reopen the file closed last (again: the one before)",
+        "GrowSelection" => "Grow the selection by structure: word, string, brackets, block, function…",
+        "ShrinkSelection" => "Shrink the selection back a step",
+        "AddCursorAbove" => "Add a cursor on the line above (same column)",
+        "AddCursorBelow" => "Add a cursor on the line below (same column)",
         "NextTab" => "Next file in this split",
         "PrevTab" => "Previous file in this split",
         "PaneBuffers" => "List files open in this split",
@@ -145,9 +163,25 @@ fn describe(name: &str, ctx: Option<&str>) -> String {
         "SearchAll" => "Search in all files",
         "GoToLine" => "Go to line",
         "GoToSymbol" => "Go to a symbol (function, class…) in this file",
+        "ExtendDown" => "Add the row below to the selection",
+        "ExtendUp" => "Add the row above to the selection",
+        "Preview" if ctx == Some(crate::list_keys::CTX) => "Show the row's item, keyboard stays in the list",
+        "Open" if ctx == Some(crate::list_keys::CTX) => "Open the row's item",
+        "Expand" => "Open folder",
+        "Collapse" => "Fold folder / go to its parent",
+        "Top" => "First row",
+        "Bottom" => "Last row",
+        "FindUsages" => "Find usages of the name at the cursor (language server)",
+        "RenameSymbol" => "Rename the name at the cursor everywhere (language server)",
         "RunShell" => "Run a shell command",
         "Save" => "Save (formats first)",
+        "NewUntitled" => "New file (kept until saved or closed)",
         "QuitApp" | "Quit" => "Quit",
+        "MovePartLeft" => "Move to the start of the part of a name before the cursor (camelCase, snake_case)",
+        "MovePartRight" => "Move to the end of the next part of a name (camelCase, snake_case)",
+        "SelectPartLeft" => "Select the part of a name before the cursor",
+        "SelectPartRight" => "Select the next part of a name",
+        "DeletePartLeft" => "Delete the part of a name before the cursor",
         "KillLine" => "Delete to end of line (copies it)",
         "DeleteToLineStart" => "Delete to line start",
         "Submit" => if ctx == Some("Editor") { "New line below / submit" } else { "Submit" },
@@ -312,7 +346,7 @@ pub fn init_kit(cx: &mut App) {
 /// Rebinds everything from gpui-kit's widgets, defaults + the user's config (later bindings win).
 pub fn apply(cx: &mut App) {
     let cfg = Config::load();
-    // Cache labels for UI hints (status bar) so rendering never touches disk.
+    // Cache labels for UI hints (toolbar, tooltips) so rendering never touches disk.
     let mut labels = BTreeMap::new();
     for e in entries().iter().filter(|e| e.ctx.is_none()) {
         let short = e.id.rsplit("::").next().unwrap_or(&e.id).to_string();
@@ -388,8 +422,15 @@ pub fn blocks_typing(keys: &str, ctx: Option<&str>) -> bool {
 }
 
 fn contexts_overlap(a: Option<&str>, b: Option<&str>) -> bool {
-    a.is_none() || b.is_none() || a == b
+    // A key for Markdown files only (⌘B) may sit on a global one: it wins in those files.
+    let markdown = |c: Option<&str>| c.is_some_and(|c| c.ends_with("&& markdown"));
+    // The shared list keys sit inside every list panel's own context.
+    let list = |a: Option<&str>, b: Option<&str>| a == Some(crate::list_keys::CTX) && b.is_some_and(|b| LIST_PANELS.contains(&b.split([' ', '&']).next().unwrap_or("")));
+    (a.is_none() && !markdown(b)) || (b.is_none() && !markdown(a)) || a == b || list(a, b) || list(b, a)
 }
+
+/// The panels whose key context includes `ListPanel`.
+const LIST_PANELS: &[&str] = &["FileTree", "GitPanel", "PrPanel", "CommitView", "PrView", "SearchResults", "DbPanel", "ApiPanel"];
 
 /// The entry already using `keys` where it would clash with `ctx` (ignoring `except_id`).
 pub fn conflict<'a>(cfg: &Config, entries: &'a [Entry], keys: &str, ctx: Option<&str>, except_id: &str) -> Option<&'a Entry> {
@@ -533,6 +574,7 @@ mod defaults {
 
     fn load_all() {
         crate::editor::bind_keys();
+        crate::list_keys::bind_keys();
         crate::workspace::bind_keys();
         crate::file_tree::bind_keys();
         crate::git_panel::bind_keys();
@@ -541,7 +583,6 @@ mod defaults {
         crate::commit_view::bind_keys();
         crate::search::bind_keys();
         crate::diff_edit::bind_keys();
-        crate::agent_view::bind_keys();
     }
 
     /// Default shortcuts must all parse, never collide, and avoid macOS-owned keys.

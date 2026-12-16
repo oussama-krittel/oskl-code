@@ -36,7 +36,9 @@ pub async fn connect(conn: &Conn, secret: &str) -> Result<Client> {
             );
         }
         if conn.tls {
-            o.tls = Some(Tls::Enabled(TlsOptions::builder().allow_invalid_certificates(conn.trust_cert).build()));
+            let mut t = TlsOptions::builder().allow_invalid_certificates(conn.trust_cert).build();
+            t.ca_file_path = (!conn.ca_file.is_empty()).then(|| conn.ca_file.clone().into());
+            o.tls = Some(Tls::Enabled(t));
         }
         o.direct_connection = Some(conn.direct);
         o
@@ -48,8 +50,31 @@ pub async fn connect(conn: &Conn, secret: &str) -> Result<Client> {
     opts.app_name = Some("OSKL Code".into());
     opts.connect_timeout = Some(super::engine::CONNECT_TIMEOUT);
     opts.server_selection_timeout = Some(super::engine::CONNECT_TIMEOUT);
+    // The form's Direct connection also applies to a connection string (unless it says so itself).
+    if conn.use_url && conn.direct && opts.direct_connection.is_none() {
+        opts.direct_connection = Some(true);
+    }
+    // One host, no replica set named: the driver asks that server who its set is and then talks
+    // to the members by the names they know themselves by, which a Docker container's or a
+    // cloud VM's aren't from here (it hangs, no server found). Then the same server alone works.
+    if conn.use_url && !secret.trim_start().starts_with("mongodb+srv") && opts.hosts.len() == 1 && opts.repl_set_name.is_none() && opts.direct_connection.is_none() {
+        opts.server_selection_timeout = Some(super::engine::CONNECT_TIMEOUT / 2);
+        let first = ping(opts.clone()).await;
+        return match first {
+            Err(e) if matches!(*e.kind, mongodb::error::ErrorKind::ServerSelection { .. }) => {
+                opts.server_selection_timeout = Some(super::engine::CONNECT_TIMEOUT);
+                opts.direct_connection = Some(true);
+                ping(opts).await.map_err(|_| e.into())
+            }
+            other => other.map_err(Into::into),
+        };
+    }
+    Ok(ping(opts).await?)
+}
+
+/// The driver connects lazily: check now, so a wrong address or password says so.
+async fn ping(opts: ClientOptions) -> mongodb::error::Result<Client> {
     let client = Client::with_options(opts)?;
-    // The driver connects lazily: check now, so a wrong address or password says so.
     client.database("admin").run_command(doc! { "ping": 1 }).await?;
     Ok(client)
 }
@@ -845,5 +870,35 @@ mod tests {
         assert_eq!(shell_name("users"), "users");
         assert_eq!(shell_name("my-coll"), "getCollection(\"my-coll\")");
     }
-}
 
+    /// Connects like the form does and says which databases it sees, or why not.
+    fn try_connect(c: &Conn, secret: &str) -> Result<String, String> {
+        let (c, secret) = (c.clone(), secret.to_string());
+        futures::executor::block_on(super::super::engine::run(async move {
+            let client = connect(&c, &secret).await?;
+            Ok(format!("{} {:?}", version(&client).await?, client.list_database_names().await?))
+        }))
+    }
+
+    /// Live tests need a server (OSKL_MONGO_TEST_PORT, a single-node replica set started with
+    /// `mongod --replSet rs0` and rs.initiate(), so it names itself by its container's hostname).
+    fn live_port() -> Option<u16> {
+        let port = std::env::var("OSKL_MONGO_TEST_PORT").ok()?.parse().ok()?;
+        std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_millis(300)).ok()?;
+        Some(port)
+    }
+
+    #[test]
+    fn replica_set_node_behind_unreachable_names_connects() {
+        let Some(port) = live_port() else { return };
+        let mut c = Conn::new(super::super::Kind::MongoDb);
+        c.use_url = true;
+        let url = format!("mongodb://127.0.0.1:{port}");
+        assert!(try_connect(&c, &url).unwrap().starts_with("MongoDB"), "a connection string to one host works though the set names its members otherwise");
+        c.direct = true;
+        assert!(try_connect(&c, &url).unwrap().starts_with("MongoDB"), "the Direct connection switch applies to a connection string");
+        c.use_url = false;
+        c.port = port;
+        assert!(try_connect(&c, "").unwrap().starts_with("MongoDB"), "so it does to the form's fields");
+    }
+}

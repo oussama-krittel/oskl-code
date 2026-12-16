@@ -4,12 +4,13 @@
 //! hold one; their commit lists open their commit menus through it too.
 
 use crate::editor::{Editor, EditorEvent, EditorMode};
-use crate::git::{self, Branch, Commit, RefKind, Stash, Submodule, Worktree};
+use crate::git::{self, Branch, Commit, RefKind, ReflogEntry, Stash, Submodule, Worktree};
 use crate::repo::Repo;
 use crate::request::Request;
 use crate::ui::px;
 use crate::{theme, ui};
 use gpui::prelude::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui::*;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -39,7 +40,11 @@ pub enum Act {
     CompareTwo(String, String),
     Mark(String),
     Copy(String),
+    /// Copies the page on GitHub of a commit or (false) a branch.
+    Link(String, bool),
     Window(PathBuf),
+    /// Another root of this window's workspace.
+    AddToWorkspace(PathBuf),
     Rebase(String),
     /// Fold the staged changes into this commit; whether the user already accepted rewriting a pushed one.
     Fixup(String, bool),
@@ -47,7 +52,15 @@ pub enum Act {
     SavePatch(String, PathBuf),
     OpenFile(PathBuf),
     History(PathBuf),
+    /// In the app macOS uses for this file.
+    Default(PathBuf),
     MergeEditor(PathBuf),
+    /// Adds a path to the top `.gitignore`.
+    Ignore(String),
+    /// Rebases each branch of these (parent, child) pairs onto its parent, in order.
+    Restack(Vec<(String, String)>),
+    /// Opens a pull request for each (base, branch) pair that has none.
+    StackPrs(Vec<(String, String)>),
 }
 
 
@@ -69,6 +82,10 @@ pub enum FormKind {
     LfsTrack,
     PatchSave { commit: String },
     PatchApply,
+    /// Delete the branches already merged or whose upstream is gone.
+    CleanUp,
+    /// `git bisect run` with a test command.
+    BisectRun,
 }
 
 /// Names typed in place: the row turns into a text box.
@@ -152,20 +169,112 @@ fn stash_label(subject: &str) -> String {
     }
 }
 
+/// What Delete does in the clean-up dialog: the ticked branches. Merged ones go at once (their
+/// commits are in the default branch, so even `-D` loses nothing); the others need a second yes.
+fn clean_up(stale: &[git::more::Stale], ticked: &[bool]) -> Result<Act, String> {
+    let picked: Vec<&git::more::Stale> = stale.iter().zip(ticked).filter(|(_, t)| **t).map(|(s, _)| s).collect();
+    if picked.is_empty() {
+        return Err("Tick a branch first".into());
+    }
+    let delete = |list: &[&git::more::Stale]| -> Vec<Vec<String>> { list.iter().map(|s| cmd(["branch", "-D", &s.name])).collect() };
+    let (merged, loose): (Vec<&git::more::Stale>, Vec<&git::more::Stale>) = picked.iter().partition(|s| s.merged);
+    let n = |l: &[&git::more::Stale]| format!("{} branch{}", l.len(), if l.len() == 1 { "" } else { "es" });
+    if loose.is_empty() {
+        return Ok(Act::Steps(format!("Delete {}", n(&merged)), delete(&merged)));
+    }
+    let names: Vec<&str> = loose.iter().map(|s| s.name.as_str()).collect();
+    let mut buttons = Vec::new();
+    if !merged.is_empty() {
+        buttons.push((format!("Delete {} Merged", merged.len()), delete(&merged)));
+    }
+    buttons.push(("Delete Anyway".to_string(), delete(&picked)));
+    Ok(ask(
+        format!("{} {} commits that no other branch has", n(&loose), if loose.len() == 1 { "has" } else { "have" }),
+        &format!("{}: their upstream is gone, but they aren't merged. Delete Anyway loses those commits (the reflog keeps them for a while).", names.join(", ")),
+        buttons,
+    ))
+}
+
+/// A branch label dropped on another: merge it into that one (rebase it onto that one, with ⌥).
+/// Another branch than the checked-out one is checked out first.
+pub fn drop_branch_act(current: &str, dragged: &str, target: &str, rebase: bool) -> Act {
+    if rebase {
+        return ask(format!("Rebase {dragged} onto {target}?"), &format!("{dragged} is checked out and its commits are replayed on {target}."), vec![("Rebase".into(), vec![cmd(["rebase", target, dragged])])]);
+    }
+    let mut steps = Vec::new();
+    if current != target {
+        steps.push(cmd(["switch", target]));
+    }
+    steps.push(cmd(["merge", "--no-edit", dragged]));
+    let detail = if current == target { String::new() } else { format!("{target} is checked out first.") };
+    ask(format!("Merge {dragged} into {target}?"), &detail, vec![("Merge".into(), steps)])
+}
+
+/// A commit dropped on a branch label: cherry-pick it there.
+pub fn drop_commit_act(current: &str, sha: &str, subject: &str, target: &str) -> Act {
+    let mut steps = Vec::new();
+    if current != target {
+        steps.push(cmd(["switch", target]));
+    }
+    steps.push(cmd(["cherry-pick", sha]));
+    let detail = if current == target { String::new() } else { format!("{target} is checked out first.") };
+    ask(format!("Cherry-pick {} onto {target}?", subject_short(sha, subject)), &detail, vec![("Cherry-pick".into(), steps)])
+}
+
+fn subject_short(sha: &str, subject: &str) -> String {
+    format!("{} {subject}", &sha[..sha.len().min(7)])
+}
+
 /// A dialog's field, which must not be empty.
 fn need(v: &str, what: &str) -> Result<String, String> {
     if v.trim().is_empty() { Err(format!("Type {what} first")) } else { Ok(v.trim().to_string()) }
 }
 
+/// Right-click on a changed file: what can be done to it, wherever the list is drawn.
+pub fn change_menu(root: &std::path::Path, staged: bool, conflicted: bool, c: &git::Change) -> Vec<MenuItem> {
+    let (p, abs) = (c.path.as_str(), root.join(&c.path));
+    let mut v = vec![item("Open the file", Act::OpenFile(abs.clone())), item("File history", Act::History(abs.clone()))];
+    if abs.is_file() {
+        v.insert(1, item("Open in default app", Act::Default(abs.clone())));
+    }
+    if conflicted {
+        v.extend([
+            sep(),
+            item("Resolve in the merge editor", Act::MergeEditor(abs.clone())),
+            item("Take ours (the whole file)", Act::Steps("Take ours".into(), vec![cmd(["checkout", "--ours", "--", p]), cmd(["add", "--", p])])),
+            item("Take theirs (the whole file)", Act::Steps("Take theirs".into(), vec![cmd(["checkout", "--theirs", "--", p]), cmd(["add", "--", p])])),
+            item("Mark as resolved", git_act(["add", "--", p])),
+        ]);
+    } else {
+        v.push(sep());
+        v.push(if staged { item("Unstage", git_act(["restore", "--staged", "--", p])) } else { item("Stage", git_act(["add", "--", p])) });
+        v.push(item("Stash this file", git_act(["stash", "push", "--include-untracked", "-m", &format!("{}", ui::file_name(p)), "--", p])));
+        if !staged && c.status != git::FileStatus::Untracked {
+            v.push(MenuItem {
+                label: "Discard changes…".into(),
+                act: Act::Ask { title: format!("Discard the changes in {}?", ui::file_name(p)), detail: "They can't be brought back.".into(), buttons: vec![("Discard".into(), vec![cmd(["restore", "--worktree", "--", p])])] },
+                style: Style::Danger,
+            });
+        }
+        if c.status == git::FileStatus::Untracked {
+            v.push(item("Add to .gitignore", Act::Ignore(p.into())));
+        }
+    }
+    v.extend([sep(), item("Copy path", Act::Copy(p.into()))]);
+    v
+}
+
 /// A row of the tree.
 #[derive(Clone)]
 enum Row {
-    Group { key: &'static str, title: &'static str, count: usize, open: bool },
-    Local(Branch),
+    Group { key: &'static str, title: &'static str, count: usize },
+    /// A branch, and how deep it is in a stack of branches built on one another.
+    Local(Branch, usize),
     Remote(String, usize),
     RemoteBranch(String, String),
     Tag(String),
     Stash(Stash),
+    Reflog(ReflogEntry),
     Worktree(Worktree),
     Submodule(Submodule),
     More(usize),
@@ -195,7 +304,9 @@ struct Inline {
 pub struct RefsTree {
     pub repo: Entity<Repo>,
     folded: HashSet<String>,
-    menu: Option<(Vec<MenuItem>, Point<Pixels>)>,
+    menu: Option<ui::PopMenu<RefsTree>>,
+    /// Where the last menu (or button) was: a form it opens shows there.
+    menu_at: Option<Point<Pixels>>,
     form: Option<Form>,
     form_error: Option<String>,
     inline: Option<Inline>,
@@ -203,10 +314,8 @@ pub struct RefsTree {
     pub marked: Option<String>,
     rebase: Option<rebase::Plan>,
     /// Draw the tree; off, only the menus, dialogs and rebase dialog show (the owner's list is
-    /// what was clicked).
+    /// what was clicked). Drawn, it fills its place: the Git tab's left column or the sidebar.
     pub show_tree: bool,
-    /// The tree's height in the sidebar; None fills its place (the Git tab).
-    pub max_h: Option<f32>,
     /// The row last clicked (highlighted).
     selected: Option<String>,
     /// The open pull requests (`gh` reads them; the Git tab's chip for this branch's).
@@ -223,15 +332,15 @@ impl RefsTree {
         let subs = vec![cx.observe(&repo, |_, _, cx| cx.notify())];
         Self {
             repo,
-            folded: ["remotes", "tags"].map(String::from).into(),
+            folded: HashSet::new(),
             menu: None,
+            menu_at: None,
             form: None,
             form_error: None,
             inline: None,
             marked: None,
             rebase: None,
             show_tree: true,
-            max_h: None,
             selected: None,
             prs: None,
             prs_task: None,
@@ -239,10 +348,26 @@ impl RefsTree {
         }
     }
 
+    /// The fold key of a group, shared by every tree ("local" is Branches). Remotes, tags and the reflog
+    /// start folded. Tests give each repository its own, so parallel tests don't fold each other's.
+    fn fold_key(&self, group: &str, cx: &App) -> &'static str {
+        static SEEN: std::sync::OnceLock<std::sync::Mutex<HashSet<&'static str>>> = std::sync::OnceLock::new();
+        let name = if group == "local" { "branches" } else { group };
+        #[cfg(test)]
+        let key = super::intern(format!("history.{name}.{}", self.repo.read(cx).root.display()));
+        #[cfg(not(test))]
+        let key = super::intern(format!("history.{name}"));
+        let _ = cx;
+        if matches!(name, "remotes" | "tags" | "reflog") && SEEN.get_or_init(Default::default).lock().is_ok_and(|mut s| s.insert(key)) && !ui::is_folded(key) {
+            ui::toggle_fold(key);
+        }
+        key
+    }
+
     /// Reads the open pull requests again (in the background).
     pub fn load_prs(&mut self, cx: &mut Context<Self>) {
         let root = self.repo.read(cx).root.clone();
-        let task = cx.background_executor().spawn(async move { git::gh::list(&root, "open").map_err(|e| e.to_string()) });
+        let task = cx.background_executor().spawn(async move { git::gh::list(&root, "open", git::gh::Whose::All, "", 100).map_err(|e| e.to_string()) });
         self.prs_task = Some(cx.spawn(async move |t, cx| {
             let prs = task.await;
             t.update(cx, |t, cx| {
@@ -286,15 +411,15 @@ impl RefsTree {
             if count == 0 && !always && !new_under(key) {
                 return false;
             }
-            let open = !self.folded.contains(key) || new_under(key);
-            rows.push(Row::Group { key, title, count, open });
+            let open = !ui::is_folded(self.fold_key(key, cx)) || new_under(key);
+            rows.push(Row::Group { key, title, count });
             if open && new_under(key) {
                 rows.push(Row::New(key.to_string()));
             }
             open
         };
         if group(&mut rows, "local", "Branches", refs.local.len(), true) {
-            rows.extend(refs.local.iter().take(MAX_ROWS).cloned().map(Row::Local));
+            rows.extend(git::more::stack_order(&refs.local).into_iter().take(MAX_ROWS).map(|(i, depth)| Row::Local(refs.local[i].clone(), depth)));
         }
         if group(&mut rows, "remotes", "Remotes", refs.remotes.len(), true) {
             if refs.remotes.is_empty() {
@@ -322,6 +447,12 @@ impl RefsTree {
                 rows.push(Row::Note("No stashes. Stash puts your changes aside.".into()));
             }
         }
+        if group(&mut rows, "reflog", "Reflog", refs.reflog.len(), true) {
+            rows.extend(refs.reflog.iter().take(MAX_ROWS).cloned().map(Row::Reflog));
+            if refs.reflog.is_empty() {
+                rows.push(Row::Note("The reflog is empty.".into()));
+            }
+        }
         // One worktree is the repository itself: the group shows once there's another.
         if group(&mut rows, "worktrees", "Worktrees", refs.worktrees.len(), refs.worktrees.len() > 1) {
             rows.extend(refs.worktrees.iter().cloned().map(Row::Worktree));
@@ -346,7 +477,7 @@ impl RefsTree {
         let remote = self.first_remote(cx).unwrap_or_else(|| "origin".into());
         let flow = |kind: &str| item(format!("Git Flow: start a {kind}…"), Act::Form(FormKind::FlowStart { kind: kind.into() }));
         match key {
-            "local" => vec![item("New branch…", Act::Inline(InlineKind::NewBranch)), sep(), item("Git Flow: set up", Act::Flow(String::new(), "init".into(), String::new())), flow("feature"), flow("release"), flow("hotfix")],
+            "local" => vec![item("New branch…", Act::Inline(InlineKind::NewBranch)), item("Clean up branches…", Act::Form(FormKind::CleanUp)), sep(), item("Git Flow: set up", Act::Flow(String::new(), "init".into(), String::new())), flow("feature"), flow("release"), flow("hotfix")],
             "remotes" => vec![item("Add remote…", Act::Form(FormKind::RemoteAdd)), item("Fetch all (prune)", git_act(["fetch", "--all", "--prune"]))],
             "tags" => vec![item("New tag on HEAD…", Act::Form(FormKind::Tag { at: "HEAD".into() })), item(format!("Push all tags to {remote}"), git_act(["push", &remote, "--tags"]))],
             "stashes" => vec![
@@ -393,6 +524,21 @@ impl RefsTree {
                 }
             }
         }
+        let stack = git::more::restack_edges(&refs.local, n);
+        if !stack.is_empty() {
+            v.push(sep());
+            v.push(item(
+                match &b.parent {
+                    Some(p) => format!("Restack {n} onto {p}"),
+                    None => format!("Restack the branches on top of {n}"),
+                },
+                Act::Restack(stack),
+            ));
+        }
+        if (b.parent.is_some() || refs.local.iter().any(|c| c.parent.as_deref() == Some(n))) && git::gh::auth_token().is_some() {
+            let default = git::gh::default_branch(&self.repo.read(cx).root);
+            v.push(item("Create pull requests for the stack", Act::StackPrs(git::more::stack_plan(&refs.local, n, &default))));
+        }
         if !b.head {
             v.extend([
                 sep(),
@@ -419,6 +565,9 @@ impl RefsTree {
             }
         }
         v.push(item("Copy name", Act::Copy(n.into())));
+        if b.upstream.is_some() {
+            v.push(item("Copy GitHub link", Act::Link(n.into(), false)));
+        }
         if !b.head {
             v.push(sep());
             v.push(danger(
@@ -462,6 +611,7 @@ impl RefsTree {
             item(format!("Compare with {current}"), Act::Compare(full.clone())),
             item("New branch from here…", Act::Form(FormKind::NewBranch { start: full.clone() })),
             item("Copy name", Act::Copy(full.clone())),
+            item("Copy GitHub link", Act::Link(full.clone(), false)),
             sep(),
             danger(format!("Delete {b} on {r}…"), ask(format!("Delete {b} on {r}?"), "The branch is deleted on the server, for everyone.", vec![("Delete on Remote".into(), vec![cmd(["push", r, "--delete", b])])])),
         ]
@@ -493,9 +643,15 @@ impl RefsTree {
         ]
     }
 
+    /// A reflog line is a commit: its menu is the history's, titled with what happened.
+    fn reflog_menu(&self, e: &ReflogEntry, cx: &App) -> Vec<MenuItem> {
+        let c = Commit { sha: e.sha.clone(), parents: Vec::new(), author: String::new(), time: e.time, refs: Vec::new(), subject: e.action.clone(), body: String::new() };
+        self.commit_menu(&c, false, cx)
+    }
+
     fn worktree_menu(&self, w: &Worktree) -> Vec<MenuItem> {
         let p = w.path.to_string_lossy().to_string();
-        let mut v = vec![title(p.clone()), item("Open in a new window", Act::Window(w.path.clone())), item("Copy path", Act::Copy(p.clone()))];
+        let mut v = vec![title(p.clone()), item("Add to workspace", Act::AddToWorkspace(w.path.clone())), item("Open in a new window", Act::Window(w.path.clone())), item("Copy path", Act::Copy(p.clone()))];
         if !w.main {
             v.push(if w.locked { item("Unlock", git_act(["worktree", "unlock", &p])) } else { item("Lock (keep it from being pruned)", git_act(["worktree", "lock", &p])) });
             v.extend([
@@ -518,6 +674,7 @@ impl RefsTree {
         let p = m.path.as_str();
         vec![
             title(p),
+            item("Add to workspace", Act::AddToWorkspace(root.join(p))),
             item("Open in a new window", Act::Window(root.join(p))),
             item("Update to the recorded commit", git_act(["submodule", "update", "--init", "--recursive", "--", p])),
             item("Update to its remote's latest", git_act(["submodule", "update", "--init", "--remote", "--", p])),
@@ -570,6 +727,16 @@ impl RefsTree {
         if git::undo::fixup_problem(&self.repo.read(cx).root, sha).is_none() {
             v.push(item("Fix up this commit with the staged changes", Act::Fixup(sha.into(), false)));
         }
+        match self.repo.read(cx).status.bisect.clone() {
+            None => v.extend([sep(), item("Start bisect: this is bad", Act::Steps("Start bisect".into(), vec![cmd(["bisect", "start"]), cmd(["bisect", "bad", sha])]))]),
+            Some(b) if b.found.is_none() => v.extend([
+                sep(),
+                item("Bisect: this is good", git_act(["bisect", "good", sha])),
+                item("Bisect: this is bad", git_act(["bisect", "bad", sha])),
+                item("Bisect: skip this one", git_act(["bisect", "skip", sha])),
+            ]),
+            Some(_) => {}
+        }
         v.extend([sep(), item("Save as a patch…", Act::Form(FormKind::PatchSave { commit: sha.into() }))]);
         if let Some(m) = self.marked.clone().filter(|m| m != sha) {
             v.push(item(format!("Compare with {}", &m[..m.len().min(7)]), Act::CompareTwo(m, sha.into())));
@@ -578,19 +745,69 @@ impl RefsTree {
             item("Mark to compare with another commit", Act::Mark(sha.into())),
             item("Compare with HEAD", Act::CompareTwo(sha.into(), "HEAD".into())),
             item("Copy hash", Act::Copy(sha.into())),
+            item("Copy GitHub link", Act::Link(sha.into(), true)),
         ]);
         v
+    }
+
+    /// While bisecting: where it stands and the ways to go on (good, bad, skip, a test command,
+    /// stop). Drawn by the Source Control panel and the Git tab above their commit box.
+    pub fn render_bisect_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.repo.read(cx).status.bisect.clone()?;
+        let button = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| {
+            ui::button(id, label, None, ui::Btn::Secondary).debug_selector(move || id.to_string()).h(theme::row_h()).px(px(8.)).on_click(cx.listener(move |t, _, w, cx| t.run_act(act.clone(), w, cx)))
+        };
+        let color = theme::accent_text();
+        Some(
+            div()
+                .id("bisect-banner")
+                .debug_selector(|| "bisect-banner".into())
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .p(px(8.))
+                .rounded(theme::r_md())
+                .bg(theme::soft(color))
+                .child(ui::small_icon("history", color))
+                .child(div().flex_1().min_w(px(120.)).text_color(theme::fg_bright()).child(b.label()))
+                .when(b.found.is_none(), |d| {
+                    d.child(button("bisect-good", "Good", git_act(["bisect", "good"]), cx))
+                        .child(button("bisect-bad", "Bad", git_act(["bisect", "bad"]), cx))
+                        .child(button("bisect-skip", "Skip", git_act(["bisect", "skip"]), cx))
+                        .when(b.bad && b.good > 0, |d| d.child(button("bisect-run", "Run test…", Act::Form(FormKind::BisectRun), cx)))
+                })
+                .when_some(b.found.clone(), |d, (sha, _)| d.child(button("bisect-open", "Open", Act::Commit(sha), cx)))
+                .child(button("bisect-stop", "Stop bisect", git_act(["bisect", "reset"]), cx))
+                .into_any_element(),
+        )
     }
 
     // ------------------------------------------------------------ doing it
 
     pub fn open_menu(&mut self, items: Vec<MenuItem>, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.menu = Some((items, at));
+        let items = items
+            .into_iter()
+            .map(|it| {
+                let act = it.act.clone();
+                let run = move |t: &mut Self, w: &mut Window, cx: &mut Context<Self>| t.run_act(act.clone(), w, cx);
+                match it.style {
+                    _ if it.label.is_empty() => None,
+                    Style::Title => ui::pop_title(it.label),
+                    Style::Danger => ui::pop_danger(it.label, run),
+                    _ => ui::pop_item(it.label, "", run),
+                }
+            })
+            .collect();
+        self.menu = Some(ui::PopMenu::new(at, items));
+        self.menu_at = Some(at);
         cx.notify();
     }
 
     pub fn run_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.menu.take().map(|m| m.1);
+        self.menu = None;
+        let at = self.menu_at.take();
         let repo = self.repo.clone();
         match act {
             Act::None => {}
@@ -643,7 +860,18 @@ impl RefsTree {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 cx.emit(Request::Message("Copied".into()));
             }
+            Act::Link(name, commit) => {
+                let spot = if commit { git::gh::Spot::Commit(&name) } else { git::gh::Spot::Branch(&name) };
+                match git::gh::link(&repo.read(cx).root, spot) {
+                    Ok(url) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url));
+                        cx.emit(Request::Message("Copied the link".into()));
+                    }
+                    Err(e) => cx.emit(Request::Error(e.to_string())),
+                }
+            }
             Act::Window(path) => crate::open_window(path, cx),
+            Act::AddToWorkspace(path) => cx.emit(Request::AddFolderAt(path)),
             Act::Rebase(sha) => self.open_rebase(&sha, cx),
             Act::Fixup(sha, confirmed) => {
                 let r = repo.read(cx);
@@ -672,7 +900,11 @@ impl RefsTree {
             Act::Flow(kind, action, name) => repo.update(cx, |r, cx| r.run_op("Git Flow", cx, move |root| git::flow(root, &kind, &action, &name))),
             Act::OpenFile(path) => cx.emit(Request::OpenFile { path, line: None, preview: false }),
             Act::History(path) => cx.emit(Request::FileHistory(path)),
+            Act::Default(path) => cx.emit(Request::OpenDefault(path)),
             Act::MergeEditor(path) => cx.emit(Request::OpenMergeEditor(path)),
+            Act::Restack(edges) => repo.update(cx, |r, cx| r.run_op("Restack", cx, move |root| git::more::restack(root, &edges))),
+            Act::StackPrs(plan) => repo.update(cx, |r, cx| r.run_op("Pull requests", cx, move |root| git::more::stack_prs(root, &plan))),
+            Act::Ignore(path) => repo.update(cx, |r, cx| r.run_op("Ignore", cx, move |root| git::more::ignore(root, &path))),
             Act::SavePatch(commit, dir) => repo.update(cx, |r, cx| {
                 r.run_op("Save patch", cx, move |root| {
                     let out = git::run(root, &["format-patch", "-1", &commit, "-o", &dir.to_string_lossy()])?;
@@ -686,7 +918,6 @@ impl RefsTree {
     fn input(text: &str, placeholder: &str, cx: &mut Context<Self>) -> Entity<Editor> {
         cx.new(|cx| {
             let mut ed = Editor::new(EditorMode::SingleLine, cx);
-            ed.font_size = 12.;
             ed.placeholder = placeholder.to_string().into();
             ed.set_text(text, cx);
             // Typing replaces what's there (a name being renamed).
@@ -704,7 +935,10 @@ impl RefsTree {
             InlineKind::StashSave => (String::new(), "What you're putting aside, then Enter"),
         };
         if let InlineKind::NewBranch = kind {
-            self.folded.remove("local");
+            let key = self.fold_key("local", cx);
+            if ui::is_folded(key) {
+                ui::toggle_fold(key);
+            }
         }
         let input = Self::input(&text, hint, cx);
         self._subs.push(cx.subscribe_in(&input, window, |t, _, ev: &EditorEvent, window, cx| match ev {
@@ -851,6 +1085,32 @@ impl RefsTree {
                 "Start",
                 Rc::new(move |v, _| Ok(Act::Flow(kind.clone(), "start".into(), need(&v[0], "a name")?))),
             ),
+            FormKind::CleanUp => {
+                let (default, stale) = git::more::stale_branches(&root, &self.repo.read(cx).refs.local);
+                if stale.is_empty() {
+                    return cx.emit(Request::Message("No branches to clean up: none is merged or has lost its upstream".into()));
+                }
+                let into = default.unwrap_or_else(|| "the default branch".into());
+                let checks = stale
+                    .iter()
+                    .map(|s| {
+                        let why = match (s.merged, s.gone) {
+                            (true, true) => format!("merged into {into}, upstream gone"),
+                            (true, false) => format!("merged into {into}"),
+                            _ => "upstream gone, not merged".to_string(),
+                        };
+                        (format!("{} ({why})", s.name), true)
+                    })
+                    .collect();
+                ("Clean up branches".into(), vec![], checks, "Delete", Rc::new(move |_, c| clean_up(&stale, c)))
+            }
+            FormKind::BisectRun => (
+                "Bisect with a test".into(),
+                vec![("Command", String::new(), "cargo test, or ./check.sh: passes on a good commit")],
+                vec![],
+                "Run",
+                Rc::new(|v, _| Ok(git_act(["bisect", "run", "sh", "-c", &need(&v[0], "a command")?]))),
+            ),
             FormKind::LfsTrack => ("Track files with LFS".into(), vec![("Pattern", String::new(), "*.psd")], vec![], "Track", Rc::new(|v, _| Ok(git_act(["lfs", "track", &need(&v[0], "a pattern")?])))),
             FormKind::PatchSave { commit } => {
                 let root = root.clone();
@@ -916,115 +1176,31 @@ impl RefsTree {
 
     // ------------------------------------------------------------ drawing
 
-    fn render_menu(&self, items: Vec<MenuItem>, vp: Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("ref-menu")
-            .occlude()
-            .w(px(300.))
-            .max_h(vp.height * 0.9)
-            .overflow_y_scroll()
-            .py(px(4.))
-            .bg(theme::bg_popup())
-            .border_1()
-            .border_color(theme::border_input())
-            .rounded(px(8.))
-            .shadow_lg()
-            .text_size(px(12.))
-            .on_mouse_down_out(cx.listener(|t, _, _, cx| {
-                t.menu = None;
-                cx.notify();
-            }))
-            .children(items.into_iter().enumerate().map(|(i, it)| {
-                if it.label.is_empty() {
-                    return div().my(px(4.)).h(px(1.)).bg(theme::border()).into_any_element();
-                }
-                if it.style == Style::Title {
-                    return div().px(px(14.)).py(px(4.)).text_color(theme::fg_muted()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(it.label).into_any_element();
-                }
-                let selector = format!("menu-{}", it.label);
-                let act = it.act.clone();
-                div()
-                    .id(("menu-item", i))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .h(px(26.))
-                    .px(px(10.))
-                    .mx(px(4.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .hover(|s| s.bg(theme::selected_focused()))
-                    .when(it.style == Style::Danger, |d| d.text_color(theme::git_deleted()))
-                    .on_click(cx.listener(move |t, _, w, cx| t.run_act(act.clone(), w, cx)))
-                    .child(it.label)
-                    .into_any_element()
-            }))
-    }
-
-    fn render_form(&self, vp: Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_form(&self, vp: Size<Pixels>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(form) = &self.form else { return div().into_any_element() };
         let button = |id: &'static str, label: String, primary: bool| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .flex_none()
-                .px(px(12.))
-                .h(px(26.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(primary, |d| d.bg(theme::accent()).text_color(theme::on(theme::accent())).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(theme::accent_hover())))
-                .when(!primary, |d| d.border_1().border_color(theme::border_input()).hover(|s| s.bg(theme::hover())))
-                .child(label)
+            ui::button(id, label, None, if primary { ui::Btn::Primary } else { ui::Btn::Secondary }).debug_selector(move || id.to_string())
         };
-        let dialog = div()
+        let dialog = ui::dialog(420.)
             .id("git-form")
             .occlude()
-            .w(px(420.))
             .max_w(vp.width - gpui::px(24.))
             .max_h(vp.height * 0.82)
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .p(px(16.))
-            .bg(theme::bg_popup())
-            .border_1()
-            .border_color(theme::border_input())
-            .rounded(px(10.))
-            .shadow_lg()
-            .text_size(px(12.))
+            .overflow_y_scrollbar()
+            .text_size(theme::text_md())
             .on_mouse_down_out(cx.listener(|t, _, _, cx| {
                 t.form = None;
                 cx.notify();
             }))
-            .child(div().text_size(px(14.)).text_color(theme::fg_bright()).font_weight(FontWeight::SEMIBOLD).overflow_hidden().text_ellipsis().whitespace_nowrap().child(form.title.clone()))
+            .child(div().text_size(theme::text_xl()).text_color(theme::fg_bright()).font_weight(FontWeight::SEMIBOLD).overflow_hidden().text_ellipsis().whitespace_nowrap().child(form.title.clone()))
             .children(form.fields.iter().enumerate().map(|(i, (label, ed))| {
                 let selector = format!("form-field-{label}");
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
-                    .child(div().text_color(theme::fg_muted()).child(label.clone()))
-                    .child(
-                        div()
-                            .id(("form-field", i))
-                            .debug_selector(move || selector)
-                            .px(px(8.))
-                            .h(px(28.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .bg(theme::bg_input())
-                            .border_1()
-                            .border_color(theme::border_input())
-                            .overflow_hidden()
-                            .child(ed.clone()),
-                    )
+                    .gap(px(4.))
+                    .child(ui::label(label.clone()))
+                    .child(ui::field(ed.clone(), ed.read(cx).focus_target(cx).contains_focused(window, cx)).id(("form-field", i)).debug_selector(move || selector).overflow_hidden())
             }))
             .children(form.checks.iter().enumerate().map(|(i, (label, on))| {
                 let selector = format!("form-check-{label}");
@@ -1034,7 +1210,6 @@ impl RefsTree {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .cursor_pointer()
                     .on_click(cx.listener(move |t, _, _, cx| {
                         if let Some(c) = t.form.as_mut().and_then(|f| f.checks.get_mut(i)) {
                             c.1 = !c.1;
@@ -1047,20 +1222,20 @@ impl RefsTree {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(3.))
+                            .rounded(theme::r_sm())
                             .border_1()
                             .border_color(theme::border_input())
                             .when(*on, |d| d.bg(theme::accent()).text_color(theme::on(theme::accent())).child("✓")),
                     )
                     .child(label.clone())
             }))
-            .when_some(self.form_error.clone(), |d, e| d.child(div().text_color(theme::git_deleted()).child(e)))
+            .when_some(self.form_error.clone(), |d, e| d.child(div().text_color(theme::danger()).child(e)))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .justify_end()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .child(button("form-cancel", "Cancel".into(), false).on_click(cx.listener(|t, _, _, cx| {
                         t.form = None;
                         cx.notify();
@@ -1075,27 +1250,17 @@ impl RefsTree {
         let base = |id: String, key: String, depth: usize| {
             let selector = id.clone();
             let on = selected.as_deref() == Some(&key);
-            div()
-                .id(SharedString::from(id))
+            ui::row(SharedString::from(id), on, false)
                 .debug_selector(move || selector)
                 .group("ref-row")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(5.))
-                .h(px(22.))
-                .pl(px(10. + depth as f32 * 12.))
-                .pr(px(8.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(theme::selected()))
-                .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
+                .pl(px(8. + depth.saturating_sub(1) as f32 * 12.))
                 .overflow_hidden()
                 .whitespace_nowrap()
         };
         let name = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(text);
         // Branch, remote and tag names are code, not chrome.
-        let mono = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).child(text);
-        let detail = |text: String| div().flex_none().text_size(px(10.)).text_color(theme::fg_muted()).child(text);
+        let mono = |text: String| div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_family(theme::mono_font()).child(text);
+        let detail = |text: String| div().flex_none().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(text);
         type MenuFn = Rc<dyn Fn(&RefsTree, &App) -> Vec<MenuItem>>;
         // A "…" on hover opens the same menu as a right-click.
         let with_menu = |el: Stateful<Div>, key: String, menu: MenuFn, cx: &mut Context<Self>| {
@@ -1106,7 +1271,7 @@ impl RefsTree {
                 t.open_menu(items, ev.position, cx);
             }))
             .child(
-                div().id("ref-more").flex_none().invisible().group_hover("ref-row", |s| s.visible()).child(ui::icon_button(("ref-more-btn", i), "ellipsis").size(px(18.)).on_click(cx.listener(
+                div().id("ref-more").flex_none().invisible().group_hover("ref-row", |s| s.visible()).child(ui::icon_button(("ref-more-btn", i), "ellipsis").on_click(cx.listener(
                     move |t, ev: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         t.selected = Some(key.clone());
@@ -1125,12 +1290,12 @@ impl RefsTree {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(5.))
-                .h(px(24.))
-                .pl(px(10. + depth as f32 * 12.))
+                .gap(px(6.))
+                .h(theme::row_h())
+                .pl(px(8. + depth.saturating_sub(1) as f32 * 12.))
                 .pr(px(8.))
                 .child(ui::small_icon(icon, theme::fg_dim()))
-                .child(div().flex_1().min_w_0().h(px(20.)).px(px(4.)).flex().items_center().rounded(px(3.)).bg(theme::bg_input()).border_1().border_color(theme::focus_border()).overflow_hidden().child(input))
+                .child(div().flex_1().min_w_0().h_full().px(px(4.)).flex().items_center().rounded(theme::r_sm()).bg(theme::bg_input()).border_1().border_color(theme::focus_border()).overflow_hidden().child(input))
                 .into_any_element()
         };
         match row {
@@ -1138,7 +1303,7 @@ impl RefsTree {
                 let input = self.inline.as_ref().map(|i| i.input.clone()).expect("a new row has its input");
                 return edit_row(format!("ref-new-{group}"), 1, if group == "stashes" { "paperclip" } else { "git" }, input);
             }
-            Row::Group { key, title, count, open } => {
+            Row::Group { key, title, count } => {
                 let menu: MenuFn = Rc::new(move |t, cx| t.group_menu(key, cx));
                 let add: Option<(&str, Act)> = match key {
                     "local" => Some(("New branch", Act::Inline(InlineKind::NewBranch))),
@@ -1148,39 +1313,60 @@ impl RefsTree {
                     "worktrees" => Some(("New worktree", Act::Form(FormKind::WorktreeAdd))),
                     _ => None,
                 };
+                let id = format!("refs-group-{key}");
+                let selector = id.clone();
+                let fold = self.fold_key(key, cx);
+                let this = cx.entity().downgrade();
+                // The caption folds; its count and buttons sit beside it.
                 with_menu(
-                    base(format!("refs-group-{key}"), format!("group:{key}"), 0)
-                        .on_click(cx.listener(move |t, _, _, cx| {
-                            if !t.folded.remove(key) {
-                                t.folded.insert(key.into());
-                            }
-                            cx.notify();
-                        }))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::fg_dim())
-                        .child(ui::small_icon(if open { "chevron-down" } else { "chevron-right" }, theme::fg_dim()).size(px(12.)))
-                        .child(name(title.to_string()))
-                        .when(key != "lfs", |d| d.child(detail(count.to_string())))
-                        .when_some(add, |d, (tip, act)| {
-                            d.child(
-                                ui::icon_button(SharedString::from(format!("refs-add-{key}")), "plus")
-                                    .debug_selector(move || format!("refs-add-{key}"))
-                                    .size(px(18.))
-                                    .tooltip(ui::tooltip(tip))
-                                    .on_click(cx.listener(move |t, ev: &ClickEvent, w, cx| {
+                    div()
+                        .id(SharedString::from(id))
+                        .debug_selector(move || selector)
+                        .group("ref-row")
+                        .flex()
+                        .items_center()
+                        .child(
+                            ui::fold_caption(fold, title, move |_, cx| {
+                                this.update(cx, |_, cx| cx.notify()).ok();
+                            })
+                            .flex_1()
+                            .min_w_0(),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(2.))
+                                .h(px(28.))
+                                .pt(px(6.))
+                                .when(key != "lfs", |d| d.child(ui::count(count.to_string())))
+                                .child(div().flex().flex_none().gap(px(2.)).when(key == "remotes", |d| {
+                                    d.child(ui::icon_button("refs-fetch", "fetch").debug_selector(|| "refs-fetch".into()).tooltip(ui::tooltip("Fetch all remotes")).on_click(cx.listener(|t, ev: &ClickEvent, w, cx| {
                                         cx.stop_propagation();
-                                        t.menu = Some((Vec::new(), ev.position()));
-                                        t.run_act(act.clone(), w, cx);
-                                    })),
-                            )
-                        }),
+                                        t.menu_at = Some(ev.position());
+                                        t.run_act(git_act(["fetch", "--all", "--prune"]), w, cx);
+                                    })))
+                                })
+                                .when_some(add, |d, (tip, act)| {
+                                    d.child(
+                                        ui::icon_button(SharedString::from(format!("refs-add-{key}")), "plus")
+                                            .debug_selector(move || format!("refs-add-{key}"))
+                                            .tooltip(ui::tooltip(tip))
+                                            .on_click(cx.listener(move |t, ev: &ClickEvent, w, cx| {
+                                                cx.stop_propagation();
+                                                t.menu_at = Some(ev.position());
+                                                t.run_act(act.clone(), w, cx);
+                                            })),
+                                    )
+                                })),
+                        ),
                     format!("group:{key}"),
                     menu,
                     cx,
                 )
             }
-            Row::Local(b) => {
+            Row::Local(b, stack) => {
                 let key = format!("local:{}", b.name);
                 if let Some(input) = editing(&key) {
                     return edit_row(format!("ref-rename-{}", b.name), 1, "git", input);
@@ -1194,13 +1380,17 @@ impl RefsTree {
                     (_, a, z) => format!("↑{a} ↓{z}"),
                 };
                 let tip = b.upstream.clone().map(|u| format!("{n} → {u} · double-click to check out")).unwrap_or_else(|| format!("{n} (no upstream) · double-click to check out"));
+                let tip = match &b.parent {
+                    Some(p) => format!("{tip} · stacked on {p}"),
+                    None => tip,
+                };
                 let b2 = b.clone();
                 let menu: MenuFn = Rc::new(move |t, cx| t.local_menu(&b2, cx));
                 let k2 = key.clone();
                 with_menu(
-                    base(format!("ref-local-{n}"), key.clone(), 1)
+                    base(format!("ref-local-{n}"), key.clone(), 1 + stack)
                         .tooltip(ui::tooltip_text(tip))
-                        .when(b.head, |d| d.font_weight(FontWeight::BOLD).text_color(theme::fg_bright()))
+                        .when(b.head, |d| d.font_weight(FontWeight::MEDIUM).text_color(theme::fg_bright()))
                         .on_click(cx.listener(move |t, ev: &ClickEvent, w, cx| {
                             t.selected = Some(k2.clone());
                             if ev.click_count() >= 2 && !b.head {
@@ -1210,7 +1400,7 @@ impl RefsTree {
                             }
                             cx.notify();
                         }))
-                        .child(ui::small_icon(if b.head { "target" } else { "git" }, theme::ref_local()))
+                        .child(ui::small_icon(if b.head { "target" } else { "git" }, if b.head { theme::accent_text() } else { theme::ref_local() }))
                         .child(mono(b.name.clone()))
                         .child(detail(sync)),
                     key,
@@ -1317,6 +1507,29 @@ impl RefsTree {
                     cx,
                 )
             }
+            Row::Reflog(e) => {
+                let e2 = e.clone();
+                let menu: MenuFn = Rc::new(move |t, cx| t.reflog_menu(&e2, cx));
+                let sha = e.sha.clone();
+                let key = format!("reflog:{}", e.name);
+                let k2 = key.clone();
+                with_menu(
+                    base(format!("ref-reflog-{}", e.name), key.clone(), 1)
+                        .tooltip(ui::tooltip_text(format!("{}: {} · click to open the commit", e.name, e.action)))
+                        .on_click(cx.listener(move |t, _, _, cx| {
+                            t.selected = Some(k2.clone());
+                            cx.emit(Request::OpenCommit(sha.clone()));
+                            cx.notify();
+                        }))
+                        .child(ui::small_icon("commit", theme::fg_dim()))
+                        .child(div().flex_none().font_family(theme::mono_font()).text_color(theme::fg_muted()).child(e.sha[..e.sha.len().min(7)].to_string()))
+                        .child(name(e.action.clone()))
+                        .child(detail(crate::util::relative_time(e.time))),
+                    key,
+                    menu,
+                    cx,
+                )
+            }
             Row::Worktree(w) => {
                 let w2 = w.clone();
                 let menu: MenuFn = Rc::new(move |t, _| t.worktree_menu(&w2));
@@ -1356,7 +1569,7 @@ impl RefsTree {
                 let key = format!("sub:{}", m.path);
                 with_menu(
                     base(format!("ref-submodule-{}", m.path), key.clone(), 1)
-                        .child(ui::small_icon("repo", theme::fg_dim()))
+                        .child(ui::repo_badge(&m.path))
                         .child(name(m.path.clone()))
                         .child(detail(if state.is_empty() { m.sha[..m.sha.len().min(7)].to_string() } else { state.to_string() })),
                     key,
@@ -1380,12 +1593,11 @@ impl Render for RefsTree {
             .flex()
             .flex_col()
             .when(self.show_tree, |d| d.size_full())
-            .when_some(self.max_h.filter(|_| self.show_tree), |d, h| d.max_h(px(h)))
-            .overflow_y_scroll()
-            .text_size(px(12.))
+            .overflow_y_scrollbar()
+            .text_size(theme::text_md())
             .children(rows.into_iter().enumerate().map(|(i, row)| self.render_row(i, row, cx)))
-            .when_some(self.menu.clone().filter(|m| !m.0.is_empty()), |d, (items, pos)| d.child(deferred(anchored().position(pos).snap_to_window().child(self.render_menu(items, vp, cx))).with_priority(3)))
-            .when(self.form.is_some(), |d| d.child(deferred(anchored().position(Point::default()).child(self.render_form(vp, cx))).with_priority(3)))
+            .children(self.menu.as_ref().map(|m| ui::pop_menu(m, |t| &mut t.menu, window, cx)))
+            .when(self.form.is_some(), |d| d.child(deferred(anchored().position(Point::default()).child(self.render_form(vp, window, cx))).with_priority(3)))
             .when(self.rebase.is_some(), |d| d.child(deferred(anchored().position(Point::default()).child(self.render_rebase(vp, cx))).with_priority(2)))
     }
 }
@@ -1397,5 +1609,38 @@ mod tests {
         assert_eq!(super::stash_label("On main: notes"), "notes");
         assert_eq!(super::stash_label("WIP on main: 1a2b3c4 Cart starts"), "WIP: Cart starts");
         assert_eq!(super::stash_label("odd"), "odd");
+    }
+
+    /// The commands an `Ask` act would run for each button.
+    fn buttons(act: &super::Act) -> Vec<(String, Vec<String>)> {
+        match act {
+            super::Act::Ask { buttons, .. } => buttons.iter().map(|(b, steps)| (b.clone(), steps.iter().map(|s| s.join(" ")).collect())).collect(),
+            super::Act::Steps(_, steps) => vec![("".into(), steps.iter().map(|s| s.join(" ")).collect())],
+            _ => panic!("not a question"),
+        }
+    }
+
+    #[test]
+    fn cleaning_up_deletes_merged_branches_at_once_and_asks_for_the_others() {
+        use crate::git::more::Stale;
+        let stale = |name: &str, merged: bool| Stale { name: name.into(), merged, gone: !merged };
+        let list = [stale("a", true), stale("b", false), stale("c", true)];
+        assert_eq!(super::clean_up(&list, &[false, false, false]).err().as_deref(), Some("Tick a branch first"));
+        let act = super::clean_up(&list, &[true, false, true]).unwrap();
+        assert_eq!(buttons(&act), [("".to_string(), vec!["branch -D a".to_string(), "branch -D c".to_string()])], "merged only: no question");
+        let act = super::clean_up(&list, &[true, true, false]).unwrap();
+        assert_eq!(buttons(&act), [("Delete 1 Merged".to_string(), vec!["branch -D a".to_string()]), ("Delete Anyway".to_string(), vec!["branch -D a".to_string(), "branch -D b".to_string()])]);
+        let act = super::clean_up(&list, &[false, true, false]).unwrap();
+        assert_eq!(buttons(&act).len(), 1, "only Delete Anyway when nothing is merged");
+    }
+
+    #[test]
+    fn dropping_on_a_branch_merges_rebases_or_cherry_picks_there() {
+        let merge = |current, rebase| buttons(&super::drop_branch_act(current, "topic", "main", rebase)).remove(0).1;
+        assert_eq!(merge("main", false), ["merge --no-edit topic"]);
+        assert_eq!(merge("other", false), ["switch main", "merge --no-edit topic"], "the target is checked out first");
+        assert_eq!(merge("main", true), ["rebase main topic"]);
+        let pick = buttons(&super::drop_commit_act("main", "1234567890", "fix", "release")).remove(0).1;
+        assert_eq!(pick, ["switch release", "cherry-pick 1234567890"]);
     }
 }

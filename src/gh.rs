@@ -95,6 +95,16 @@ impl Check {
         [&self.details_url, &self.target_url].into_iter().find(|u| !u.is_empty()).map(String::as_str)
     }
 
+    /// The workflow run, and the job in it, this check's page is
+    /// (`…/actions/runs/<run>/job/<job>`); None for a status from another service.
+    pub fn run_ids(&self) -> Option<(u64, Option<u64>)> {
+        let rest = self.url()?.split("/actions/runs/").nth(1)?;
+        let mut parts = rest.split(['/', '?', '#']);
+        let run = parts.next()?.parse().ok()?;
+        let job = if parts.next() == Some("job") { parts.next().and_then(|j| j.parse().ok()) } else { None };
+        Some((run, job))
+    }
+
     pub fn state(&self) -> CheckState {
         let outcome = self.conclusion.clone().filter(|c| !c.is_empty()).or(self.state.clone()).unwrap_or_default().to_uppercase();
         match outcome.as_str() {
@@ -145,6 +155,41 @@ pub struct Pr {
     pub updated_at: String,
     /// OPEN, MERGED or CLOSED.
     pub state: String,
+    /// What the inbox sorts open ones by (read only for the open list).
+    pub review_requests: Vec<Requested>,
+    pub latest_reviews: Vec<Review>,
+    pub comments: Vec<Comment>,
+    pub commits: Vec<PrCommit>,
+}
+
+/// Whose review is asked for: a person, or a team (its `slug`).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Requested {
+    pub login: String,
+    pub slug: String,
+}
+
+impl Requested {
+    pub fn name(&self) -> &str {
+        if self.login.is_empty() { &self.slug } else { &self.login }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Label {
+    pub name: String,
+    pub color: String,
+    pub description: String,
+}
+
+/// Auto-merge switched on: it merges once the checks pass.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoMerge {
+    pub merge_method: String,
+    pub enabled_by: Author,
 }
 
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
@@ -168,7 +213,12 @@ pub struct Review {
     pub author: Author,
     pub state: String,
     pub body: String,
+    /// Empty while it is a draft not yet sent (PENDING), which GitHub gives as null.
+    #[serde(deserialize_with = "null_as_empty")]
     pub submitted_at: String,
+    /// The commit it was written on.
+    #[serde(skip)]
+    pub commit: String,
 }
 
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
@@ -199,6 +249,12 @@ pub struct PrDetail {
     pub reviews: Vec<Review>,
     pub status_check_rollup: Vec<Check>,
     pub commits: Vec<PrCommit>,
+    pub review_requests: Vec<Requested>,
+    pub latest_reviews: Vec<Review>,
+    pub assignees: Vec<Author>,
+    pub labels: Vec<Label>,
+    /// Set while it will merge by itself once its checks pass.
+    pub auto_merge_request: Option<AutoMerge>,
     /// Threads of comments on lines, resolved or not.
     #[serde(skip)]
     pub threads: Vec<Thread>,
@@ -221,6 +277,10 @@ pub struct Thread {
     pub id: String,
     pub resolved: bool,
     pub root: u64,
+    /// Where it is (the lines a pending comment doesn't carry itself).
+    pub line: Option<u64>,
+    pub start_line: Option<u64>,
+    pub side: Option<String>,
 }
 
 /// One of a pull request's commits.
@@ -244,6 +304,9 @@ pub struct LineComment {
     /// The thread's first comment, for a reply.
     pub in_reply_to_id: Option<u64>,
     pub created_at: String,
+    /// In your review that isn't sent yet: only you see it, until you send the review.
+    #[serde(skip)]
+    pub pending: bool,
     pub path: String,
     pub line: Option<u64>,
     pub original_line: Option<u64>,
@@ -257,10 +320,49 @@ pub struct LineComment {
     pub user: Author,
 }
 
-/// The pull requests in `state`: open, merged, closed (without merging) or all.
-pub fn list(root: &Path, state: &str) -> Result<Vec<Pr>> {
-    let out = gh(root, &["pr", "list", "--state", state, "--limit", "50", "--json", "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state"])?;
-    let mut prs: Vec<Pr> = serde_json::from_str(&out)?;
+/// A text GitHub may give as null.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Which pull requests to list, besides their state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Whose {
+    #[default]
+    All,
+    /// Those asking for my review.
+    ToReview,
+    Mine,
+}
+
+/// The pull requests in `state`: open, merged, closed (without merging) or all; at most `limit`.
+/// `search` is a number (that one) or words GitHub looks for.
+pub fn list(root: &Path, state: &str, whose: Whose, search: &str, limit: usize) -> Result<Vec<Pr>> {
+    const FIELDS: &str = "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state";
+    // What the inbox groups open ones by (the last push comes separately: see `last_commit_dates`).
+    let open_fields = format!("{FIELDS},reviewRequests,latestReviews,comments");
+    let fields = if state == "open" { open_fields.as_str() } else { FIELDS };
+    let search = search.trim();
+    if let Ok(n) = search.trim_start_matches('#').parse::<u64>() {
+        return Ok(vec![serde_json::from_str(&gh(root, &["pr", "view", &n.to_string(), "--json", fields])?)?]);
+    }
+    let limit = limit.to_string();
+    let query = match whose {
+        Whose::All => search.to_string(),
+        Whose::ToReview => format!("review-requested:@me {search}"),
+        Whose::Mine => format!("author:@me {search}"),
+    };
+    let mut args = vec!["pr", "list", "--state", state, "--limit", &limit, "--json", fields];
+    if !query.is_empty() {
+        args.extend(["--search", query.trim()]);
+    }
+    let mut prs: Vec<Pr> = serde_json::from_str(&gh(root, &args)?)?;
+    if state == "open" {
+        let dates = last_commit_dates(root, &prs.iter().map(|p| p.number).collect::<Vec<_>>());
+        for p in &mut prs {
+            p.commits = dates.get(&p.number).map(|d| vec![PrCommit { committed_date: d.clone(), ..Default::default() }]).unwrap_or_default();
+        }
+    }
     // gh counts a merged pull request as closed too.
     if state == "closed" {
         prs.retain(|p| p.state != "MERGED");
@@ -269,30 +371,103 @@ pub fn list(root: &Path, state: &str) -> Result<Vec<Pr>> {
 }
 
 pub fn view(root: &Path, n: u64) -> Result<(PrDetail, Vec<LineComment>)> {
-    let fields = "number,title,body,author,state,url,headRefName,baseRefName,headRefOid,baseRefOid,headRepositoryOwner,additions,deletions,isDraft,reviewDecision,mergeable,mergeStateStatus,comments,reviews,statusCheckRollup,commits";
+    let fields = "number,title,body,author,state,url,headRefName,baseRefName,headRefOid,baseRefOid,headRepositoryOwner,additions,deletions,isDraft,reviewDecision,mergeable,mergeStateStatus,comments,reviews,statusCheckRollup,commits,reviewRequests,latestReviews,assignees,labels,autoMergeRequest";
     let mut detail: PrDetail = serde_json::from_str(&gh(root, &["pr", "view", &n.to_string(), "--json", fields])?)?;
     // Line comments aren't in `pr view`; without them the review still works.
-    let lines = gh(root, &["api", &format!("repos/{{owner}}/{{repo}}/pulls/{n}/comments?per_page=100")]).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut lines: Vec<LineComment> = pages(root, &format!("repos/{{owner}}/{{repo}}/pulls/{n}/comments?per_page=100"));
     // The reviews' numbers, which their comments on lines name.
     #[derive(Deserialize)]
     struct Rest {
         id: u64,
         node_id: String,
+        #[serde(default)]
+        commit_id: Option<String>,
     }
-    let rest: Vec<Rest> = gh(root, &["api", &format!("repos/{{owner}}/{{repo}}/pulls/{n}/reviews?per_page=100")]).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let rest: Vec<Rest> = pages(root, &format!("repos/{{owner}}/{{repo}}/pulls/{n}/reviews?per_page=100"));
     for r in &mut detail.reviews {
-        r.database_id = rest.iter().find(|x| x.node_id == r.id).map(|x| x.id).unwrap_or(0);
+        if let Some(x) = rest.iter().find(|x| x.node_id == r.id) {
+            r.database_id = x.id;
+            r.commit = x.commit_id.clone().unwrap_or_default();
+        }
     }
     if let Ok((threads, pushes)) = threads(root, n) {
         detail.threads = threads;
         detail.force_pushes = pushes;
     }
+    // Your review not sent yet: its comments aren't in the list above, only under the review.
+    for r in detail.reviews.iter().filter(|r| r.state == "PENDING" && r.database_id != 0) {
+        let drafts: Vec<LineComment> = pages(root, &format!("repos/{{owner}}/{{repo}}/pulls/{n}/reviews/{}/comments?per_page=100", r.database_id));
+        add_pending(&mut lines, drafts, r.database_id, &detail.threads);
+    }
     Ok((detail, lines))
+}
+
+/// A pending review's comments, marked, with the lines GitHub gives only on their threads.
+fn add_pending(lines: &mut Vec<LineComment>, drafts: Vec<LineComment>, review: u64, threads: &[Thread]) {
+    for mut c in drafts {
+        if lines.iter().any(|l| l.id == c.id) {
+            continue;
+        }
+        c.pending = true;
+        c.pull_request_review_id.get_or_insert(review);
+        if c.line.is_none()
+            && let Some(t) = threads.iter().find(|t| t.root == c.id)
+        {
+            c.line = t.line;
+            c.original_line = c.original_line.or(t.line);
+            c.start_line = t.start_line.filter(|s| Some(*s) != t.line);
+            c.side = c.side.or_else(|| t.side.clone());
+        }
+        lines.push(c);
+    }
+}
+
+/// Every page of a list in the REST API (`--paginate` prints one array after another); what
+/// can't be read is left out.
+fn pages<T: serde::de::DeserializeOwned>(root: &Path, url: &str) -> Vec<T> {
+    let out = gh(root, &["api", url, "--paginate"]).unwrap_or_default();
+    arrays(&out)
+}
+
+fn arrays<T: serde::de::DeserializeOwned>(text: &str) -> Vec<T> {
+    serde_json::Deserializer::from_str(text).into_iter::<Vec<T>>().map_while(Result::ok).flatten().collect()
 }
 
 /// The pull request's threads of line comments (resolved or not), and its force pushes.
 fn threads(root: &Path, n: u64) -> Result<(Vec<Thread>, Vec<ForcePush>)> {
-    let query = "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } } timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 50) { nodes { ... on HeadRefForcePushedEvent { actor { login } beforeCommit { abbreviatedOid } afterCommit { abbreviatedOid } createdAt } } } } } }";
+    let (mut threads, pushes, mut next) = threads_page(root, n, "")?;
+    while let Some(after) = next {
+        let (more, _, then) = threads_page(root, n, &after)?;
+        threads.extend(more);
+        next = then;
+    }
+    Ok((threads, pushes))
+}
+
+/// The newest commit's date of each pull request, in small queries: asking `gh pr list` for
+/// `commits` costs 100 commits × 100 authors each, past GitHub's limit for a page of 50.
+fn last_commit_dates(root: &Path, numbers: &[u64]) -> std::collections::HashMap<u64, String> {
+    let mut dates = std::collections::HashMap::new();
+    for chunk in numbers.chunks(100) {
+        let prs: String = chunk.iter().map(|n| format!("p{n}: pullRequest(number: {n}) {{ commits(last: 1) {{ nodes {{ commit {{ committedDate }} }} }} }} ")).collect();
+        let query = format!("query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {prs}}} }}");
+        let Ok(out) = gh(root, &["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", &format!("query={query}")]) else { continue };
+        let Ok(j) = serde_json::from_str::<serde_json::Value>(&out) else { continue };
+        for n in chunk {
+            if let Some(d) = j.pointer(&format!("/data/repository/p{n}/commits/nodes/0/commit/committedDate")).and_then(|d| d.as_str()) {
+                dates.insert(*n, d.to_string());
+            }
+        }
+    }
+    dates
+}
+
+type ThreadsPage = (Vec<Thread>, Vec<ForcePush>, Option<String>);
+
+/// A page of threads, the one after `cursor` (the first: ""), and the next page's cursor.
+fn threads_page(root: &Path, n: u64, cursor: &str) -> Result<ThreadsPage> {
+    let after = if cursor.is_empty() { String::new() } else { format!(", after: \"{cursor}\"") };
+    let query = "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewThreads(first: 100AFTER) { pageInfo { hasNextPage endCursor } nodes { id isResolved line startLine diffSide comments(first: 1) { nodes { databaseId } } } } timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 50) { nodes { ... on HeadRefForcePushedEvent { actor { login } beforeCommit { oid abbreviatedOid } afterCommit { oid abbreviatedOid } createdAt } } } } } }".replace("AFTER", &after);
     let out = gh(root, &["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", &format!("n={n}"), "-f", &format!("query={query}")])?;
     let j: serde_json::Value = serde_json::from_str(&out)?;
     let nodes = j.pointer("/data/repository/pullRequest/reviewThreads/nodes").and_then(|n| n.as_array()).cloned().unwrap_or_default();
@@ -302,18 +477,38 @@ fn threads(root: &Path, n: u64) -> Result<(Vec<Thread>, Vec<ForcePush>)> {
             id: t["id"].as_str().unwrap_or_default().to_string(),
             resolved: t["isResolved"].as_bool().unwrap_or(false),
             root: t.pointer("/comments/nodes/0/databaseId").and_then(|d| d.as_u64()).unwrap_or(0),
+            line: t["line"].as_u64(),
+            start_line: t["startLine"].as_u64(),
+            side: t["diffSide"].as_str().map(String::from),
         })
         .collect();
     let s = |v: &serde_json::Value, p: &str| v.pointer(p).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let commit = |v: &serde_json::Value, p: &str| Some(s(v, &format!("/{p}/oid"))).filter(|o| !o.is_empty()).unwrap_or_else(|| s(v, &format!("/{p}/abbreviatedOid")));
     let pushes = j
         .pointer("/data/repository/pullRequest/timelineItems/nodes")
         .and_then(|n| n.as_array())
         .into_iter()
         .flatten()
-        .map(|e| ForcePush { actor: s(e, "/actor/login"), before: s(e, "/beforeCommit/abbreviatedOid"), after: s(e, "/afterCommit/abbreviatedOid"), at: s(e, "/createdAt") })
+        .map(|e| ForcePush { actor: s(e, "/actor/login"), before: commit(e, "beforeCommit"), after: commit(e, "afterCommit"), at: s(e, "/createdAt") })
         .filter(|f| !f.at.is_empty())
         .collect();
-    Ok((threads, pushes))
+    let page = j.pointer("/data/repository/pullRequest/reviewThreads/pageInfo");
+    let more = page.is_some_and(|p| p["hasNextPage"].as_bool() == Some(true));
+    let next = page.filter(|_| more).and_then(|p| p["endCursor"].as_str()).map(String::from);
+    Ok((threads, pushes, next))
+}
+
+/// The token `gh` is signed in with (github.com), asked once: pictures attached to a private
+/// repository's pull requests only load with it. Kept in memory only.
+pub fn auth_token() -> Option<String> {
+    static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TOKEN
+        .get_or_init(|| {
+            let out = crate::tools::command(&gh_bin()).args(["auth", "token", "--hostname", "github.com"]).env("GH_PROMPT_DISABLED", "1").stdin(Stdio::null()).output().ok()?;
+            let t = String::from_utf8(out.stdout).ok()?.trim().to_string();
+            (out.status.success() && !t.is_empty()).then_some(t)
+        })
+        .clone()
 }
 
 /// Who gh is signed in as.
@@ -378,6 +573,68 @@ pub fn fetch(root: &Path, remote: &str, n: u64, base: &str) -> Result<(String, S
     let args = with_gh_auth(&["fetch", "--quiet", "--no-write-fetch-head", "--refmap=", remote, &format!("+refs/pull/{n}/head:{head}"), &format!("+refs/heads/{base}:{base_ref}")]);
     git_run(root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
     Ok((base_ref, head))
+}
+
+/// Makes sure commit `sha` is here (one pushed over is in no branch any more, but GitHub keeps it).
+pub fn have_commit(root: &Path, remote: &str, sha: &str) -> bool {
+    let known = || git_run(root, &["rev-parse", "--verify", "--quiet", &format!("{sha}^{{commit}}")]).is_ok();
+    if known() {
+        return true;
+    }
+    let args = with_gh_auth(&["fetch", "--quiet", "--no-write-fetch-head", "--refmap=", remote, sha]);
+    git_run(root, &args.iter().map(String::as_str).collect::<Vec<_>>()).is_ok() && known()
+}
+
+/// What a link to the repository on the web points at.
+pub enum Spot<'a> {
+    Commit(&'a str),
+    Branch(&'a str),
+    /// A file at a commit or branch (None: the newest pushed commit of the branch here), and the
+    /// line (1-based).
+    File { rev: Option<&'a str>, path: &'a str, line: Option<usize> },
+}
+
+/// The page on GitHub (or a server laid out like it) of a commit, branch, file or line.
+pub fn link(root: &Path, spot: Spot) -> Result<String> {
+    let remotes = super::remotes(root);
+    let Some(remote) = remotes.iter().find(|r| *r == "origin").or(remotes.first()) else { bail!("This repository has no remote to link to") };
+    let url = git_run(root, &["remote", "get-url", remote])?;
+    let Some(web) = web_of(url.trim()) else { bail!("The remote {remote} isn't on a web server") };
+    let encode = |s: &str| s.split('/').map(crate::api::send::encode_component).collect::<Vec<_>>().join("/");
+    Ok(match spot {
+        Spot::Commit(sha) => format!("{web}/commit/{sha}"),
+        Spot::Branch(b) => format!("{web}/tree/{}", encode(b.strip_prefix(&format!("{remote}/")).unwrap_or(b))),
+        Spot::File { rev, path, line } => {
+            let rev = match rev {
+                Some(r) => git_run(root, &["rev-parse", &format!("{r}^{{commit}}")])?.trim().to_string(),
+                // Commits not pushed yet aren't on GitHub: the newest one that is.
+                None => ["@{upstream}".to_string(), format!("{remote}/HEAD")]
+                    .iter()
+                    .find_map(|up| git_run(root, &["merge-base", "HEAD", up]).ok())
+                    .or_else(|| git_run(root, &["rev-parse", "HEAD"]).ok())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| "HEAD".into()),
+            };
+            format!("{web}/blob/{rev}/{}{}", encode(path), line.map(|l| format!("#L{l}")).unwrap_or_default())
+        }
+    })
+}
+
+/// A remote's address as its web page: git@host:owner/repo.git, ssh:// or https://.
+fn web_of(url: &str) -> Option<String> {
+    let rest = match url.split_once("://") {
+        Some(("https" | "http" | "ssh" | "git", r)) => r.to_string(),
+        Some(_) => return None,
+        None => {
+            let (host, path) = url.split_once(':')?;
+            format!("{host}/{path}")
+        }
+    };
+    let (host, path) = rest.split_once('/')?;
+    // No name, password or port in the link.
+    let host = host.rsplit('@').next()?.split(':').next()?;
+    let path = path.trim_matches('/').trim_end_matches(".git");
+    (!host.is_empty() && !path.is_empty()).then(|| format!("https://{host}/{path}"))
 }
 
 /// Git's own credential helpers swapped for gh's sign-in: the keychain or Git Credential
@@ -475,13 +732,17 @@ pub fn open_from(root: &Path, head: &str) -> Option<u64> {
 
 /// Opens a pull request from `head` into `base`, pushing `head` first (its upstream set);
 /// returns its number.
-pub fn create(root: &Path, base: &str, head: &str, title: &str, body: &str, draft: bool) -> Result<u64> {
+/// `reviewers`: logins to ask for a review.
+pub fn create(root: &Path, base: &str, head: &str, title: &str, body: &str, draft: bool, reviewers: &[String]) -> Result<u64> {
     let remote = git_run(root, &["config", &format!("branch.{head}.remote")]).ok().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "origin".into());
     let push = with_gh_auth(&["push", "--quiet", "-u", &remote, head]);
     git_run(root, &push.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mut args = vec!["pr", "create", "--base", base, "--head", head, "--title", title, "--body", body];
     if draft {
         args.push("--draft");
+    }
+    for r in reviewers {
+        args.extend(["--reviewer", r]);
     }
     let out = gh(root, &args)?;
     // gh prints the new pull request's address, ending in its number.
@@ -657,9 +918,151 @@ pub fn merge_methods(root: &Path) -> Vec<&'static str> {
     if allowed.is_empty() { vec!["merge", "squash", "rebase"] } else { allowed }
 }
 
+/// What `gh run view` takes to print the failed steps' log of a check's job (or, without one, of
+/// its whole run).
+fn failed_log_args(run: u64, job: Option<u64>) -> Vec<String> {
+    match job {
+        Some(j) => vec!["run".into(), "view".into(), "--job".into(), j.to_string(), "--log-failed".into()],
+        None => vec!["run".into(), "view".into(), run.to_string(), "--log-failed".into()],
+    }
+}
+
+/// The log of what failed in `check`'s run, ready for the Output panel (see `clean_log`).
+pub fn failed_log(root: &Path, check: &Check) -> Result<String> {
+    let Some((run, job)) = check.run_ids() else { bail!("This check isn't a GitHub Actions run, so it has no log here") };
+    let args = failed_log_args(run, job);
+    Ok(clean_log(&gh(root, &args.iter().map(String::as_str).collect::<Vec<_>>())?))
+}
+
+/// An Actions log as lines the Output panel can link: `job<TAB>step<TAB>time message` becomes
+/// `job | step | message`, colors go, and the runner's checkout folder is dropped from paths so
+/// `src/a.ts:12:5` opens the file here.
+pub fn clean_log(text: &str) -> String {
+    static RUNNER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let runner = RUNNER.get_or_init(|| regex::Regex::new(r"/home/runner/work/[^/\s]+/[^/\s]+/").unwrap());
+    let mut out = String::new();
+    for line in super::strip_ansi(text).lines() {
+        let mut cols = line.splitn(3, '\t');
+        let line = match (cols.next(), cols.next(), cols.next()) {
+            (Some(job), Some(step), Some(rest)) => {
+                // The timestamp GitHub puts before each message.
+                let msg = match rest.split_once(' ') {
+                    Some((t, m)) if t.len() > 19 && t.ends_with('Z') && t.as_bytes().get(10) == Some(&b'T') => m,
+                    _ => rest,
+                };
+                format!("{job} | {step} | {}", msg.trim_start_matches('\u{feff}'))
+            }
+            _ => line.to_string(),
+        };
+        out.push_str(&runner.replace_all(&line, ""));
+        out.push('\n');
+    }
+    out
+}
+
+/// Runs the failed jobs of workflow run `run` again.
+pub fn rerun_failed(root: &Path, run: u64) -> Result<String> {
+    gh(root, &["run", "rerun", &run.to_string(), "--failed"])
+}
+
+/// Merges once the checks pass (`how`: merge, squash or rebase).
+pub fn merge_auto(root: &Path, n: u64, how: &str) -> Result<String> {
+    gh(root, &["pr", "merge", &n.to_string(), "--auto", &format!("--{how}")])
+}
+
+pub fn cancel_auto(root: &Path, n: u64) -> Result<String> {
+    gh(root, &["pr", "merge", &n.to_string(), "--disable-auto"])
+}
+
+/// Ready for review, or (`ready` false) back to a draft.
+pub fn set_ready(root: &Path, n: u64, ready: bool) -> Result<String> {
+    let num = n.to_string();
+    let mut args = vec!["pr", "ready", num.as_str()];
+    if !ready {
+        args.push("--undo");
+    }
+    gh(root, &args)
+}
+
+/// What a pull request keeps lists of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
+    Reviewers,
+    Assignees,
+    Labels,
+}
+
+/// Adds and takes away reviewers, assignees or labels (by login or name).
+pub fn edit_list(root: &Path, n: u64, field: Field, add: &[String], remove: &[String]) -> Result<String> {
+    let what = match field {
+        Field::Reviewers => "reviewer",
+        Field::Assignees => "assignee",
+        Field::Labels => "label",
+    };
+    let num = n.to_string();
+    let mut args: Vec<String> = vec!["pr".into(), "edit".into(), num];
+    for (verb, list) in [("add", add), ("remove", remove)] {
+        for x in list {
+            args.extend([format!("--{verb}-{what}"), x.clone()]);
+        }
+    }
+    gh(root, &args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// People to ask for a review or assign: the repository's collaborators, or (when GitHub won't
+/// say, for lack of access) those who lately opened or reviewed pull requests.
+pub fn people(root: &Path) -> Vec<String> {
+    let said = gh(root, &["api", "repos/{owner}/{repo}/collaborators?per_page=100", "--paginate", "--jq", ".[].login"]).unwrap_or_default();
+    let said: Vec<String> = said.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    if !said.is_empty() {
+        return said;
+    }
+    let out = gh(root, &["pr", "list", "--state", "all", "--limit", "40", "--json", "author,latestReviews"]).unwrap_or_default();
+    recent_people(&serde_json::from_str::<Vec<Pr>>(&out).unwrap_or_default())
+}
+
+/// Authors and reviewers of `prs`, the most active first (ties by who came first).
+pub fn recent_people(prs: &[Pr]) -> Vec<String> {
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    for login in prs.iter().flat_map(|p| std::iter::once(&p.author).chain(p.latest_reviews.iter().map(|r| &r.author))).map(|a| &a.login).filter(|l| !l.is_empty()) {
+        match seen.iter_mut().find(|(l, _)| l == login) {
+            Some((_, n)) => *n += 1,
+            None => seen.push((login.clone(), 1)),
+        }
+    }
+    seen.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    seen.into_iter().map(|(l, _)| l).collect()
+}
+
+/// The repository's labels.
+pub fn labels(root: &Path) -> Vec<Label> {
+    let out = gh(root, &["label", "list", "--limit", "100", "--json", "name,color,description"]).unwrap_or_default();
+    serde_json::from_str(&out).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_comments_take_their_lines_from_their_threads() {
+        let drafts: Vec<LineComment> = serde_json::from_str(r#"[{"id":7,"path":"a.ts","line":null,"body":"nit","user":{"login":"me"}}]"#).unwrap();
+        let threads = vec![Thread { id: "T".into(), root: 7, line: Some(43), start_line: Some(43), side: Some("RIGHT".into()), ..Default::default() }];
+        let mut lines = vec![LineComment { id: 1, line: Some(5), ..Default::default() }];
+        add_pending(&mut lines, drafts.clone(), 99, &threads);
+        let c = &lines[1];
+        assert!(c.pending && !lines[0].pending);
+        assert_eq!((c.line, c.start_line, c.side.as_deref(), c.pull_request_review_id), (Some(43), None, Some("RIGHT"), Some(99)));
+        add_pending(&mut lines, drafts, 99, &threads);
+        assert_eq!(lines.len(), 2, "not twice");
+    }
+
+    #[test]
+    fn a_draft_review_without_a_date_still_reads() {
+        let d: PrDetail = serde_json::from_str(r#"{"number":295,"reviews":[{"id":"R1","state":"PENDING","body":"draft","submittedAt":null},{"id":"R2","state":"APPROVED","submittedAt":"2026-12-01T10:00:00Z"}],"autoMergeRequest":null}"#).unwrap();
+        assert_eq!(d.reviews[0].submitted_at, "");
+        assert_eq!(d.reviews[1].submitted_at, "2026-12-01T10:00:00Z");
+    }
 
     #[test]
     fn checks_sum_up_runs_and_statuses() {
@@ -684,9 +1087,52 @@ mod tests {
     }
 
     #[test]
+    fn every_page_is_read_and_remotes_become_web_links() {
+        assert_eq!(arrays::<u64>("[1,2][3]\n[4]"), [1, 2, 3, 4]);
+        for url in ["git@github.com:me/app.git", "https://me:token@github.com/me/app.git", "ssh://git@github.com:22/me/app", "https://github.com/me/app/"] {
+            assert_eq!(web_of(url).as_deref(), Some("https://github.com/me/app"), "{url}");
+        }
+        assert_eq!(web_of("/srv/git/app.git"), None);
+        assert_eq!(web_of("file:///srv/git/app.git"), None);
+    }
+
+    #[test]
     fn finds_the_installed_gh() {
         let bin = gh_bin();
         assert!(bin.is_file() || bin == Path::new("gh") || std::env::var_os("OSKL_GH").is_some(), "{bin:?}");
+    }
+
+    #[test]
+    fn a_check_knows_its_run_and_job_and_the_failed_log_is_asked_for() {
+        let c = |url: &str| Check { details_url: url.into(), ..Default::default() };
+        assert_eq!(c("https://github.com/o/r/actions/runs/123/job/456").run_ids(), Some((123, Some(456))));
+        assert_eq!(c("https://github.com/o/r/actions/runs/123?pr=7").run_ids(), Some((123, None)));
+        assert_eq!(c("https://ci.example.com/build/9").run_ids(), None);
+        assert_eq!(failed_log_args(123, Some(456)), ["run", "view", "--job", "456", "--log-failed"]);
+        assert_eq!(failed_log_args(123, None), ["run", "view", "123", "--log-failed"]);
+    }
+
+    #[test]
+    fn an_actions_log_is_cleaned_so_its_files_can_be_opened() {
+        let log = "build\tRun tests\t2026-12-04T10:00:00.1234567Z \u{1b}[31m/home/runner/work/app/app/src/a.ts:12:5\u{1b}[0m error TS2322\nbuild\tRun tests\t2026-12-04T10:00:01.0000000Z Process completed with exit code 1.\nno columns here\n";
+        assert_eq!(clean_log(log), "build | Run tests | src/a.ts:12:5 error TS2322\nbuild | Run tests | Process completed with exit code 1.\nno columns here\n");
+        assert_eq!(crate::util::parse_location("build | Run tests | src/a.ts:12:5 error"), Some(("src/a.ts".into(), 12, 5)));
+    }
+
+    #[test]
+    fn people_to_ask_are_those_active_lately() {
+        let pr = |author: &str, reviewers: &[&str]| Pr { author: Author { login: author.into() }, latest_reviews: reviewers.iter().map(|r| Review { author: Author { login: r.to_string() }, ..Default::default() }).collect(), ..Default::default() };
+        assert_eq!(recent_people(&[pr("ann", &["bob"]), pr("cy", &["bob", "ann"]), pr("", &[])]), ["ann", "bob", "cy"]);
+    }
+
+    #[test]
+    fn the_lists_and_actions_of_a_pull_request_are_read() {
+        let d: PrDetail = serde_json::from_str(r#"{"number":7,"reviewRequests":[{"__typename":"User","login":"bob"},{"__typename":"Team","name":"Core","slug":"core"}],"assignees":[{"login":"ann"}],"labels":[{"name":"bug","color":"d73a4a","description":"Broken"}],"autoMergeRequest":{"mergeMethod":"SQUASH","enabledBy":{"login":"ann"}}}"#).unwrap();
+        assert_eq!(d.review_requests.iter().map(Requested::name).collect::<Vec<_>>(), ["bob", "core"]);
+        assert_eq!((d.assignees[0].login.as_str(), d.labels[0].name.as_str()), ("ann", "bug"));
+        assert_eq!(d.auto_merge_request.map(|a| a.merge_method), Some("SQUASH".to_string()));
+        let none: PrDetail = serde_json::from_str(r#"{"number":8,"autoMergeRequest":null}"#).unwrap();
+        assert!(none.auto_merge_request.is_none());
     }
 
     #[test]

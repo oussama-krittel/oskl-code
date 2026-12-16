@@ -2,6 +2,7 @@
 //! TLS and proxy settings, redirects. The response's first `MAX_IN_MEMORY` bytes are kept to
 //! show; a bigger body goes whole to a temporary file.
 
+pub use crate::util::{base64, form_decode as decode, url_encode as encode_component};
 use super::vars::Vars;
 use super::{Auth, Body, Folder, OAuth2, Request, Row, Settings};
 use anyhow::{Result, anyhow, bail};
@@ -126,48 +127,15 @@ pub fn with_query(url: &str, rows: &[Row]) -> String {
     out
 }
 
-pub fn decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => match std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or(()) {
-                Ok(x) => {
-                    out.push(x);
-                    i += 2;
-                }
-                Err(_) => out.push(b'%'),
-            },
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 /// Percent-encodes what a URL can't hold as is (spaces, quotes…), keeping what's already
 /// encoded and its structure (/?&=#:).
 pub fn encode_url(url: &str) -> String {
-    let mut out = String::with_capacity(url.len());
-    for c in url.chars() {
-        match c {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '.' | '_' | '~' | ':' | '/' | '?' | '#' | '[' | ']' | '@' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' | '%' => out.push(c),
-            c => {
-                let mut b = [0u8; 4];
-                for x in c.encode_utf8(&mut b).bytes() {
-                    out.push_str(&format!("%{x:02X}"));
-                }
-            }
-        }
-    }
-    out
+    // Only what a URL can't hold: controls, spaces and " < > \ ^ ` { | } (non-ASCII is always encoded).
+    const LOOSE: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS.add(b' ').add(b'"').add(b'<').add(b'>').add(b'\\').add(b'^').add(b'`').add(b'{').add(b'|').add(b'}');
+    percent_encoding::utf8_percent_encode(url, LOOSE).to_string()
 }
 
-pub fn encode_component(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
 
 /// Fills in a request (and what its folders give it, innermost first) for sending.
 pub fn prepare(req: &Request, folders_inner_first: &[&Folder], vars: &Vars) -> Ready {
@@ -511,18 +479,6 @@ fn explain(e: reqwest::Error) -> anyhow::Error {
     }
 }
 
-pub fn base64(input: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in input.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        for i in 0..4 {
-            out.push(if i <= chunk.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
-}
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -601,11 +557,8 @@ fn hmac256(key: &[u8], data: &[u8]) -> Vec<u8> {
 
 #[allow(clippy::too_many_arguments)]
 fn aws_sign(headers: &mut Vec<(String, String)>, method: &str, url: &reqwest::Url, payload: &[u8], access: &str, secret: &str, session: &str, region: &str, service: &str) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    let (y, mo, d) = super::vars::civil(now.div_euclid(86_400));
-    let t = now.rem_euclid(86_400);
-    let date = format!("{y:04}{mo:02}{d:02}");
-    let amz = format!("{date}T{:02}{:02}{:02}Z", t / 3600, t / 60 % 60, t % 60);
+    let amz = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let date = amz[..8].to_string();
     let payload_hash = sha256_hex(payload);
     let host = url.host_str().unwrap_or("").to_string() + &url.port().map(|p| format!(":{p}")).unwrap_or_default();
     set_header(headers, "X-Amz-Date", &amz);
@@ -870,7 +823,8 @@ fn cookie_header(url: &reqwest::Url) -> Option<String> {
         .iter()
         .filter(|c| c.expires == 0 || c.expires > now)
         .filter(|c| if c.host_only { host == c.domain } else { host == c.domain || host.ends_with(&format!(".{}", c.domain)) })
-        .filter(|c| path.starts_with(&c.path))
+        // `/foo` matches `/foo` and `/foo/bar`, not `/foobar` (RFC 6265 §5.1.4).
+        .filter(|c| path == c.path || path.starts_with(&c.path) && (c.path.ends_with('/') || path[c.path.len()..].starts_with('/')))
         .filter(|c| !c.secure || secure)
         .map(|c| format!("{}={}", c.name, c.value))
         .collect();
@@ -890,7 +844,14 @@ pub fn store_cookies<'a>(url: &reqwest::Url, lines: impl Iterator<Item = &'a str
             let (k, v) = a.split_once('=').unwrap_or((a, ""));
             match k.trim().to_lowercase().as_str() {
                 "domain" if !v.trim().is_empty() => {
-                    c.domain = v.trim().trim_start_matches('.').to_lowercase();
+                    let d = v.trim().trim_start_matches('.').to_lowercase();
+                    // RFC 6265 §5.3: only this host or a parent of it, never a bare top-level
+                    // domain; anything else and the whole cookie is dropped.
+                    if d != host && !(d.contains('.') && host.ends_with(&format!(".{d}"))) {
+                        c.name.clear();
+                        break;
+                    }
+                    c.domain = d;
                     c.host_only = false;
                 }
                 "path" if v.trim().starts_with('/') => c.path = v.trim().into(),
@@ -904,6 +865,9 @@ pub fn store_cookies<'a>(url: &reqwest::Url, lines: impl Iterator<Item = &'a str
                 "httponly" => c.http_only = true,
                 _ => {}
             }
+        }
+        if c.name.is_empty() {
+            continue;
         }
         j.retain(|x| !(x.name == c.name && x.domain == c.domain && x.path == c.path));
         j.push(c);
@@ -920,14 +884,8 @@ fn http_date(s: &str) -> Option<u64> {
     let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     let (d, m, y, hh, mm, ss) = (p.get(1)?.parse::<i64>().ok()?, months.iter().position(|x| p.get(2).is_some_and(|m| m.to_lowercase().starts_with(x)))? as i64 + 1, p.get(3)?.parse::<i64>().ok()?, p.get(4)?.parse::<i64>().ok()?, p.get(5)?.parse::<i64>().ok()?, p.get(6)?.parse::<i64>().ok()?);
     let y = if y < 100 { y + 2000 } else { y };
-    // Days from civil (inverse of vars::civil).
-    let (yy, mm2) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
-    let era = yy.div_euclid(400);
-    let yoe = yy - era * 400;
-    let doy = (153 * mm2 + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some((days * 86_400 + hh * 3600 + mm * 60 + ss).max(0) as u64)
+    let t = chrono::NaiveDate::from_ymd_opt(y as i32, m as u32, d as u32)?.and_hms_opt(hh as u32, mm as u32, ss as u32)?;
+    Some(t.and_utc().timestamp().max(0) as u64)
 }
 
 #[cfg(test)]
@@ -981,6 +939,16 @@ pub(crate) mod tests {
         assert_eq!(http_date("Wed, 21 Oct 2015 07:28:00 GMT"), Some(1_445_412_480));
         delete_cookie(Some("api.example.com"), None);
         delete_cookie(Some("example.com"), None);
+        // A site can't set cookies for another site, or for a whole top-level domain.
+        let evil = reqwest::Url::parse("https://evil.test/").unwrap();
+        store_cookies(&evil, ["a=1; Domain=bank.test", "b=1; Domain=test", "c=1; Domain=.evil.test"].into_iter());
+        assert_eq!(cookie_header(&reqwest::Url::parse("https://bank.test/").unwrap()), None);
+        assert_eq!(cookie_header(&reqwest::Url::parse("https://other.test/").unwrap()), None);
+        assert_eq!(cookie_header(&evil).as_deref(), Some("c=1"));
+        // Path /v1 is not a prefix of /v10.
+        store_cookies(&evil, ["d=1; Path=/v1"].into_iter());
+        assert_eq!(cookie_header(&reqwest::Url::parse("https://evil.test/v10").unwrap()).as_deref(), Some("c=1"));
+        delete_cookie(Some("evil.test"), None);
     }
 
     #[test]

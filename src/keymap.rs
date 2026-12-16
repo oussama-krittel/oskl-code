@@ -19,12 +19,15 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Arrows on letters", "⌃⌘ + I K  ·  ⌃⌘ + J L", "Scroll the editor view (cursor stays) · previous / next item in the split"),
     ("General", "⌃⌘N  ·  ⌃⌘W  ·  ⌃⌘O", "Spaces: new · close the one shown (asks first; its tabs move) · overview of all"),
     ("General", "⌃1–9  ·  ⌃⌥1–9", "Spaces: go to one · move the tab there"),
-    ("General", "⌘P", "Find file by name (fuzzy). Add :line to jump, e.g. app.ts:42"),
+    ("General", "⌘N", "New file, not saved anywhere yet: kept with this folder (through quitting) until you save it (⌘S) or close it"),
+    ("General", "⌘P", "Find anything: files, commands, tables, API requests, environments, documents, themes. > for commands only; add :line to jump, e.g. app.ts:42"),
+    ("General", "⌥⌘1–5", "Modes: Code · Review · History · Data · API (each comes back to what it had open)"),
     ("General", "⌘⇧O  ·  @ in ⌘P", "Go to a symbol (function, class, type…) in this file"),
-    ("General", "⇧⌘V  ·  ⌃⌘V  ·  pane ◉", "Preview Markdown / SVG here · beside (follows as you type); pictures open as pictures"),
+    ("General", "⇧⌘V  ·  ⌃⌘V  ·  Code / Preview / Beside", "Preview Markdown / SVG here · beside (follows as you type); pictures open as pictures"),
+    ("General", "+  ·  −  ·  0", "In a picture or a diagram's tab: zoom in · out · fit (also pinch or ⌘ scroll; drag to move it)"),
     ("General", "⌘⇧P  ·  ⌘;", "Command line (type :keys-style commands, Tab completes)"),
     ("General", "⌘O", "Open folder in this window"),
-    ("General", "⌘⇧N  ·  activity bar +", "Open another project in a new window (several at once)"),
+    ("General", "⌘⇧N  ·  workspace menu → New window", "Open another project in a new window (several at once)"),
     ("General", "⌘`", "Switch between open project windows"),
     ("General", "⌘⇧F", "Search & replace in all files"),
     ("General", "⇧⌘E", "Show explorer"),
@@ -39,7 +42,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Output panel", "Enter", "Open the file:line on the selected line"),
     ("Output panel", "Esc", "Back to your split"),
         ("General", "⌘0", "Focus sidebar"),
-    ("General", "Status bar ✓ Auto Save", "Auto save 1s after typing (on by default) · :autosave on|off"),
+    ("General", "Settings → Auto save", "Auto save 1s after typing (on by default) · :autosave on|off"),
     ("General", "⌘S", "Save — formats first with your project's formatter (:formatonsave off to disable)"),
     ("Panes & splits", "⌘\\  ·  ⌘⇧\\", "Split right / down (then pick a file, or ⌘T for a terminal)"),
     ("Panes & splits", "Split limit", "A split can be halved until it is 1/8 of the window (max 8 splits)"),
@@ -51,10 +54,10 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Panes & splits", "Drag a file from the explorer", "Open it in that pane (edge = new split)"),
     ("Panes & splits", "Small ✕ on an item", "Close it (also middle-click, ⌘W for the shown one)"),
     ("Panes & splits", "⌘⌥Enter  ·  double-click title", "Maximize the pane / back to all splits"),
-    ("Panes & splits", "⌘1 … ⌘9", "Show item 1…9 of the focused pane (numbers in its title bar; ⌘9 = last)"),
+    ("Panes & splits", "⌘1 … ⌘9", "Show item 1…9 of the split in front (numbers in the sidebar's Open list; ⌘9 = last)"),
     ("Panes & splits", "⌘⇧W", "Close pane"),
     ("Panes & splits", "⌘W", "Close the file shown in the pane"),
-    ("Panes & splits", "⌘E  ·  click a number in the title bar", "List / switch files open in this pane (middle-click closes)"),
+    ("Panes & splits", "⌘E  ·  the sidebar's Open list", "List / switch what is open in this split (middle-click closes)"),
     ("Panes & splits", "⌃⌘ ← →  ·  ⌃⌘ J ;  ·  ⌃Tab  ·  ⌘⇧] [", "Previous / next file in this split"),
     ("Panes & splits", "⌘P  ·  explorer  ·  git panel", "Open into the focused pane"),
     ("Terminal", "⌃`", "Jump to a terminal (opens one at the bottom); again jumps back"),
@@ -89,9 +92,14 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Editing", "⌘⇧K", "Delete line(s)"),
     ("Editing", "⌘/", "Toggle comment in the file's language: // · # (.env, YAML, shell, Python) · <!-- --> (HTML, Markdown) · /* */ (CSS) · -- (SQL)"),
     ("Editing", "⌘C  ·  ⌘X", "Copy / cut (whole line when nothing is selected)"),
-    ("Editing", "⌘V", "Paste (a copied whole line pastes above the cursor)"),
+    ("Editing", "⌘V", "Paste (a copied whole line pastes above the cursor). In a Markdown file a picture on the clipboard is saved in assets/ beside it and linked"),
+    ("Editing", "⌘B  ·  ⌘I (Markdown files)", "Bold / italic: wrap the selection or the word in ** or _, or take it off again"),
+    ("Editing", "Tab  ·  ⇧Tab (in a Markdown table)", "Next / previous cell, the table's pipes lined up; Tab in the last cell adds a row. Enter in a > quote continues it"),
+    ("Editing", "[[ (Markdown)  ·  ⌘-click", "Wikilinks: [[name]] and [[name#heading]] link to name.md anywhere in the project; typing [[ lists the pages; ⌘-click opens one"),
+    ("Editing", ":focus  ·  View → Focus Mode", "Focus mode: dims all but the paragraph you write in and keeps its line in the middle (any file); again turns it off"),
+    ("Editing", "File → Export as HTML… / PDF…  ·  ⌘P", "Save the Markdown page in front as one HTML file (pictures inside, diagrams drawn) or as a PDF"),
     ("Editing", "⌘Z  ·  ⌘⇧Z", "Undo / redo"),
-    ("Editing", "⇧⌥F", "Format file (Biome / Prettier / rustfmt / gofmt / ruff …)"),
+    ("Editing", "⇧⌥F or ⌃⇧F", "Format file (Biome / Prettier / rustfmt / gofmt / ruff …)"),
     ("Editing", "⌃⌘Space", "Emoji & symbols"),
     ("Moving & selecting", "←→↑↓", "Move (add ⇧ to select)"),
     ("Moving & selecting", "⌥←  ·  ⌥→", "Word left / right (add ⇧ to select)"),
@@ -100,6 +108,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Moving & selecting", "PgUp  ·  PgDn", "Page up / down (add ⇧ to select)"),
     ("Moving & selecting", "⌃⌘ ↑ ↓  ·  ⌃⌘ I K  ·  ⌃⌥ ↑ ↓", "Scroll the view without moving the cursor"),
     ("Moving & selecting", "⌘A  ·  ⌘L", "Select all / select line (repeat to extend)"),
+    ("Moving & selecting", "⌃⇧↑  ·  ⌃⇧↓", "Add a cursor on the line above / below, in the same column (⌥⌘↑↓ move between splits)"),
+    ("Moving & selecting", "⌃⇧I", "Split the selection into lines: a cursor at the end of each (⌥⇧I duplicates a line up)"),
+    ("Moving & selecting", "⌃⇧⌘→  ·  ⌃⇧⌘←", "Grow the selection by structure (word, string, brackets, block, function… every cursor) / shrink it back"),
+    ("Moving & selecting", "⌃⌥←  ·  ⌃⌥→  ·  ⌃⌥⌫", "Move by the parts of a name (camelCase, snake_case), add ⇧ to select, delete the part before the cursor"),
+    ("Panes & splits", "⌘⇧T", "Reopen the file closed last, at its cursor and scroll; again for the one before (also File menu, ⌘P)"),
     ("Terminal keys (readline)", "⌃A  ·  ⌃E", "Line start / end"),
     ("Terminal keys (readline)", "⌃F  ·  ⌃B  ·  ⌃N  ·  ⌃P", "Right / left / down / up"),
     ("Terminal keys (readline)", "⌥F  ·  ⌥B", "Word forward / back"),
@@ -114,35 +127,42 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Mouse & trackpad", "Click / drag line numbers", "Select whole lines"),
     ("Mouse & trackpad", "Two-finger scroll", "Smooth scroll (horizontal too); drag the scrollbar"),
     ("Mouse & trackpad", "Click blame gutter", "Open that commit"),
+    ("Mouse & trackpad", "Click a pinned line at the top (sticky scroll)", "Go to that function, class or heading; Settings → Sticky scroll, or :sticky on|off"),
+    ("Mouse & trackpad", "Right-click in a file", "Cut, copy, paste, select all, Compare with Clipboard"),
+    ("Mouse & trackpad", "Right-click a file in the explorer", "Select for Compare, then Compare with Selected on a second file"),
     ("Mouse & trackpad", "Click a branch label in the graph", "Checkout · checkout detached · delete (local branches and tags only)"),
     ("Mouse & trackpad", "Drag a split's item / an explorer file", "Move it to another split; drop near an edge to split"),
+    ("Mouse & trackpad", "Right-click a tab", "Close it, or the same menu its file has in the explorer"),
     ("Mouse & trackpad", "Middle-click tab", "Close tab; double-click a tab to keep it open"),
     ("Search in file", "⌘F", "Search in file (live, case-insensitive unless you type capitals)"),
     ("Search in file", "⌘G  ·  ⌘⇧G", "Next / previous match"),
     ("Search in file", "Enter  ·  Esc", "Keep result / cancel and go back"),
+    ("Search in file", "⌥⌘S", "Find in selection: only inside the lines selected when it was turned on (on by itself when ⌘F opens on several lines); Replace All stays inside too"),
     ("Search in files", "⌘⇧F", "Open search (selected text is used as the query)"),
     ("Search in files", "⌥⌘C  ·  ⌥⌘W  ·  ⌥⌘R", "Match case / whole word / regex"),
     ("Search in files", "Enter", "In search box: search now · in replace box: replace all"),
     ("Search in files", "↓  (from the search box)", "Jump into results"),
-    ("Search in files", "j  ·  k  ·  Enter", "Move / open result (file rows fold)"),
     ("Search in files", "x  ·  ⌫", "Dismiss a result or a whole file — it will not be replaced"),
-    ("Search in files", "r", "Replace this result (or this file)"),
-    ("Search in files", "h  ·  l", "Fold / unfold file"),
-    ("Search in files", "i", "Back to the search box"),
+    ("Search in files", "⌘⇧1", "Replace this result (or this file)"),
+    ("Search in files", "/", "Back to the search box"),
     ("Search in files", "…", "Files to include / exclude (globs: *.ts, src/**, dist)"),
-    ("Source control", "j  ·  k  ·  g  ·  G", "Move through changes and the graph"),
-    ("Source control", "Commit", "Asks first when an env file or a key-shaped string (API keys, tokens, private keys) is staged"),
-    ("Source control", "Enter", "Open diff (editable for unstaged files) / open commit"),
-    ("Source control", "Space  ·  s", "Stage / unstage file"),
-    ("Source control", "d", "Discard changes (confirm on the command line with Enter)"),
-    ("Source control", "o", "Open the file"),
-    ("Source control", "c", "Write commit message"),
-    ("Source control", "⌘Enter (in message)", "Commit (amend via the ⌄ next to Commit)"),
-    ("Source control", "r", "Refresh"),
-    ("Source control", "⌥⌘B", "Toggle blame gutter (editor and diffs)"),
-    ("Source control", "…  (panel header)", "Pull, push, fetch, stash, stage/unstage/discard all, undo last commit, amend…"),
-    ("Source control", "Graph filter icon", "Show Auto / All branches / pick local and origin/… branches"),
-    ("Problems", "Status bar ⊗ 2 ⚠ 3  ·  :problems", "Problems panel: lint + TypeScript problems by file; click one to jump"),
+    ("Lists and trees", "↑  ·  ↓  ·  Home  ·  End", "Move · first / last row. In every list: files, Review, commits, pull requests, search results, databases, API (also your direction letters, g and ⇧G)"),
+    ("Lists and trees", "←  ·  →", "Fold / open a folder (on a file: go to its folder)"),
+    ("Lists and trees", "Enter  ·  Space", "Open · show it while the keyboard stays in the list"),
+    ("Lists and trees", "⌘-click  ·  ⇧-click  ·  ⇧↑ ⇧↓  ·  ⌘A", "Select several (Review: then stage, stash, discard or mark them reviewed together)"),
+    ("Lists and trees", "F2  ·  ⌘⌫  ·  r", "Rename · delete (asks first) · refresh"),
+    ("Review", "Commit", "Asks first when an env file or a key-shaped string (API keys, tokens, private keys) is staged"),
+    ("Review", "Enter", "Open diff (editable for unstaged files) / open commit"),
+    ("Review", "V", "Mark the file reviewed and open the next one (also in a commit and a pull request)"),
+    ("Review", "s", "Stage / unstage file"),
+    ("Review", "d", "Discard changes (confirm on the command line with Enter)"),
+    ("Review", "o", "Open the file"),
+    ("Review", "c", "Write commit message"),
+    ("Review", "⌘Enter (in message)", "Commit (amend via the ⌄ next to Commit)"),
+    ("Review", "⌥⌘B", "Toggle blame gutter (editor and diffs)"),
+    ("Review", "…  (panel header)", "Pull, push, fetch, stash, stage/unstage/discard all, undo last commit, amend…"),
+    ("Review", "Graph filter icon", "Show Auto / All branches / pick local and origin/… branches"),
+    ("Problems", "Mode line ⊗ 2 ⚠ 3  ·  :problems", "Problems panel: lint + TypeScript problems by file; click one to jump"),
     ("Editing", "Click a change mark in the gutter", "Peek at the change: the old lines, Stage, Revert, Open diff (Esc closes)"),
     ("Problems", "Save a file", "Lints it (ESLint or Biome) and type-checks its TS project (tsc --noEmit)"),
     ("Problems", ":check now|off", "Re-run checks / turn them off"),
@@ -151,18 +171,15 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Problems", "Squiggles", "Red = error, yellow = warning; message shown at the end of the line"),
     ("Diff (editable)", "F7  ·  ⇧F7", "Next / previous change"),
     ("Diff (editable)", "⌘K I", "Inline ↔ side-by-side"),
+    ("Diff (editable)", "⌘K S", "Ignore changes in spaces (like W in other diffs)"),
     ("Diff (editable)", "⌘S", "Save edits made in the diff"),
     ("Diff (history)", "j  ·  k  ·  n  ·  p", "Move by line / change"),
     ("Diff (history)", "b  ·  i", "Toggle blame / inline"),
     ("Diff (history)", "Enter  ·  o", "Open file at this line"),
-    ("Commit view", "j  ·  k  ·  Enter", "Pick a file / open its diff"),
     ("Commit view", "y  ·  ⌘C", "Copy commit hash"),
-    ("Explorer", "j  ·  k  ·  g  ·  G", "Move"),
-    ("Explorer", "h  ·  l  ·  ←  ·  →", "Collapse / expand"),
-    ("Explorer", "Enter  ·  o  ·  Space", "Open (single click previews, double click keeps)"),
     ("Explorer", "a  ·  ⇧A", "New file / folder (on the command line)"),
-    ("Explorer", "r  ·  F2", "Rename / move"),
     ("Explorer", "⇧H", "Collapse all"),
+    ("Explorer", "⌥⌘O", "Open in the default app (anywhere else: the file in front)"),
     ("Panes (terminal style)", ":", "Command line from any pane"),
     ("Panes (terminal style)", "/", "Find file from any pane"),
     ("Panes (terminal style)", "!", "Run a shell command"),
@@ -172,6 +189,8 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Commands (:)", ":open dir  ·  :recent  ·  :window dir", "Open folder here / recent folder / new window"),
     ("Commands (:)", ":new path  ·  :mkdir path  ·  :mv a b", "Create file / folder, rename"),
     ("Commands (:)", ":format  ·  :lint  ·  :lint .", "Format, lint file, lint project"),
+    ("Commands (:)", ":sort  ·  :uniq  ·  :reverse  ·  :join  ·  :trim", "Lines: sort, drop duplicates, reverse, join, trim trailing spaces (the selected lines, or the whole file; one undo)"),
+    ("Commands (:)", ":upper  ·  :lower  ·  :title  ·  :camel  ·  :snake  ·  :kebab  ·  :pascal", "Change case of each selection, or the word under each cursor (also in ⌘P)"),
     ("Commands (:)", ":blame  ·  :diff", "Blame gutter / diff current file"),
     ("Commands (:)", ":stage  ·  :unstage  ·  :discard [files]", "Index operations (current file by default)"),
     ("Commands (:)", ":commit [-a] [--amend] msg", "Commit"),
@@ -181,6 +200,10 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Commands (:)", ":graph all|auto", "Graph shows all branches or just yours"),
     ("Commands (:)", ":!cmd", "Run in your shell, output is clickable"),
     ("Commands (:)", ":search text", "Search in all files"),
+    ("Commands (:)", ":todos", "TODO, FIXME, HACK and XXX comments across the project, in Search (also in ⌘P)"),
+    ("Commands (:)", ":outline", "This file's symbols, or a page's headings, in the sidebar (Files | Search | Outline)"),
+    ("Commands (:)", ":compare-clipboard", "This file, or its selection, against the clipboard in the diff view (also in ⌘P and the right-click menu)"),
+    ("Commands (:)", ":sticky on|off", "Pin the function, class or heading you're in at the top of the editor"),
     ("Commands (:)", ":sidebar left|right", "Sidebar side"),
     ("Commands (:)", ":vsplit [path]  ·  :split [path]", "Split right / down, optionally opening a file"),
     ("Commands (:)", ":term [cmd]", "Terminal in this pane, optionally running a command"),
@@ -373,24 +396,13 @@ impl KeysPanel {
     }
 
     fn chip(&self, id: SharedString, text: String, active: bool) -> Stateful<Div> {
-        div()
+        ui::kbd(text)
             .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
             .gap(px(4.))
             .px(px(6.))
-            .h(px(20.))
-            .rounded(px(4.))
             .border_1()
-            .border_color(if active { theme::frame_focused() } else { theme::border_input() })
-            .bg(if active { theme::frame_focused().opacity(0.15) } else { theme::bg_input() })
-            .text_color(theme::fg_bright())
-            .font_family(theme::MONO_FONT)
-            .text_size(px(10.5))
-            .cursor_pointer()
-            .hover(|s| s.border_color(theme::frame_focused()))
-            .child(text)
+            .border_color(if active { theme::focus_border() } else { gpui::transparent_black() })
+            .when(active, |d| d.bg(theme::accent_soft()))
     }
 
     fn render_entry(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -413,7 +425,7 @@ impl KeysPanel {
                             .invisible()
                             .group_hover(SharedString::from(format!("kg-{ix}-{slot}")), |s| s.visible())
                             .text_color(theme::fg_muted())
-                            .hover(|s| s.text_color(theme::git_deleted()))
+                            .hover(|s| s.text_color(theme::danger()))
                             .on_click(cx.listener(move |p, _, _, cx| {
                                 cx.stop_propagation();
                                 let mut keys = p.cfg.effective(&p.entries[ix]);
@@ -439,7 +451,6 @@ impl KeysPanel {
                     .id(SharedString::from(format!("k-{ix}-reset")))
                     .px(px(4.))
                     .text_color(theme::fg_muted())
-                    .cursor_pointer()
                     .hover(|s| s.text_color(theme::fg_bright()))
                     .tooltip(ui::tooltip("Reset to default"))
                     .on_click(cx.listener(move |p, _, _, cx| {
@@ -454,15 +465,16 @@ impl KeysPanel {
         div()
             .flex()
             .flex_col()
-            .gap(px(3.))
+            .gap(px(4.))
             .px(px(12.))
-            .py(px(5.))
-            .hover(|s| s.bg(theme::hover()))
+            .py(px(4.))
+            .text_size(theme::text_md())
+            .hover(|s| s.bg(theme::ghost_hover()))
             .child(
                 div()
                     .flex()
                     .gap(px(6.))
-                    .child(div().text_color(if custom { theme::frame_focused() } else { theme::fg() }).child(e.desc.clone()))
+                    .child(div().text_color(theme::fg()).child(e.desc.clone()))
                     .when(custom, |d| d.child(div().text_color(theme::fg_muted()).child("(custom)"))),
             )
             .child(chips)
@@ -504,7 +516,7 @@ impl Render for KeysPanel {
             }
             if e.section != section {
                 section = e.section.clone();
-                list = list.child(div().px(px(12.)).pt(px(12.)).pb(px(4.)).text_size(px(10.)).font_weight(FontWeight::BOLD).text_color(theme::accent()).child(section.to_uppercase()));
+                list = list.child(div().px(px(12.)).pt(px(12.)).pb(px(4.)).text_size(theme::text_sm()).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_muted()).child(section.clone()));
             }
             list = list.child(self.render_entry(ix, cx));
         }
@@ -515,7 +527,7 @@ impl Render for KeysPanel {
             }
             if *s != ref_section {
                 ref_section = s;
-                list = list.child(div().px(px(12.)).pt(px(12.)).pb(px(4.)).text_size(px(10.)).font_weight(FontWeight::BOLD).text_color(theme::fg_muted()).child(format!("{} (built in)", s.to_uppercase())));
+                list = list.child(div().px(px(12.)).pt(px(12.)).pb(px(4.)).text_size(theme::text_sm()).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_muted()).child(format!("{s} (built in)")));
             }
             list = list.child(
                 div()
@@ -523,7 +535,7 @@ impl Render for KeysPanel {
                     .py(px(4.))
                     .flex()
                     .flex_col()
-                    .child(div().font_family(theme::MONO_FONT).text_color(theme::fg_dim()).child(*k))
+                    .child(div().font_family(theme::mono_font()).text_color(theme::fg_dim()).child(*k))
                     .child(div().text_color(theme::fg_muted()).child(*d)),
             );
         }
@@ -536,47 +548,23 @@ impl Render for KeysPanel {
             .size_full()
             .flex()
             .flex_col()
-            .text_size(px(11.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(35.))
-                    .px(px(12.))
-                    .child(div().flex_1().text_size(px(10.5)).child("SHORTCUTS"))
-                    .when(custom_count > 0, |d| {
-                        d.child(
-                            div()
-                                .id("keys-reset-all")
-                                .px(px(6.))
-                                .rounded(px(3.))
-                                .text_color(theme::fg_muted())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::hover()).text_color(theme::fg_bright()))
-                                .on_click(cx.listener(|p, _, _, cx| {
-                                    p.cfg = kb::Config::default();
-                                    p.commit(cx, "All shortcuts reset to defaults".into());
-                                }))
-                                .child(format!("Reset all ({custom_count})")),
-                        )
-                    }),
-            )
-            .child(
-                div().flex_none().px(px(12.)).pb(px(8.)).child(
-                    div()
-                        .h(px(26.))
-                        .px(px(4.))
-                        .bg(theme::bg_input())
-                        .border_1()
-                        .border_color(if focused { theme::focus_border() } else { theme::border_input() })
-                        .child(self.filter.clone()),
-                ),
-            )
+            .text_size(theme::text_sm())
+            .child(ui::panel_header("Shortcuts").when(custom_count > 0, |d| {
+                d.child(
+                    ui::button("keys-reset-all", format!("Reset all ({custom_count})"), None, ui::Btn::Ghost)
+                        .h(theme::row_h())
+                        .px(px(8.))
+                        .on_click(cx.listener(|p, _, _, cx| {
+                            p.cfg = kb::Config::default();
+                            p.commit(cx, "All shortcuts reset to defaults".into());
+                        })),
+                )
+            }))
+            .child(div().flex_none().px(px(12.)).pb(px(8.)).child(ui::field(self.filter.clone(), focused)))
             .child(dirs)
             .when_some(self.message.clone(), |d, (msg, err)| {
-                d.child(div().flex_none().mx(px(12.)).mb(px(6.)).px(px(8.)).py(px(5.)).rounded(px(4.)).bg(if err { theme::git_deleted().opacity(0.15) } else { theme::frame_focused().opacity(0.12) }).text_color(if err { theme::git_deleted() } else { theme::fg() }).child(msg))
+                d.child(div().flex_none().mx(px(12.)).mb(px(6.)).px(px(8.)).py(px(4.)).rounded(theme::r_sm()).bg(if err { theme::soft(theme::danger()) } else { theme::ghost_fill() }).text_color(if err { theme::danger() } else { theme::fg() }).child(msg))
             })
-            .child(div().id("keys-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(list))
+            .child(div().id("keys-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(crate::ui::scrollbar(&self.scroll)).child(list))
     }
 }

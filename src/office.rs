@@ -5,7 +5,7 @@
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 
 /// Starts a cell's text that came from a number.
@@ -14,74 +14,24 @@ pub const NUMBER: char = '\u{2}';
 /// The most rows read from one sheet (the rest are left, and said so).
 pub const MAX_ROWS: usize = 100_000;
 
-struct Entry {
-    method: u16,
-    size: u32,
-    offset: u32,
-}
-
-/// A ZIP file's directory; entries are read when asked for.
-pub struct Zip {
-    file: std::fs::File,
-    entries: HashMap<String, Entry>,
-}
-
-fn le16(b: &[u8], i: usize) -> u16 {
-    u16::from_le_bytes([b[i], b[i + 1]])
-}
-
-fn le32(b: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
-}
+/// A ZIP file; entries are read when asked for.
+pub struct Zip(zip::ZipArchive<std::fs::File>);
 
 impl Zip {
     pub fn open(path: &Path) -> Result<Zip, String> {
-        let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let len = file.metadata().map_err(|e| e.to_string())?.len();
-        // The end of the directory is in the last 64 KB (after a comment, maybe).
-        let tail = len.min(66_000);
-        file.seek(SeekFrom::Start(len - tail)).map_err(|e| e.to_string())?;
-        let mut buf = vec![0; tail as usize];
-        file.read_exact(&mut buf).map_err(|e| e.to_string())?;
-        let eocd = (0..buf.len().saturating_sub(21)).rev().find(|&i| buf[i..i + 4] == [0x50, 0x4b, 5, 6]).ok_or("not a ZIP file (is it the old binary format?)")?;
-        let count = le16(&buf, eocd + 10) as usize;
-        let dir_size = le32(&buf, eocd + 12) as usize;
-        let dir_at = le32(&buf, eocd + 16) as u64;
-        file.seek(SeekFrom::Start(dir_at)).map_err(|e| e.to_string())?;
-        let mut dir = vec![0; dir_size];
-        file.read_exact(&mut dir).map_err(|e| e.to_string())?;
-        let mut entries = HashMap::new();
-        let mut i = 0;
-        for _ in 0..count {
-            if i + 46 > dir.len() || dir[i..i + 4] != [0x50, 0x4b, 1, 2] {
-                break;
-            }
-            let method = le16(&dir, i + 10);
-            let size = le32(&dir, i + 20);
-            let (n, x, c) = (le16(&dir, i + 28) as usize, le16(&dir, i + 30) as usize, le16(&dir, i + 32) as usize);
-            let offset = le32(&dir, i + 42);
-            let name = String::from_utf8_lossy(&dir[i + 46..i + 46 + n]).to_string();
-            entries.insert(name, Entry { method, size, offset });
-            i += 46 + n + x + c;
-        }
-        Ok(Zip { file, entries })
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        zip::ZipArchive::new(file).map(Zip).map_err(|_| "not a ZIP file (is it the old binary format?)".into())
     }
 
     pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
-        let e = self.entries.get(name)?;
-        let (method, size, offset) = (e.method, e.size as usize, e.offset as u64);
-        let mut head = [0u8; 30];
-        self.file.seek(SeekFrom::Start(offset)).ok()?;
-        self.file.read_exact(&mut head).ok()?;
-        let skip = le16(&head, 26) as u64 + le16(&head, 28) as u64;
-        self.file.seek(SeekFrom::Current(skip as i64)).ok()?;
-        let mut raw = vec![0; size];
-        self.file.read_exact(&mut raw).ok()?;
-        match method {
-            0 => Some(raw),
-            8 => miniz_oxide::inflate::decompress_to_vec(&raw).ok(),
-            _ => None,
-        }
+        let mut out = Vec::new();
+        self.0.by_name(name).ok()?.read_to_end(&mut out).ok()?;
+        Some(out)
+    }
+
+    /// Every entry's name, in the archive's order.
+    pub fn names(&self) -> Vec<String> {
+        self.0.file_names().flatten().map(|n| n.into_owned()).collect()
     }
 }
 
@@ -773,46 +723,17 @@ pub(crate) mod tests {
         assert_eq!(format_number(3.0, "General"), "3");
     }
 
-    /// A ZIP with these files, stored (and one deflated).
+    /// A ZIP with these files, stored (and every second one deflated).
     pub(crate) fn zip(path: &Path, files: &[(&str, &str)]) {
-        let mut out = Vec::new();
-        let mut dir = Vec::new();
+        use std::io::Write;
+        use zip::{CompressionMethod, write::SimpleFileOptions};
+        let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         for (i, (name, text)) in files.iter().enumerate() {
-            let deflate = i % 2 == 1;
-            let data = if deflate { miniz_oxide::deflate::compress_to_vec(text.as_bytes(), 6) } else { text.as_bytes().to_vec() };
-            let offset = out.len() as u32;
-            let method: u16 = if deflate { 8 } else { 0 };
-            let mut h = vec![0x50, 0x4b, 3, 4, 20, 0, 0, 0];
-            h.extend(method.to_le_bytes());
-            h.extend([0u8; 8]);
-            h.extend((data.len() as u32).to_le_bytes());
-            h.extend((text.len() as u32).to_le_bytes());
-            h.extend((name.len() as u16).to_le_bytes());
-            h.extend(0u16.to_le_bytes());
-            h.extend(name.as_bytes());
-            out.extend(h);
-            out.extend(&data);
-            let mut d = vec![0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0];
-            d.extend(method.to_le_bytes());
-            d.extend([0u8; 8]);
-            d.extend((data.len() as u32).to_le_bytes());
-            d.extend((text.len() as u32).to_le_bytes());
-            d.extend((name.len() as u16).to_le_bytes());
-            d.extend([0u8; 12]);
-            d.extend(offset.to_le_bytes());
-            d.extend(name.as_bytes());
-            dir.extend(d);
+            let method = if i % 2 == 1 { CompressionMethod::Deflated } else { CompressionMethod::Stored };
+            w.start_file(*name, SimpleFileOptions::default().compression_method(method)).unwrap();
+            w.write_all(text.as_bytes()).unwrap();
         }
-        let at = out.len() as u32;
-        out.extend(&dir);
-        let mut e = vec![0x50, 0x4b, 5, 6, 0, 0, 0, 0];
-        e.extend((files.len() as u16).to_le_bytes());
-        e.extend((files.len() as u16).to_le_bytes());
-        e.extend((dir.len() as u32).to_le_bytes());
-        e.extend(at.to_le_bytes());
-        e.extend(0u16.to_le_bytes());
-        out.extend(e);
-        std::fs::write(path, out).unwrap();
+        w.finish().unwrap();
     }
 
     #[test]

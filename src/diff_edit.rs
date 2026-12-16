@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-actions!(diff_edit, [NextChange, PrevChange, ToggleInlineDiff]);
+actions!(diff_edit, [NextChange, PrevChange, ToggleInlineDiff, ToggleSpacesEdit, StageChange, DiscardChange]);
 
 pub fn bind_keys() {
     let c = Some("DiffEdit");
@@ -21,6 +21,10 @@ pub fn bind_keys() {
         crate::keybindings::kb("alt-f5", NextChange, c),
         crate::keybindings::kb("shift-alt-f5", PrevChange, c),
         crate::keybindings::kb("cmd-k i", ToggleInlineDiff, c),
+        // `w` is a letter in an editor, so the chord.
+        crate::keybindings::kb("cmd-k s", ToggleSpacesEdit, c),
+        crate::keybindings::kb("cmd-alt-y", StageChange, c),
+        crate::keybindings::kb("cmd-alt-z", DiscardChange, c),
     ]);
 }
 
@@ -40,15 +44,15 @@ pub struct DiffEditView {
 impl EventEmitter<Request> for DiffEditView {}
 
 impl DiffEditView {
-    pub fn new(root: PathBuf, spec: DiffSpec, email: Option<String>, blame: bool, font_size: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, spec: DiffSpec, email: Option<String>, blame: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let link = Rc::new(Cell::new((0f32, 0u64)));
         let path = root.join(&spec.path);
         let right = cx.new(|cx| {
             let mut ed = Editor::new(EditorMode::Full, cx);
             ed.diff_role = DiffRole::Right { inline: crate::editor::diff_inline() };
             ed.changes_only = crate::editor::diff_changes_only();
+            ed.ignore_spaces = crate::diff_view::ignoring_spaces();
             ed.scroll_link = Some(link.clone());
-            ed.font_size = font_size;
             ed.blame_gutter = blame;
             ed.user_email = email.clone();
             ed.load(path.clone(), Some(root.clone()), cx);
@@ -58,7 +62,6 @@ impl DiffEditView {
             let mut ed = Editor::new(EditorMode::Full, cx);
             ed.read_only = true;
             ed.scroll_link = Some(link.clone());
-            ed.font_size = font_size;
             ed.blame_gutter = blame;
             ed.user_email = email;
             ed.path = Some(path.clone());
@@ -137,6 +140,15 @@ impl DiffEditView {
         cx.notify();
     }
 
+    /// Lines that differ only in spaces count as the same, or not. Staging and discarding still
+    /// work on the real text, so a change next to a spaces-only one takes that along.
+    pub fn toggle_spaces(&mut self, cx: &mut Context<Self>) {
+        let on = !self.right.read(cx).ignore_spaces;
+        crate::diff_view::set_ignoring_spaces(on);
+        self.right.update(cx, |r, cx| r.set_ignore_spaces(on, cx));
+        cx.notify();
+    }
+
     /// The button or the key: every diff follows, and the choice is saved.
     pub fn toggle_inline(&mut self, cx: &mut Context<Self>) {
         let on = !self.inline;
@@ -191,6 +203,9 @@ impl DiffEditView {
         let work = self.right.read(cx).text();
         let index = git::read_rev(&self.root, &Rev::Index, &self.spec.path).unwrap_or_default();
         let kept = git::mix(&work, &index, rows, false, whole);
+        if self.right.read(cx).changed_on_disk() {
+            return cx.emit(Request::Error("The file was changed by another program: press ⌘S to choose which version to keep first".into()));
+        }
         if kept == work {
             return cx.emit(Request::Error("No change here to discard".into()));
         }
@@ -234,55 +249,87 @@ impl Render for DiffEditView {
         let path = self.root.join(&self.spec.path);
         let blame_on = self.right.read(cx).blame_gutter;
         let changes_only = self.right.read(cx).changes_only;
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(32.))
-            .px(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(theme::border())
+        let spaces_ignored = self.right.read(cx).ignore_spaces;
+        let header = crate::diff_view::header_bar()
             // One line at any width: the path and labels shorten, the buttons stay.
             .child(ui::file_icon(&self.spec.path).flex_none())
-            .child(div().min_w(px(40.)).overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(theme::MONO_FONT).text_color(theme::fg_bright()).child(self.spec.path.clone()))
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg_muted()).child("Index ↔ Working Tree"))
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(10.5)).px(px(6.)).rounded(px(3.)).bg(theme::selected()).child(if dirty { "editing • unsaved" } else { "editable" }))
-            .child(div().flex_none().text_color(theme::git_added()).child(format!("+{added}")))
-            .child(div().flex_none().text_color(theme::git_deleted()).child(format!("-{removed}")))
+            .child(div().min_w(ui::px(40.)).overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(theme::mono_font()).text_size(theme::text_md()).font_weight(FontWeight::MEDIUM).text_color(theme::fg()).child(self.spec.path.clone()))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child("Index ↔ Working Tree"))
+            .child(ui::pill(if dirty { "editing • unsaved" } else { "editable" }, theme::fg_dim()))
+            .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::success()).child(format!("+{added}")))
+            .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::danger()).child(format!("−{removed}")))
             .child(div().flex_1())
-            .child(ui::icon_button("de-stage", "plus").debug_selector(|| "de-stage".into()).tooltip(ui::tooltip("Stage the change at the cursor, or the selected lines")).on_click(cx.listener(|v, _, _, cx| v.stage_part(cx))))
-            .child(ui::icon_button("de-discard", "discard").debug_selector(|| "de-discard".into()).tooltip(ui::tooltip("Discard the change at the cursor, or the selected lines (⌘Z undoes)")).on_click(cx.listener(|v, _, _, cx| v.discard_part(cx))))
-            .child(ui::icon_button("de-prev", "arrow-up").on_click(cx.listener(|v, _, w, cx| v.step(false, w, cx))))
-            .child(ui::icon_button("de-next", "arrow-down").on_click(cx.listener(|v, _, w, cx| v.step(true, w, cx))))
             .child(
-                ui::icon_button("de-changes-only", if changes_only { "unfold-changes" } else { "fold-changes" })
-                    .debug_selector(|| "de-changes-only".into())
-                    .tooltip(ui::tooltip(if changes_only { "Show the whole file" } else { "Show only the changes" }))
-                    .when(changes_only, |b| b.bg(theme::selected()))
-                    .on_click(cx.listener(|v, _, _, cx| v.toggle_changes_only(cx))),
-            )
-            .when(!one_sided, |d| d.child(ui::icon_button("de-inline", if self.inline { "split" } else { "inline" }).debug_selector(|| "de-inline".into()).tooltip(ui::tooltip(if self.inline { "Show side by side" } else { "Show in one column" })).on_click(cx.listener(|v, _, _, cx| v.toggle_inline(cx)))))
-            .child(
-                ui::icon_button("de-blame", "blame")
-                    .tooltip(ui::tooltip("Blame: who wrote each line, on both sides"))
-                    .when(blame_on, |b| b.bg(theme::selected()))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        let on = !v.right.read(cx).blame_gutter;
-                        v.set_blame(on, cx);
-                        cx.emit(Request::BlameShown(on));
-                    })),
-            )
-            .child(ui::icon_button("de-history", "history").debug_selector(|| "de-history".into()).tooltip(ui::tooltip("This file's history")).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::FileHistory(v.root.join(&v.spec.path))))))
-            .child(ui::icon_button("de-open", "open").tooltip(ui::tooltip("Open the file")).on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(Request::OpenFile { path: path.clone(), line: None, preview: false });
-            })));
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .max_w_full()
+                    .items_center()
+                    .gap(ui::px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui::px(2.))
+                            .child(ui::icon_button("de-prev", "arrow-up").tooltip(ui::tooltip("Previous change (⇧F7)")).on_click(cx.listener(|v, _, w, cx| v.step(false, w, cx))))
+                            .child(ui::icon_button("de-next", "arrow-down").tooltip(ui::tooltip("Next change (F7)")).on_click(cx.listener(|v, _, w, cx| v.step(true, w, cx)))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui::px(2.))
+                            .child(
+                                ui::icon_toggle("de-changes-only", if changes_only { "unfold-changes" } else { "fold-changes" }, changes_only)
+                                    .debug_selector(|| "de-changes-only".into())
+                                    .tooltip(ui::tooltip(if changes_only { "Show the whole file" } else { "Show only the changes" }))
+                                    .on_click(cx.listener(|v, _, _, cx| v.toggle_changes_only(cx))),
+                            )
+                            .when(!one_sided, |d| d.child(ui::icon_toggle("de-inline", if self.inline { "split" } else { "inline" }, self.inline).debug_selector(|| "de-inline".into()).tooltip(ui::tooltip(if self.inline { "Show side by side (⌘K I)" } else { "Show in one column (⌘K I)" })).on_click(cx.listener(|v, _, _, cx| v.toggle_inline(cx)))))
+                            .child(
+                                ui::icon_toggle("de-spaces", "space", spaces_ignored)
+                                    .debug_selector(|| "de-spaces".into())
+                                    .tooltip(ui::tooltip(if spaces_ignored { "Show changes in spaces too (⌘K S)" } else { "Ignore changes in spaces (⌘K S)" }))
+                                    .on_click(cx.listener(|v, _, _, cx| v.toggle_spaces(cx))),
+                            )
+                            .child(
+                                ui::icon_toggle("de-blame", "blame", blame_on)
+                                    .tooltip(ui::tooltip("Blame: who wrote each line, on both sides"))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        let on = !v.right.read(cx).blame_gutter;
+                                        v.set_blame(on, cx);
+                                        cx.emit(Request::BlameShown(on));
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui::px(2.))
+                            .child(ui::icon_button("de-stage", "plus").debug_selector(|| "de-stage".into()).tooltip(ui::tooltip("Stage the change at the cursor, or the selected lines (⌥⌘Y)")).on_click(cx.listener(|v, _, _, cx| v.stage_part(cx))))
+                            .child(ui::icon_button("de-discard", "discard").debug_selector(|| "de-discard".into()).tooltip(ui::tooltip("Discard the change at the cursor, or the selected lines (⌥⌘Z; ⌘Z undoes)")).on_click(cx.listener(|v, _, _, cx| v.discard_part(cx))))
+                            .child(ui::icon_button("de-history", "history").debug_selector(|| "de-history".into()).tooltip(ui::tooltip("This file's history")).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::FileHistory(v.root.join(&v.spec.path))))))
+                            .child(ui::icon_button("de-open", "open").tooltip(ui::tooltip("Open the file")).on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(Request::OpenFile { path: path.clone(), line: None, preview: false });
+                            }))),
+                    )
+                    .child(crate::diff_view::mark_reviewed_button("de-mark-reviewed").on_click(cx.listener(|v, _, _, cx| {
+                        cx.emit(Request::MarkReviewed { root: v.root.clone(), path: v.spec.path.clone() });
+                    }))),
+            );
 
         div()
             .key_context("DiffEdit")
             .on_action(cx.listener(|v, _: &NextChange, w, cx| v.step(true, w, cx)))
             .on_action(cx.listener(|v, _: &PrevChange, w, cx| v.step(false, w, cx)))
+            .on_action(cx.listener(|v, _: &StageChange, w, cx| {
+                v.stage_part(cx);
+                v.step(true, w, cx);
+            }))
+            .on_action(cx.listener(|v, _: &DiscardChange, _, cx| v.discard_part(cx)))
             .on_action(cx.listener(|v, _: &ToggleInlineDiff, _, cx| v.toggle_inline(cx)))
+            .on_action(cx.listener(|v, _: &ToggleSpacesEdit, _, cx| v.toggle_spaces(cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -314,20 +361,11 @@ impl Render for DiffEditView {
                     .when(!self.inline, |d| {
                         d.child(div().flex_none().w(relative(self.split)).min_w_0().h_full().child(self.left.clone())).child(
                             // Drag to resize old vs new.
-                            div()
-                                .id("de-divider")
-                                .flex()
-                                .flex_none()
-                                .justify_center()
-                                .w(px(5.))
-                                .h_full()
-                                .cursor(CursorStyle::ResizeLeftRight)
-                                .hover(|s| s.bg(theme::frame_focused().opacity(0.35)))
+                            ui::splitter("de-divider", true, self.dragging_split)
                                 .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| {
                                     v.dragging_split = true;
                                     cx.stop_propagation();
-                                }))
-                                .child(div().w(px(1.)).h_full().bg(theme::border())),
+                                })),
                         )
                     })
                     .child(div().flex_1().min_w_0().h_full().child(self.right.clone()))

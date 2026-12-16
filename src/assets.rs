@@ -15,6 +15,8 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "db-postgres" => r#"<mask id="pg"><rect width="16" height="16" fill="white" stroke="none"/><g stroke="black" stroke-width="0.85" fill="none" stroke-linecap="round"><path d="M5.3 3.1C4.1 5 4 8 5.5 10.7"/><path d="M10.7 3.1C11.9 5 12 8 10.5 10.7"/></g><circle cx="6.4" cy="6.3" r="0.7" fill="black" stroke="none"/><circle cx="9.6" cy="6.3" r="0.7" fill="black" stroke="none"/></mask><g mask="url(#pg)" fill="black" stroke="none"><path d="M6.6 2.4C3.9 1.5 1.1 2.3 0.9 5 0.7 7.7 1.9 10.5 3.4 11.8 4.3 12.5 5.2 11.9 5.4 10.8L5.8 4Z"/><path d="M9.4 2.4C12.1 1.5 14.9 2.3 15.1 5 15.3 7.7 14.1 10.5 12.6 11.8 11.7 12.5 10.8 11.9 10.6 10.8L10.2 4Z"/><path d="M8 1.7C11 1.7 12.5 3.9 12.3 6.8 12.1 9.1 11 10.6 9.7 11.3L9.5 14.3C9.4 15.3 6.6 15.3 6.5 14.3L6.3 11.3C5 10.6 3.9 9.1 3.7 6.8 3.5 3.9 5 1.7 8 1.7Z"/></g>"#,
         "db-sqlserver" => r#"<path fill="black" stroke="none" fill-rule="evenodd" d="M8 1.5c3 0 5.5.9 5.5 2.2v8.6c0 1.3-2.5 2.2-5.5 2.2s-5.5-.9-5.5-2.2V3.7C2.5 2.4 5 1.5 8 1.5zM2.5 6c.9 1 3 1.6 5.5 1.6s4.6-.6 5.5-1.6v1.1c-.9 1-3 1.6-5.5 1.6S3.4 8.1 2.5 7.1zM2.5 9.4c.9 1 3 1.6 5.5 1.6s4.6-.6 5.5-1.6v1.1c-.9 1-3 1.6-5.5 1.6s-4.6-.6-5.5-1.6z"/>"#,
         "db-mongodb" => r#"<path fill="black" stroke="none" fill-rule="evenodd" d="M8 .6c.4 1.3 1.3 2.1 2.3 3.2 1.4 1.5 2.1 3.3 1.9 5.3-.2 2.4-1.7 4.1-3.3 4.9-.3.2-.5.5-.5.9V16h-.8v-1.1c0-.4-.2-.7-.5-.9C5.5 13.2 4 11.5 3.8 9.1 3.6 7.1 4.3 5.3 5.7 3.8 6.7 2.7 7.6 1.9 8 .6zM7.75 4.2h.5v9.2h-.5z"/>"#,
+        "db-mysql" => r#"<path fill="black" stroke="none" fill-rule="evenodd" d="M1.5 13.5c1.6-4.7 3.2-7.4 4.4-8 1-.5 1.3.7 2 .7s1.3-1.4 3-.2c1.1.8 2.1 3.2 3.6 7.5h-1.7c-.5-1.6-1.2-3.2-2-4-.4 1.6-.9 2.8-1.6 3.6l-.5-.5c.6-.9.9-2.1 1-3.6-.6.5-1.2 1.6-1.6 3.1-.4 1.5-.9 1.6-1.5 1.4.3-1.5.6-2.7.9-3.6-.9.9-1.9 2.6-2.8 5z"/>"#,
+        "db-sqlite" => r#"<path fill="black" stroke="none" fill-rule="evenodd" d="M3 2.2h6.5c1.2 0 2 .7 2.2 1.8l1.3 8.3c.1.5-.3 1-.9 1H5.5c-.8 0-1.4-.5-1.6-1.3zM5.2 4.3l.5 6.6c.8.5 2 .5 3 .1L8.2 5c-.7.3-1.9.1-3 0z"/>"#,
         "db-redis" => r#"<path fill="black" stroke="none" fill-rule="evenodd" d="M8 1.6l6 2.5L8 6.6 2 4.1zM2 6.6l6 2.5 6-2.5v1.7L8 10.8 2 8.3zM2 10.4l6 2.5 6-2.5v1.7L8 14.6 2 12.1z"/>"#,
         "db-rabbitmq" => r#"<path fill="black" stroke="none" fill-rule="evenodd" d="M2.5 1.5h2.7v5.2h1.5V1.5h2.7v5.2h3.1c.8 0 1.5.7 1.5 1.5v5.3c0 .8-.7 1.5-1.5 1.5H4c-.8 0-1.5-.7-1.5-1.5zM10.3 9.2h2.1v2.1h-2.1z"/>"#,
         // The API section: "API" in a rounded badge.
@@ -23,6 +25,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "panel" => r#"<rect x="1.8" y="2.5" width="12.4" height="11" rx="1.5"/><path d="M1.8 9.5h12.4"/>"#,
         "play" => r#"<path d="M4.5 2.8v10.4L13 8z"/>"#,
         "clock" => r#"<circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/>"#,
+        "link" => r#"<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.3-2.3a2.6 2.6 0 0 0-3.7-3.7l-1 1"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.2 9.1a2.6 2.6 0 0 0 3.7 3.7l1-1"/>"#,
         "globe" => r#"<circle cx="8" cy="8" r="6"/><path d="M2 8h12"/><path d="M8 2c1.7 1.7 2.5 3.7 2.5 6S9.7 12.3 8 14c-1.7-1.7-2.5-3.7-2.5-6S6.3 3.7 8 2z"/>"#,
         "cookie" => r#"<path d="M13.8 8.6A5.9 5.9 0 1 1 7.4 2.2a2 2 0 0 0 2.4 2.4 2 2 0 0 0 2.4 2.4 2 2 0 0 0 1.6 1.6z"/><circle cx="5.6" cy="7" r=".5"/><circle cx="8" cy="10.5" r=".5"/><circle cx="5.5" cy="10.8" r=".4"/>"#,
         "lock" => r#"<rect x="3" y="7" width="10" height="7" rx="1.2"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/>"#,
@@ -47,6 +50,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "paperclip" => r#"<path d="M13 7.5l-5.2 5.2a3 3 0 0 1-4.3-4.3l5.6-5.6a2 2 0 0 1 2.9 2.9L6.4 11.3a1 1 0 0 1-1.4-1.4l4.8-4.8"/>"#,
         "send" => r#"<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>"#,
         "stop-filled" => r#"<rect x="4" y="4" width="8" height="8" rx="1.2" fill="black"/>"#,
+        "outline" => r#"<path d="M2.5 4h11M5.5 8h8M5.5 12h8"/>"#,
         "minus" => r#"<path d="M3 8h10"/>"#,
         "discard" => r#"<path d="M5 2.5L2 5.5l3 3"/><path d="M2 5.5h7.5a3.5 3.5 0 0 1 0 7H6"/>"#,
         "open" => r#"<path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/><path d="M6 10l3-3M7 7h2v2"/>"#,
@@ -90,6 +94,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "list-tree" => r#"<path d="M2.5 3h4M5 6.5h4M5 10h4M5 13.5h4M3.5 3v10.5M3.5 6.5H5M3.5 10H5M3.5 13.5H5"/><path d="M10.5 6.5h3M10.5 10h3M10.5 13.5h3"/>"#,
         "grip" => r#"<path d="M5.5 3.5v.01M10.5 3.5v.01M5.5 8v.01M10.5 8v.01M5.5 12.5v.01M10.5 12.5v.01" stroke-width="2.2"/>"#,
         // Lines folding toward a middle line: hide the unchanged parts; apart: show them again.
+        "space" => r#"<path d="M3 6.5v3.5h10V6.5"/>"#,
         "fold-changes" => r#"<path d="M2.5 8h11"/><path d="M5.5 2.5L8 5l2.5-2.5M5.5 13.5L8 11l2.5 2.5"/>"#,
         "unfold-changes" => r#"<path d="M2.5 8h11"/><path d="M5.5 5L8 2.5 10.5 5M5.5 11L8 13.5l2.5-2.5"/>"#,
         "list-flat" => r#"<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>"#,
@@ -101,9 +106,6 @@ fn icon_body(name: &str) -> Option<&'static str> {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some(hex) = path.strip_prefix("vtext/").and_then(|p| p.strip_suffix(".svg")) {
-            return Ok(vtext_svg(hex).map(|s| Cow::Owned(s.into_bytes())));
-        }
         let name = path
             .strip_prefix("icons/")
             .and_then(|p| p.strip_suffix(".svg"))
@@ -117,31 +119,6 @@ impl AssetSource for Assets {
     }
 }
 
-/// Text written downwards (turned a quarter clockwise), drawn as an SVG: GPUI can't turn
-/// text, but its SVGs draw text with the system's fonts. Size it with [`vtext_size`].
-pub fn vtext_path(text: &str) -> SharedString {
-    let hex: String = text.bytes().map(|b| format!("{b:02x}")).collect();
-    format!("vtext/{hex}.svg").into()
-}
-
-const VTEXT_PX: f32 = 11.;
-
-/// (width, height) of [`vtext_path`]'s drawing, at 11 px Menlo.
-pub fn vtext_size(text: &str) -> (f32, f32) {
-    (VTEXT_PX * 1.25, text.chars().count() as f32 * VTEXT_PX * 0.602 + 2.)
-}
-
-fn vtext_svg(hex: &str) -> Option<String> {
-    let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
-    let text = String::from_utf8(bytes).ok()?;
-    let (w, h) = vtext_size(&text);
-    let esc = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    Some(format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><text transform="translate({x} 1) rotate(90)" font-family="Menlo" font-size="{VTEXT_PX}" fill="black" xml:space="preserve">{esc}</text></svg>"#,
-        x = VTEXT_PX * 0.3
-    ))
-}
-
 pub fn icon_path(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
 }
@@ -149,17 +126,6 @@ pub fn icon_path(name: &str) -> SharedString {
 #[cfg(test)]
 mod tests {
     use gpui::AssetSource;
-
-    #[test]
-    fn downward_text_draws_with_a_system_font() {
-        let svg = super::Assets.load(&super::vtext_path("Main & <db>")).unwrap().unwrap();
-        let mut opt = usvg::Options::default();
-        opt.fontdb_mut().load_system_fonts();
-        let tree = usvg::Tree::from_data(&svg, &opt).unwrap();
-        assert!(tree.root().has_children(), "the name is drawn");
-        let (w, h) = super::vtext_size("Main & <db>");
-        assert!(h > w * 3., "taller than wide");
-    }
 
     #[test]
     fn every_database_type_has_its_icon() {

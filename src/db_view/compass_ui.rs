@@ -8,7 +8,8 @@ use crate::request::Request;
 use crate::theme;
 use crate::ui::{self, px};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, FontWeight, SharedString, Subscription, Task, Window, deferred, div};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui::{App, Context, Entity, FontWeight, SharedString, Subscription, Task, Window, div};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -35,7 +36,6 @@ pub(super) struct Compass {
     skip: Entity<Editor>,
     limit: Entity<Editor>,
     pub(super) options: bool,
-    pub(super) history: bool,
     bar_error: Option<String>,
     pub(super) explain: Option<Result<compass::Explain, String>>,
     explain_raw: bool,
@@ -116,7 +116,6 @@ impl Compass {
             skip,
             limit,
             options: false,
-            history: false,
             bar_error: None,
             explain: None,
             explain_raw: false,
@@ -300,7 +299,6 @@ impl DbView {
         let Body::Data(d) = &mut self.body else { return };
         let Some(c) = d.compass.as_deref_mut() else { return };
         let q = c.query(cx);
-        c.history = false;
         c.explain = None;
         if let Err(e) = compass::check(&q) {
             c.bar_error = Some(e);
@@ -369,6 +367,10 @@ impl DbView {
             c.agg_error = Some("A pipeline is an array of stages: [ { $match: {…} }, { $group: {…} } ]".into());
             return cx.notify();
         }
+        if conn.read_only && let Some(what) = super::destructive(crate::db::Kind::MongoDb, &text) {
+            c.agg_error = Some(format!("{} is read-only: this writes.\n{what}", conn.title()));
+            return cx.notify();
+        }
         if !confirmed && let Some(what) = super::destructive(crate::db::Kind::MongoDb, &text) {
             let weak = cx.entity().downgrade();
             return super::confirm_destructive(&what, &format!("{db}.{coll}"), weak, |v, cx| v.run_pipeline_checked(true, cx), cx);
@@ -434,7 +436,7 @@ impl DbView {
         let Some((conn, db, coll)) = self.target() else { return };
         let Some(c) = self.compass_mut() else { return };
         let (keys, options) = (c.idx_keys.read(cx).text(), c.idx_options.read(cx).text());
-        let work = engine::run(engine::mongo(conn, move |cl| async move { compass::create_index(&cl, &db, &coll, &keys, &options).await }));
+        let work = engine::run(engine::mongo_write(conn, move |cl| async move { compass::create_index(&cl, &db, &coll, &keys, &options).await }));
         c.idx_status = Some(Ok("Creating…".into()));
         c.idx_task = Some(cx.spawn(async move |this, cx| {
             let r = work.await;
@@ -474,7 +476,7 @@ impl DbView {
                 let Some(v) = weak.upgrade() else { return };
                 v.update(cx, |v, cx| {
                     let shown = name.clone();
-                    let work = engine::run(engine::mongo(conn, move |cl| async move { compass::drop_index(&cl, &db, &coll, &name).await }));
+                    let work = engine::run(engine::mongo_write(conn, move |cl| async move { compass::drop_index(&cl, &db, &coll, &name).await }));
                     if let Some(c) = v.compass_mut() {
                         c.idx_task = Some(cx.spawn(async move |this, cx| {
                             let r = work.await;
@@ -522,7 +524,7 @@ impl DbView {
         let Some(c) = self.compass_mut() else { return };
         let val = compass::Validation { validator: c.validator.read(cx).text(), level: c.level.clone(), action: c.action.clone() };
         c.val_status = Some(Ok("Updating…".into()));
-        let work = engine::run(engine::mongo(conn, move |cl| async move { compass::set_validation(&cl, &db, &coll, &val).await }));
+        let work = engine::run(engine::mongo_write(conn, move |cl| async move { compass::set_validation(&cl, &db, &coll, &val).await }));
         c.val_task = Some(cx.spawn(async move |this, cx| {
             let r = work.await;
             this.update(cx, |v, cx| {
@@ -617,27 +619,19 @@ impl DbView {
 
     // ------------------------------------------------------------ drawing
 
-    /// The tabs across the top: Documents (with the count), Aggregations, Schema, Indexes, Validation, and the shell.
-    pub(super) fn render_compass_tabs(&self, d: &Data, c: &Compass, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// The views of a collection, as a segmented control: Documents (with the count), Aggregations,
+    /// Schema, Indexes, Validation, and the shell.
+    pub(super) fn compass_views(&self, d: &Data, c: &Compass, cx: &mut Context<Self>) -> gpui::Div {
         let total = match &d.page {
             Some(Ok(p)) => p.total,
             _ => None,
         };
         let n_indexes = c.indexes.as_ref().and_then(|r| r.as_ref().ok()).map(|l| l.len() as u64);
         let tab = |id: &'static str, text: &'static str, badge: Option<u64>, on: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
+            ui::segment(id, text, on)
                 .debug_selector(move || id.to_string())
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(14.))
-                .h_full()
-                .cursor_pointer()
-                .when(on, |d| d.border_b_2().border_color(theme::accent()).text_color(theme::fg_bright()).font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(theme::fg_dim()).hover(|s| s.text_color(theme::fg())))
-                .child(text)
-                .when_some(badge, |d, n| d.child(div().px(px(6.)).rounded(px(8.)).bg(theme::bg_input()).border_1().border_color(theme::border_input()).text_size(px(11.)).text_color(theme::fg()).child(db::short_count(n))))
+                .gap(px(4.))
+                .when_some(badge, |d, n| d.child(ui::count(db::short_count(n))))
                 .on_click(cx.listener(move |v, _, window, cx| {
                     let t = match id {
                         "db-tab-aggregations" => CTab::Aggregations,
@@ -650,35 +644,15 @@ impl DbView {
                 }))
         };
         let data = d.inner == Inner::DataView;
-        div()
-            .id("db-compass-tabs")
-            // Narrower than the tabs: they scroll sideways instead of being cut off.
-            .overflow_x_scroll()
-            .flex()
-            .flex_none()
-            .h(px(36.))
-            .px(px(8.))
-            .border_b_1()
-            .border_color(theme::border())
-            .text_size(px(13.))
+        ui::segmented()
             .child(tab("db-tab-data", "Documents", total, data && c.tab == CTab::Documents, cx))
             .child(tab("db-tab-aggregations", "Aggregations", None, data && c.tab == CTab::Aggregations, cx))
             .child(tab("db-tab-schema", "Schema", None, data && c.tab == CTab::Schema, cx))
             .child(tab("db-tab-indexes", "Indexes", n_indexes, data && c.tab == CTab::Indexes, cx))
             .child(tab("db-tab-validation", "Validation", None, data && c.tab == CTab::Validation, cx))
-            .child(div().flex_1())
             .child(
-                div()
-                    .id("db-tab-query")
+                ui::segment("db-tab-query", "Shell", !data)
                     .debug_selector(|| "db-tab-query".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(14.))
-                    .h_full()
-                    .cursor_pointer()
-                    .when(!data, |d| d.border_b_2().border_color(theme::accent()).text_color(theme::fg_bright()))
-                    .when(data, |d| d.text_color(theme::fg_dim()).hover(|s| s.text_color(theme::fg())))
                     .tooltip(ui::tooltip("mongosh-style commands: db.coll.find(…), updateMany, runCommand…"))
                     .on_click(cx.listener(|v, _, window, cx| {
                         if let Body::Data(d) = &mut v.body {
@@ -686,121 +660,48 @@ impl DbView {
                             window.focus(&d.query.read(cx).focus_target(cx), cx);
                         }
                         cx.notify();
-                    }))
-                    .child(ui::small_icon("terminal", if data { theme::fg_dim() } else { theme::accent() }))
-                    .child("Shell"),
+                    })),
             )
     }
 
-    /// The query bar: history, filter, Explain · Reset · Find · Options, and the options when open.
-    pub(super) fn render_query_bar(&self, c: &Compass, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let field = |e: &Entity<Editor>| div().flex_1().min_w_0().h(px(28.)).px(px(8.)).flex().items_center().rounded(px(4.)).bg(theme::bg_input()).border_1().border_color(theme::border_input()).font_family(theme::MONO_FONT).child(e.clone());
-        let label = |t: &'static str| div().w(px(92.)).flex_none().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg()).child(t);
-        let small = |t: &'static str| div().flex_none().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg()).child(t);
-        let history: Vec<Recent> = if c.history {
-            let Body::Data(d) = &self.body else { return div().into_any_element() };
-            let [db, coll] = d.path.as_slice() else { return div().into_any_element() };
-            read_history().into_iter().filter(|r| r.conn == d.conn.id && &r.db == db && &r.coll == coll).collect()
+    /// The queries found before on this collection, where the history button was clicked.
+    fn open_recent(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let Body::Data(d) = &self.body else { return };
+        let [db, coll] = d.path.as_slice() else { return };
+        let (conn, db, coll) = (d.conn.id.clone(), db.clone(), coll.clone());
+        let recent: Vec<Recent> = read_history().into_iter().filter(|r| r.conn == conn && r.db == db && r.coll == coll).collect();
+        let mut items: Vec<_> = if recent.is_empty() {
+            vec![ui::pop_title("No recent queries on this collection yet")]
         } else {
-            Vec::new()
-        };
-        let history_menu = c.history.then(|| {
-            let rows: Vec<gpui::AnyElement> = if history.is_empty() {
-                vec![div().px(px(12.)).py(px(8.)).text_color(theme::fg_muted()).child("No recent queries on this collection yet").into_any_element()]
-            } else {
-                history
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, r)| {
-                        let q = r.q.clone();
-                        div()
-                            .id(("db-recent", i))
-                            .debug_selector(move || format!("db-recent-{i}"))
-                            .px(px(12.))
-                            .py(px(6.))
-                            .font_family(theme::MONO_FONT)
-                            .text_size(px(12.))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if let Some(c) = v.compass_mut() {
-                                    c.fill(&q, cx);
-                                    c.options |= [&q.project, &q.sort, &q.collation, &q.hint, &q.max_time_ms, &q.skip, &q.limit].iter().any(|f| !f.trim().is_empty());
-                                }
-                                v.find(cx);
-                            }))
-                            .child(summary(&r.q))
-                            .into_any_element()
+            recent
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    ui::pop_item(summary(&r.q), "", move |v: &mut Self, _, cx| {
+                        if let Some(c) = v.compass_mut() {
+                            c.fill(&r.q, cx);
+                            c.options |= [&r.q.project, &r.q.sort, &r.q.collation, &r.q.hint, &r.q.max_time_ms, &r.q.skip, &r.q.limit].iter().any(|f| !f.trim().is_empty());
+                        }
+                        v.find(cx);
                     })
-                    .collect()
-            };
-            deferred(
-                div()
-                    .id("db-history")
-                    .debug_selector(|| "db-history".into())
-                    .absolute()
-                    .top(px(40.))
-                    .left(px(8.))
-                    .w(px(520.))
-                    .max_w(gpui::relative(0.96))
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
-                    .py(px(4.))
-                    .rounded(px(5.))
-                    .bg(theme::bg_popup())
-                    .border_1()
-                    .border_color(theme::border_input())
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .px(px(12.))
-                            .py(px(4.))
-                            .text_size(px(11.))
-                            .text_color(theme::fg_muted())
-                            .child(div().flex_1().child("RECENT"))
-                            .child(
-                                div()
-                                    .id("db-history-clear")
-                                    .debug_selector(|| "db-history-clear".into())
-                                    .px(px(6.))
-                                    .rounded(px(3.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme::hover()).text_color(theme::fg()))
-                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|v, _, _, cx| {
-                                        if let Body::Data(d) = &v.body
-                                            && let [db, coll] = d.path.as_slice()
-                                        {
-                                            forget_history(&d.conn.id, db, coll);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("Clear"),
-                            ),
-                    )
-                    .children(rows),
-            )
-            .with_priority(1)
-        });
-        let link = |id: &'static str, text: String| {
-            div().id(id).debug_selector(move || id.to_string()).flex().items_center().gap(px(4.)).px(px(6.)).h(px(26.)).cursor_pointer().text_size(px(12.)).text_color(theme::accent()).hover(|s| s.text_color(theme::accent_hover())).child(text)
+                    .map(|it| it.sel(format!("db-recent-{i}")))
+                })
+                .collect()
         };
+        items.extend([None, ui::pop_danger("Clear", move |_: &mut Self, _, _| forget_history(&conn, &db, &coll)).map(|i| i.sel("db-history-clear"))]);
+        self.menu = Some(ui::PopMenu::new(at, items));
+    }
+
+    /// The query bar: history, filter, Explain · Reset · Find · Options, and the options when open.
+    pub(super) fn render_query_bar(&self, c: &Compass, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let foc = [&c.filter, &c.project, &c.max_time, &c.sort, &c.skip, &c.limit, &c.collation, &c.hint].map(|e| super::has_focus(e, window, cx));
+        let field = |i: usize, e: &Entity<Editor>| ui::field(e.clone(), foc[i]).flex_1().min_w_0().font_family(theme::mono_font());
+        let label = |t: &'static str| ui::label(t).w(px(92.));
+        let small = |t: &'static str| ui::label(t);
         div()
-            .relative()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme::border_input())
-            .bg(theme::bg_side())
             // Narrow: the buttons go under the filter rather than off the edge.
             .child(
                 div()
@@ -809,38 +710,31 @@ impl DbView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div()
-                            .id("db-history-button")
+                        ui::button("db-history-button", "", Some("history"), ui::Btn::Ghost)
                             .debug_selector(|| "db-history-button".into())
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .h(px(28.))
                             .px(px(6.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
+                            .gap(px(2.))
                             .tooltip(ui::tooltip("Recent queries"))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                if let Some(c) = v.compass_mut() {
-                                    c.history = !c.history;
-                                }
+                            .on_click(cx.listener(|v, ev: &gpui::ClickEvent, _, cx| {
+                                v.open_recent(ev.position());
                                 cx.notify();
                             }))
-                            .child(ui::small_icon("history", theme::fg()))
-                            .child(ui::small_icon("chevron-down", theme::fg_dim())),
+                            .child(ui::small_icon("chevron-down", theme::fg_dim()).size(px(12.))),
                     )
-                    .child(field(&c.filter).min_w(px(160.)).debug_selector(|| "db-filter".into()))
+                    .child(field(0, &c.filter).min_w(px(160.)).debug_selector(|| "db-filter".into()))
                     .child(button("db-explain", "Explain", None, false).on_click(cx.listener(|v, _, _, cx| v.explain(cx))))
                     .child(button("db-reset", "Reset", None, false).on_click(cx.listener(|v, _, _, cx| v.reset_bar(cx))))
                     .child(button("db-find", "Find", None, true).on_click(cx.listener(|v, _, _, cx| v.find(cx))))
-                    .child(link("db-options", format!("Options {}", if c.options { "▾" } else { "▸" })).on_click(cx.listener(|v, _, _, cx| {
-                        if let Some(c) = v.compass_mut() {
-                            c.options = !c.options;
-                        }
-                        cx.notify();
-                    }))),
+                    .child(
+                        ui::button("db-options", format!("Options {}", if c.options { "▾" } else { "▸" }), None, ui::Btn::Ghost)
+                            .debug_selector(|| "db-options".into())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if let Some(c) = v.compass_mut() {
+                                    c.options = !c.options;
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
             .when(c.options, |el| {
                 el.child(
@@ -850,14 +744,13 @@ impl DbView {
                         .flex_col()
                         .gap(px(8.))
                         .pl(px(8.))
-                        .child(div().flex().items_center().gap(px(12.)).child(label("Project")).child(field(&c.project)).child(small("Max Time MS")).child(field(&c.max_time).flex_none().w(px(150.))))
-                        .child(div().flex().items_center().gap(px(12.)).child(label("Sort")).child(field(&c.sort)).child(small("Skip")).child(field(&c.skip).flex_none().w(px(80.))).child(small("Limit")).child(field(&c.limit).flex_none().w(px(80.))))
-                        .child(div().flex().items_center().gap(px(12.)).child(label("Collation")).child(field(&c.collation)).child(div().w(px(150.) + px(100.))))
-                        .child(div().flex().items_center().gap(px(12.)).child(label("Index Hint")).child(field(&c.hint)).child(div().w(px(150.) + px(100.)))),
+                        .child(div().flex().items_center().gap(px(12.)).child(label("Project")).child(field(1, &c.project)).child(small("Max Time MS")).child(field(2, &c.max_time).flex_none().w(px(150.))))
+                        .child(div().flex().items_center().gap(px(12.)).child(label("Sort")).child(field(3, &c.sort)).child(small("Skip")).child(field(4, &c.skip).flex_none().w(px(80.))).child(small("Limit")).child(field(5, &c.limit).flex_none().w(px(80.))))
+                        .child(div().flex().items_center().gap(px(12.)).child(label("Collation")).child(field(6, &c.collation)).child(div().w(px(150.) + px(100.))))
+                        .child(div().flex().items_center().gap(px(12.)).child(label("Index Hint")).child(field(7, &c.hint)).child(div().w(px(150.) + px(100.)))),
                 )
             })
-            .when_some(c.bar_error.clone(), |el, e| el.child(div().debug_selector(|| "db-bar-error".into()).px(px(4.)).text_size(px(12.)).text_color(theme::git_deleted()).child(e)))
-            .children(history_menu)
+            .when_some(c.bar_error.clone(), |el, e| el.child(error_box(e).debug_selector(|| "db-bar-error".into())))
             .into_any_element()
     }
 
@@ -868,7 +761,7 @@ impl DbView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(div().flex_1().text_size(px(15.)).text_color(theme::fg_bright()).child("Explain Plan"))
+            .child(div().flex_1().text_size(theme::text_xl()).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child("Explain Plan"))
             .when(r.is_ok(), |d| {
                 d.child(button("db-explain-raw", if c.explain_raw { "Visual Tree" } else { "Raw Output" }, None, false).on_click(cx.listener(|v, _, _, cx| {
                     if let Some(c) = v.compass_mut() {
@@ -877,45 +770,45 @@ impl DbView {
                     cx.notify();
                 })))
             })
-            .child(button("db-explain-close", "Close", Some("close"), false).on_click(cx.listener(|v, _, _, cx| {
+            .child(ui::button("db-explain-close", "Close", Some("close"), ui::Btn::Ghost).debug_selector(|| "db-explain-close".into()).on_click(cx.listener(|v, _, _, cx| {
                 if let Some(c) = v.compass_mut() {
                     c.explain = None;
                 }
                 cx.notify();
             })));
         let body: gpui::AnyElement = match r {
-            Err(e) => div().text_color(theme::git_deleted()).child(e.clone()).into_any_element(),
-            Ok(e) if c.explain_raw => div().font_family(theme::MONO_FONT).text_size(px(12.)).children(e.raw.text(db::TextStyle::Json).lines().map(|l| div().whitespace_nowrap().child(l.replace(' ', "\u{a0}")))).into_any_element(),
+            Err(e) => error_box(e.clone()).into_any_element(),
+            Ok(e) if c.explain_raw => div().font_family(theme::mono_font()).text_size(theme::text_md()).children(e.raw.text(db::TextStyle::Json).lines().map(|l| div().whitespace_nowrap().child(l.replace(' ', "\u{a0}")))).into_any_element(),
             Ok(e) => {
                 let stat = |label: &'static str, n: i64| {
-                    div().flex().flex_col().gap(px(2.)).px(px(14.)).py(px(10.)).rounded(px(6.)).border_1().border_color(theme::border_input()).bg(theme::bg_side()).child(div().text_size(px(20.)).text_color(theme::fg_bright()).child(super::group_digits(n.max(0) as u64))).child(div().text_size(px(12.)).text_color(theme::fg_dim()).child(label))
+                    ui::card().gap(px(2.)).p(px(12.)).child(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(label)).child(div().text_size(theme::text_xl()).text_color(theme::fg()).child(super::group_digits(n.max(0) as u64)))
                 };
                 let verdict = match e.indexes.as_slice() {
-                    [] => ("No index available for this query (it scanned the collection)".to_string(), theme::git_modified()),
-                    list => (format!("Query used the index {}", list.join(", ")), theme::git_added()),
+                    [] => ("No index available for this query (it scanned the collection)".to_string(), theme::warning()),
+                    list => (format!("Query used the index {}", list.join(", ")), theme::success()),
                 };
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(div().flex().gap(px(10.)).flex_wrap().child(stat("Documents returned", e.returned)).child(stat("Index keys examined", e.keys_examined)).child(stat("Documents examined", e.docs_examined)).child(stat("Execution time (ms)", e.ms)))
-                    .child(div().debug_selector(|| "db-explain-verdict".into()).text_color(verdict.1).child(verdict.0))
-                    .when(e.in_memory_sort, |d| d.child(div().text_color(theme::git_modified()).child("Sorted in memory: no index gave the order")))
-                    .child(div().text_size(px(12.)).text_color(theme::fg_dim()).child("WINNING PLAN"))
-                    .child(div().flex().flex_col().gap(px(4.)).font_family(theme::MONO_FONT).text_size(px(12.5)).children(e.stages.iter().enumerate().map(|(i, s)| {
-                        div().flex().items_center().gap(px(6.)).pl(px(i as f32 * 18.)).child(div().text_color(theme::fg_muted()).child(if i == 0 { "●" } else { "└" })).child(div().px(px(8.)).py(px(2.)).rounded(px(4.)).bg(theme::bg_side()).border_1().border_color(theme::border_input()).text_color(theme::fg_bright()).child(s.clone()))
+                    .child(div().flex().gap(px(8.)).flex_wrap().child(stat("Documents returned", e.returned)).child(stat("Index keys examined", e.keys_examined)).child(stat("Documents examined", e.docs_examined)).child(stat("Execution time (ms)", e.ms)))
+                    .child(div().debug_selector(|| "db-explain-verdict".into()).flex().items_center().gap(px(6.)).child(div().flex_none().size(px(6.)).rounded_full().bg(verdict.1)).child(verdict.0))
+                    .when(e.in_memory_sort, |d| d.child(div().flex().items_center().gap(px(6.)).child(div().flex_none().size(px(6.)).rounded_full().bg(theme::warning())).child("Sorted in memory: no index gave the order")))
+                    .child(ui::label("Winning plan"))
+                    .child(div().flex().flex_col().gap(px(4.)).font_family(theme::mono_font()).text_size(theme::text_md()).children(e.stages.iter().enumerate().map(|(i, s)| {
+                        div().flex().items_center().gap(px(6.)).pl(px(i as f32 * 18.)).child(div().text_color(theme::fg_muted()).child(if i == 0 { "●" } else { "└" })).child(div().px(px(8.)).py(px(2.)).rounded(theme::r_sm()).bg(theme::ghost_fill()).text_color(theme::fg()).child(s.clone()))
                     })))
                     .into_any_element()
             }
         };
-        Some(div().id("db-explain-panel").debug_selector(|| "db-explain-panel".into()).flex().flex_col().gap(px(12.)).flex_1().min_h_0().overflow_y_scroll().p(px(14.)).rounded(px(6.)).border_1().border_color(theme::border_input()).child(head).child(body).into_any_element())
+        Some(div().id("db-explain-panel").debug_selector(|| "db-explain-panel".into()).flex().flex_col().gap(px(12.)).flex_1().min_h_0().overflow_y_scrollbar().p(px(12.)).child(head).child(body).into_any_element())
     }
 
-    pub(super) fn render_compass_tab(&self, d: &Data, c: &Compass, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let page = div().flex().flex_col().size_full().px(px(20.)).pt(px(14.)).pb(px(10.)).gap(px(10.));
+    pub(super) fn render_compass_tab(&self, d: &Data, c: &Compass, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let page = div().flex().flex_col().size_full().px(px(16.)).pt(px(12.)).pb(px(8.)).gap(px(8.));
         let name = d.path.last().cloned().unwrap_or_default();
         match c.tab {
-            CTab::Documents => self.render_data_view(d, cx),
+            CTab::Documents => self.render_data_view(d, window, cx),
             CTab::Aggregations => {
                 let status = match (&c.agg_running, &c.agg_error, &c.agg) {
                     (Some(t), _, _) => format!("Running… {:.1}s", t.elapsed().as_secs_f32()),
@@ -924,18 +817,18 @@ impl DbView {
                     _ => "Write the pipeline, then Run (⌘↵)".into(),
                 };
                 let results: gpui::AnyElement = match (&c.agg_error, &c.agg) {
-                    (Some(e), _) => div().debug_selector(|| "db-agg-error".into()).p(px(10.)).text_color(theme::git_deleted()).child(e.clone()).into_any_element(),
+                    (Some(e), _) => error_box(e.clone()).debug_selector(|| "db-agg-error".into()).into_any_element(),
                     (_, Some(g)) if !g.grid.columns.is_empty() => div().flex().flex_col().flex_1().min_h_0().child(self.render_grid(Some(AGG), g, false, cx)).into_any_element(),
-                    (_, Some(g)) => div().p(px(10.)).text_color(theme::fg_dim()).child(if g.grid.note.is_empty() { "No documents".to_string() } else { g.grid.note.clone() }).into_any_element(),
+                    (_, Some(g)) => div().p(px(8.)).text_color(theme::fg_muted()).child(if g.grid.note.is_empty() { "No documents".to_string() } else { g.grid.note.clone() }).into_any_element(),
                     _ => div().into_any_element(),
                 };
-                page.child(div().text_size(px(17.)).text_color(theme::fg_bright()).child(format!("Aggregations: {name}")))
-                    .child(div().h(px(200.)).flex_none().rounded(px(6.)).border_1().border_color(theme::border_input()).overflow_hidden().child(c.pipeline.clone()))
+                page.child(title(format!("Aggregations: {name}")))
+                    .child(div().h(px(200.)).flex_none().rounded(theme::r_md()).border_1().border_color(theme::border_input()).overflow_hidden().child(c.pipeline.clone()))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .child(button("db-agg-run", if c.agg_running.is_some() { "Stop" } else { "Run" }, Some(if c.agg_running.is_some() { "stop" } else { "arrow-right" }), true).on_click(cx.listener(|v, _, _, cx| {
                                 // Running: Stop (dropping the work stops it).
                                 if let Some(c) = v.compass_mut()
@@ -948,8 +841,8 @@ impl DbView {
                                 }
                                 v.run_pipeline(cx)
                             })))
-                            .child(div().text_size(px(11.)).text_color(theme::fg_muted()).child("⌘↵"))
-                            .child(div().flex_1().debug_selector(|| "db-agg-status".into()).text_size(px(12.)).text_color(if c.agg_error.is_some() { theme::git_deleted() } else { theme::fg_dim() }).child(status))
+                            .child(ui::kbd("⌘↵"))
+                            .child(div().flex_1().debug_selector(|| "db-agg-status".into()).text_size(theme::text_sm()).text_color(if c.agg_error.is_some() { theme::danger() } else { theme::fg_muted() }).child(status))
                             .when(c.agg.as_ref().is_some_and(|g| g.grid.trees.is_some()), |el| el.child(super::mode_switch(d.doc_mode, cx))),
                     )
                     .child(results)
@@ -957,9 +850,9 @@ impl DbView {
             }
             CTab::Schema => {
                 let body: gpui::AnyElement = match &c.schema {
-                    None => div().text_color(theme::fg_dim()).child("Analyzing documents…").into_any_element(),
-                    Some(Err(e)) => div().text_color(theme::git_deleted()).child(e.clone()).into_any_element(),
-                    Some(Ok(s)) if s.fields.is_empty() => div().text_color(theme::fg_dim()).child("No documents to analyze").into_any_element(),
+                    None => div().text_color(theme::fg_muted()).child("Analyzing documents…").into_any_element(),
+                    Some(Err(e)) => error_box(e.clone()).into_any_element(),
+                    Some(Ok(s)) if s.fields.is_empty() => div().text_color(theme::fg_muted()).child("No documents to analyze").into_any_element(),
                     Some(Ok(s)) => div()
                         .id("db-schema")
                         .debug_selector(|| "db-schema".into())
@@ -967,7 +860,7 @@ impl DbView {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .children(s.fields.iter().enumerate().map(|(i, f)| schema_row(i, f, s.sampled)))
                         .into_any_element(),
                 };
@@ -977,17 +870,17 @@ impl DbView {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().flex_1().text_size(px(17.)).text_color(theme::fg_bright()).child(format!("Schema: {name}")))
+                        .child(title(format!("Schema: {name}")).flex_1())
                         .child(button("db-schema-analyze", "Analyze Schema", Some("refresh"), true).on_click(cx.listener(|v, _, _, cx| v.analyze(cx)))),
                 )
-                .child(div().text_size(px(12.)).text_color(theme::fg_dim()).child(sampled))
+                .child(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(sampled))
                 .child(body)
                 .into_any_element()
             }
             CTab::Indexes => {
                 let body: gpui::AnyElement = match &c.indexes {
-                    None => div().text_color(theme::fg_dim()).child("Loading indexes…").into_any_element(),
-                    Some(Err(e)) => div().text_color(theme::git_deleted()).child(e.clone()).into_any_element(),
+                    None => div().text_color(theme::fg_muted()).child("Loading indexes…").into_any_element(),
+                    Some(Err(e)) => error_box(e.clone()).into_any_element(),
                     Some(Ok(list)) => {
                         let head = |t: &'static str, w: Option<f32>| match w {
                             Some(w) => div().w(px(w)).flex_none().px(px(8.)).child(t),
@@ -1000,11 +893,8 @@ impl DbView {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(theme::border_input())
-                            .child(div().flex().items_center().h(px(30.)).bg(theme::bg_side()).border_b_1().border_color(theme::border()).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(head("Name and Definition", None)).child(head("Type", Some(110.))).child(head("Size", Some(90.))).child(head("Usage", Some(170.))).child(head("Properties", Some(170.))).child(div().w(px(40.))))
+                            .overflow_y_scrollbar()
+                            .child(div().flex().flex_none().items_center().h(theme::h_ctl()).bg(theme::bg_editor()).border_b_1().border_color(theme::border()).text_size(theme::text_sm()).font_weight(FontWeight::MEDIUM).text_color(theme::fg_dim()).child(head("Name and Definition", None)).child(head("Type", Some(110.))).child(head("Size", Some(90.))).child(head("Usage", Some(170.))).child(head("Properties", Some(170.))).child(div().w(px(40.))))
                             .children(list.iter().enumerate().map(|(i, ix)| {
                                 let name = ix.name.clone();
                                 let usage = match (&ix.ops, &ix.since) {
@@ -1018,30 +908,24 @@ impl DbView {
                                     .group("db-index")
                                     .flex()
                                     .items_center()
-                                    .min_h(px(46.))
-                                    .border_b_1()
-                                    .border_color(theme::border())
-                                    .text_size(px(12.5))
-                                    .child(div().flex_1().min_w_0().px(px(8.)).flex().flex_col().gap(px(2.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(ix.name.clone())).child(div().font_family(theme::MONO_FONT).text_size(px(11.5)).text_color(theme::fg_dim()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ix.keys.clone())))
-                                    .child(div().w(px(110.)).flex_none().px(px(8.)).child(ui::badge(ix.kind.to_uppercase(), theme::bg_input())))
+                                    .min_h(px(32.))
+                                    .py(px(4.))
+                                    .hover(|s| s.bg(theme::ghost_hover()))
+                                    .text_size(theme::text_md())
+                                    .child(div().flex_1().min_w_0().px(px(8.)).flex().flex_col().gap(px(2.)).child(div().text_color(theme::fg()).child(ix.name.clone())).child(div().font_family(theme::mono_font()).text_size(theme::text_sm()).text_color(theme::fg_dim()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(ix.keys.clone())))
+                                    .child(div().w(px(110.)).flex_none().px(px(8.)).child(ui::pill(ix.kind.to_uppercase(), theme::fg_dim())))
                                     .child(div().w(px(90.)).flex_none().px(px(8.)).text_color(theme::fg()).child(ix.size.map(size_text).unwrap_or_else(|| "—".into())))
                                     .child(div().w(px(170.)).flex_none().px(px(8.)).text_color(theme::fg()).child(usage))
-                                    .child(div().w(px(170.)).flex_none().px(px(8.)).flex().flex_wrap().gap(px(4.)).children(ix.props.iter().map(|p| ui::badge(p.to_uppercase(), theme::bg_input()))))
+                                    .child(div().w(px(170.)).flex_none().px(px(8.)).flex().flex_wrap().gap(px(4.)).children(ix.props.iter().map(|p| ui::pill(p.to_uppercase(), theme::fg_dim()))))
                                     .child(
                                         div().w(px(40.)).flex_none().flex().justify_center().when(ix.name != "_id_", |d| {
                                             d.child(
-                                                div()
-                                                    .id(("db-index-drop", i))
+                                                ui::icon_button(("db-index-drop", i), "trash")
                                                     .debug_selector(move || format!("db-index-drop-{i}"))
                                                     .invisible()
                                                     .group_hover("db-index", |s| s.visible())
-                                                    .p(px(4.))
-                                                    .rounded(px(4.))
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(theme::hover()))
                                                     .tooltip(ui::tooltip("Drop Index"))
-                                                    .on_click(cx.listener(move |v, _, _, cx| v.ask_drop_index(name.clone(), cx)))
-                                                    .child(ui::small_icon("trash", theme::fg_dim())),
+                                                    .on_click(cx.listener(move |v, _, _, cx| v.ask_drop_index(name.clone(), cx))),
                                             )
                                         }),
                                     )
@@ -1049,15 +933,16 @@ impl DbView {
                             .into_any_element()
                     }
                 };
-                let field = |e: &Entity<Editor>| div().flex_1().min_w_0().h(px(28.)).px(px(8.)).flex().items_center().rounded(px(4.)).bg(theme::bg_input()).border_1().border_color(theme::border_input()).font_family(theme::MONO_FONT).child(e.clone());
+                let (keys_focused, opts_focused) = (super::has_focus(&c.idx_keys, window, cx), super::has_focus(&c.idx_options, window, cx));
+                let field = |e: &Entity<Editor>, focused: bool| ui::field(e.clone(), focused).flex_1().min_w_0().font_family(theme::mono_font());
                 page.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().flex_1().text_size(px(17.)).text_color(theme::fg_bright()).child(format!("Indexes: {name}")))
+                        .child(title(format!("Indexes: {name}")).flex_1())
                         .child(button("db-index-refresh", "Refresh", Some("refresh"), false).on_click(cx.listener(|v, _, _, cx| v.load_indexes(cx))))
-                        .child(button("db-index-new", "Create Index", Some("plus"), true).on_click(cx.listener(|v, _, _, cx| {
+                        .child(button("db-index-new", "Create Index", Some("plus"), !c.new_index).on_click(cx.listener(|v, _, _, cx| {
                             if let Some(c) = v.compass_mut() {
                                 c.new_index = !c.new_index;
                                 c.idx_status = None;
@@ -1067,19 +952,13 @@ impl DbView {
                 )
                 .when(c.new_index, |el| {
                     el.child(
-                        div()
+                        ui::card()
                             .debug_selector(|| "db-index-form".into())
-                            .flex()
-                            .flex_col()
                             .gap(px(8.))
                             .p(px(12.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(theme::border_input())
-                            .bg(theme::bg_side())
-                            .child(div().flex().items_center().gap(px(12.)).child(div().w(px(70.)).text_size(px(12.)).child("Fields")).child(field(&c.idx_keys)))
-                            .child(div().flex().items_center().gap(px(12.)).child(div().w(px(70.)).text_size(px(12.)).child("Options")).child(field(&c.idx_options)))
-                            .child(div().text_size(px(11.)).text_color(theme::fg_muted()).child("1 / -1 for ascending / descending, 'text', '2dsphere' or 'hashed'. Options: unique, sparse, hidden, expireAfterSeconds, partialFilterExpression, collation, name."))
+                            .child(div().flex().items_center().gap(px(12.)).child(ui::label("Fields").w(px(70.))).child(field(&c.idx_keys, keys_focused)))
+                            .child(div().flex().items_center().gap(px(12.)).child(ui::label("Options").w(px(70.))).child(field(&c.idx_options, opts_focused)))
+                            .child(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child("1 / -1 for ascending / descending, 'text', '2dsphere' or 'hashed'. Options: unique, sparse, hidden, expireAfterSeconds, partialFilterExpression, collation, name."))
                             .child(div().flex().gap(px(8.)).child(button("db-index-create", "Create Index", None, true).on_click(cx.listener(|v, _, _, cx| v.create_index(cx)))).child(button("db-index-cancel", "Cancel", None, false).on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(c) = v.compass_mut() {
                                     c.new_index = false;
@@ -1094,44 +973,31 @@ impl DbView {
             }
             CTab::Validation => {
                 let choice = |id: &'static str, value: &'static str, on: bool, level: bool, cx: &mut Context<Self>| {
-                    div()
-                        .id(id)
-                        .debug_selector(move || id.to_string())
-                        .px(px(10.))
-                        .h(px(24.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .when(on, |d| d.bg(theme::accent()).text_color(theme::on(theme::accent())))
-                        .when(!on, |d| d.text_color(theme::fg()).hover(|s| s.bg(theme::hover())))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            if let Some(c) = v.compass_mut() {
-                                if level {
-                                    c.level = value.into();
-                                } else {
-                                    c.action = value.into();
-                                }
+                    ui::segment(id, value, on).debug_selector(move || id.to_string()).on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(c) = v.compass_mut() {
+                            if level {
+                                c.level = value.into();
+                            } else {
+                                c.action = value.into();
                             }
-                            cx.notify();
-                        }))
-                        .child(value)
+                        }
+                        cx.notify();
+                    }))
                 };
-                let group = || div().flex().gap(px(2.)).p(px(2.)).rounded(px(4.)).border_1().border_color(theme::border_input());
-                page.child(div().text_size(px(17.)).text_color(theme::fg_bright()).child(format!("Validation: {name}")))
-                    .child(div().text_size(px(12.)).text_color(theme::fg_dim()).child("Rules new and updated documents must follow, as a query ({ $jsonSchema: {…} } or operators). {} for none."))
-                    .when_some(c.val_loaded.as_ref().and_then(|r| r.as_ref().err()).cloned(), |el, e| el.child(div().text_color(theme::git_deleted()).child(e)))
-                    .child(div().h(px(260.)).flex_none().rounded(px(6.)).border_1().border_color(theme::border_input()).overflow_hidden().child(c.validator.clone()))
+                let group = ui::segmented;
+                page.child(title(format!("Validation: {name}")))
+                    .child(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child("Rules new and updated documents must follow, as a query ({ $jsonSchema: {…} } or operators). {} for none."))
+                    .when_some(c.val_loaded.as_ref().and_then(|r| r.as_ref().err()).cloned(), |el, e| el.child(error_box(e)))
+                    .child(div().h(px(260.)).flex_none().rounded(theme::r_md()).border_1().border_color(theme::border_input()).overflow_hidden().child(c.validator.clone()))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(12.))
                             .flex_wrap()
-                            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Validation Action"))
+                            .child(div().text_size(theme::text_md()).font_weight(FontWeight::MEDIUM).child("Validation Action"))
                             .child(group().child(choice("db-val-error", "error", c.action == "error", false, cx)).child(choice("db-val-warn", "warn", c.action == "warn", false, cx)))
-                            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Validation Level"))
+                            .child(div().text_size(theme::text_md()).font_weight(FontWeight::MEDIUM).child("Validation Level"))
                             .child(group().child(choice("db-val-off", "off", c.level == "off", true, cx)).child(choice("db-val-moderate", "moderate", c.level == "moderate", true, cx)).child(choice("db-val-strict", "strict", c.level == "strict", true, cx)))
                             .child(div().flex_1())
                             .child(button("db-val-cancel", "Cancel", None, false).on_click(cx.listener(|v, _, _, cx| v.load_validation(cx))))
@@ -1144,12 +1010,21 @@ impl DbView {
     }
 }
 
+/// What went wrong, on a soft red.
+fn error_box(text: String) -> gpui::Div {
+    div().p(px(8.)).rounded(theme::r_md()).bg(theme::soft(theme::danger())).text_size(theme::text_md()).text_color(theme::fg()).child(text)
+}
+
+/// A view's title.
+fn title(text: String) -> gpui::Div {
+    div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_md()).font_weight(FontWeight::MEDIUM).text_color(theme::fg()).child(text)
+}
+
 fn status_line(id: &'static str, s: Result<String, String>) -> gpui::Div {
-    let (text, color) = match s {
-        Ok(t) => (t, theme::git_added()),
-        Err(e) => (e, theme::git_deleted()),
-    };
-    div().debug_selector(move || id.to_string()).text_size(px(12.)).text_color(color).child(text)
+    match s {
+        Ok(t) => div().debug_selector(move || id.to_string()).flex().items_center().gap(px(6.)).text_size(theme::text_md()).text_color(theme::fg()).child(ui::small_icon("check", theme::success())).child(t),
+        Err(e) => error_box(e).debug_selector(move || id.to_string()),
+    }
 }
 
 fn size_text(b: u64) -> String {
@@ -1164,11 +1039,12 @@ fn size_text(b: u64) -> String {
 /// One field of the schema: its name, how often it's there, its types as a bar, a few values.
 fn schema_row(i: usize, f: &compass::Field, sampled: u64) -> gpui::AnyElement {
     let pct = |n: u64| if sampled == 0 { 0. } else { n as f32 * 100. / sampled as f32 };
-    let palette = [theme::accent(), theme::git_added(), theme::git_modified(), theme::git_deleted(), theme::fg_dim()];
+    use theme::Syntax;
+    let palette = [theme::syntax(Syntax::Type), theme::syntax(Syntax::String), theme::syntax(Syntax::Number), theme::syntax(Syntax::Function), theme::syntax(Syntax::Keyword)];
     let total: u64 = f.types.iter().map(|t| t.1).sum::<u64>().max(1);
-    let bar = div().flex().h(px(10.)).w_full().rounded(px(3.)).overflow_hidden().bg(theme::bg_input()).children(f.types.iter().enumerate().map(|(k, (_, n))| div().h_full().w(gpui::relative(*n as f32 / total as f32)).bg(palette[k % palette.len()])));
-    let legend = div().flex().flex_wrap().gap(px(10.)).text_size(px(11.5)).children(f.types.iter().enumerate().map(|(k, (t, n))| {
-        div().flex().items_center().gap(px(4.)).child(div().size(px(8.)).rounded(px(2.)).bg(palette[k % palette.len()])).child(div().text_color(theme::fg()).child(format!("{t} {:.0}%", *n as f32 * 100. / total as f32)))
+    let bar = div().flex().h(px(10.)).w_full().rounded(theme::r_sm()).overflow_hidden().bg(theme::ghost_fill()).children(f.types.iter().enumerate().map(|(k, (_, n))| div().h_full().w(gpui::relative(*n as f32 / total as f32)).bg(palette[k % palette.len()])));
+    let legend = div().flex().flex_wrap().gap(px(12.)).text_size(theme::text_sm()).children(f.types.iter().enumerate().map(|(k, (t, n))| {
+        div().flex().items_center().gap(px(4.)).child(div().size(px(8.)).rounded(theme::r_sm()).bg(palette[k % palette.len()])).child(div().text_color(theme::fg()).child(format!("{t} {:.0}%", *n as f32 * 100. / total as f32)))
     }));
     let detail = match &f.range {
         Some((lo, hi)) => format!("{lo} … {hi}"),
@@ -1179,10 +1055,8 @@ fn schema_row(i: usize, f: &compass::Field, sampled: u64) -> gpui::AnyElement {
         .debug_selector(move || format!("db-schema-field-{i}"))
         .flex()
         .gap(px(16.))
-        .py(px(10.))
-        .pl(px(f.depth as f32 * 22.))
-        .border_b_1()
-        .border_color(theme::border())
+        .py(px(8.))
+        .pl(px(f.depth as f32 * 24.))
         .child(
             div()
                 // A third of the width, up to 240: in a narrow split the chart keeps most of it.
@@ -1193,8 +1067,8 @@ fn schema_row(i: usize, f: &compass::Field, sampled: u64) -> gpui::AnyElement {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).font_family(theme::MONO_FONT).child(SharedString::from(f.name.clone())))
-                .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(11.5)).text_color(theme::fg_dim()).child(format!("in {:.0}% of documents", pct(f.count).min(100.)))),
+                .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(theme::fg()).font_family(theme::mono_font()).child(SharedString::from(f.name.clone())))
+                .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_dim()).child(format!("in {:.0}% of documents", pct(f.count).min(100.)))),
         )
         .child(
             div()
@@ -1202,10 +1076,10 @@ fn schema_row(i: usize, f: &compass::Field, sampled: u64) -> gpui::AnyElement {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(5.))
+                .gap(px(4.))
                 .child(bar)
                 .child(legend)
-                .when(!detail.is_empty(), |d| d.child(div().font_family(theme::MONO_FONT).text_size(px(11.5)).text_color(theme::fg_dim()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(detail))),
+                .when(!detail.is_empty(), |d| d.child(div().font_family(theme::mono_font()).text_size(theme::text_sm()).text_color(theme::fg_dim()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(detail))),
         )
         .into_any_element()
 }

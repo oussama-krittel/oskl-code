@@ -20,8 +20,8 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("remote-url", "Change a remote's URL: remote-url <name> <url>", true),
     ("stash-save", "Stash with a message: stash-save [--staged | --keep-index] <message>", true),
     ("stash-branch", "A branch from a stash: stash-branch <stash@{n}> <name>", true),
-    ("history", "History of a file in the graph: history [path] (the current file; history off to go back)", true),
-    ("find", "Search the graph by message, author or hash: find <text> (find alone shows everything again)", true),
+    ("history", "History of a file: history [path] (the current file; history off to go back)", true),
+    ("find", "Search the history by message, author or hash: find <text> (find alone shows everything again)", true),
     ("rebase-i", "Interactive rebase from a commit: rebase-i <commit>", true),
     ("patch-save", "Save a commit as a .patch file: patch-save <commit> [folder]", true),
     ("patch-apply", "Apply a .patch or .diff file: patch-apply <file>", true),
@@ -34,8 +34,8 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
 ];
 
 impl GitPanel {
-    /// Runs one of `COMMANDS`. Returns whether the Source Control panel should show (the
-    /// command changed what the graph lists).
+    /// Runs one of `COMMANDS`. Returns whether History should show (the command changed what
+    /// its table lists).
     pub fn run_command(&mut self, name: &str, rest: &str, active: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let words: Vec<&str> = rest.split_whitespace().collect();
         let tail = |n: usize| words.get(n..).map(|w| w.join(" ")).unwrap_or_default();
@@ -117,10 +117,8 @@ impl GitPanel {
         false
     }
 
-    /// The graph lists one file's history (None: the usual graph again).
+    /// History lists one file's history (None: all of it again).
     pub fn show_history(&mut self, path: Option<String>, cx: &mut Context<Self>) -> bool {
-        self.graph_open = true;
-        self.expanded.clear();
         self.repo.update(cx, |r, cx| {
             r.graph_file = path.map(|p| (p, Default::default()));
             r.refresh_log(cx);
@@ -129,14 +127,8 @@ impl GitPanel {
         true
     }
 
-    /// The graph lists only commits matching `query` (empty: everything again).
-    pub fn search_graph(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.graph_open = true;
-        self.search_open = !query.is_empty() || self.search_open;
-        if self.search_input.read(cx).text() != query {
-            self.search_input.update(cx, |e, cx| e.set_text(query, cx));
-        }
-        let _ = window;
+    /// History lists only commits matching `query` (empty: everything again).
+    pub fn search_graph(&mut self, query: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {
         self.repo.update(cx, |r, cx| {
             r.graph_search = (!query.is_empty()).then(|| query.to_string());
             r.refresh_log(cx);
