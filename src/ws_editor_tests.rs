@@ -338,3 +338,59 @@ fn files_search_and_outline_are_tabs_of_one_sidebar_item(cx: &mut TestAppContext
     click_on(cx, "side-tab-files");
     assert!(side(cx) == Side::Files);
 }
+
+#[gpui::test]
+fn the_views_can_sit_in_the_title_bar_and_the_spaces_in_three_places(cx: &mut TestAppContext) {
+    use crate::settings::SpacesAt;
+    let (ws, cx) = setup_with(cx, |_| {});
+    let set = |cx: &mut VisualTestContext, top: bool, at: SpacesAt| {
+        // In memory only: saved settings would reach the other tests.
+        ws.update(cx, |ws, cx| {
+            ws.settings.nav_top = top;
+            ws.settings.spaces = at;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    let x = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).map(|b| b.origin.x / gpui::px(1.));
+    // As before: the icon bar, the spaces strip between the sidebar and the editor.
+    ws.update(cx, |ws, cx| { ws.side = Side::Files; ws.side_visible = true; cx.notify(); });
+    set(cx, false, SpacesAt::Inner);
+    assert!(cx.debug_bounds("act-files").is_some() && cx.debug_bounds("nav-code").is_none());
+    assert!(x(cx, "space-rail").unwrap() > x(cx, "side-panel").unwrap());
+
+    // The views in the title bar: no icon bar, and its tabs open the same views.
+    set(cx, true, SpacesAt::Inner);
+    assert!(cx.debug_bounds("act-files").is_none() && cx.debug_bounds("nav-code").is_some());
+    click_on(cx, "nav-data");
+    assert!(ws.read_with(cx, |ws, _| ws.side == Side::Databases));
+    click_on(cx, "nav-code");
+    assert!(ws.read_with(cx, |ws, _| ws.side == Side::Files));
+
+    // Spaces on the window's edge, where the icon bar was.
+    set(cx, true, SpacesAt::Outer);
+    assert!(x(cx, "space-rail").unwrap() < x(cx, "side-panel").unwrap());
+    // With the icon bar back they go beside the sidebar on the editor's side, and Outer can't be picked.
+    set(cx, false, SpacesAt::Outer);
+    assert!(x(cx, "space-rail").unwrap() > x(cx, "side-panel").unwrap(), "not both on the edge");
+    ws.update(cx, |ws, cx| { ws.side = Side::Settings; ws.side_visible = true; cx.notify(); });
+    cx.run_until_parked();
+    click_on(cx, "spaces-outer");
+    assert!(ws.read_with(cx, |ws, _| ws.spaces_at() == SpacesAt::Inner));
+
+    // At the bottom of the sidebar: a pill per space, and New.
+    ws.update(cx, |ws, cx| { ws.side = Side::Files; ws.side_visible = true; cx.notify(); });
+    set(cx, true, SpacesAt::Bottom);
+    assert!(cx.debug_bounds("space-rail").is_none() && cx.debug_bounds("space-pill-0").is_some());
+    click_on(cx, "space-new");
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.spaces.len() == 2 && ws.space == 1));
+    click_on(cx, "space-pill-0");
+    assert!(ws.read_with(cx, |ws, _| ws.space == 0));
+    // With the sidebar hidden, the strip beside it stands in.
+    ws.update_in(cx, |ws, window, cx| ws.toggle_sidebar(&super::ToggleSidebar, window, cx));
+    set(cx, true, SpacesAt::Bottom);
+    assert!(cx.debug_bounds("space-rail").is_some());
+}

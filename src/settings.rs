@@ -25,6 +25,39 @@ pub struct Settings {
     pub md_eye_beside: bool,
     /// The function, class or heading you're in stays pinned at the top of the editor.
     pub sticky_scroll: bool,
+    /// The sidebar's views as tabs in the title bar instead of the icon bar at the window's edge.
+    pub nav_top: bool,
+    /// Where the spaces are.
+    pub spaces: SpacesAt,
+}
+
+/// Where the spaces are: a strip beside the sidebar on the editor's side, a strip on the
+/// window's edge (where the icon bar is, so only with the views in the title bar), or a row at
+/// the bottom of the sidebar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SpacesAt {
+    #[default]
+    Inner,
+    Outer,
+    Bottom,
+}
+
+impl SpacesAt {
+    pub fn id(self) -> &'static str {
+        match self {
+            SpacesAt::Inner => "inner",
+            SpacesAt::Outer => "outer",
+            SpacesAt::Bottom => "bottom",
+        }
+    }
+
+    pub fn from_id(s: &str) -> SpacesAt {
+        match s {
+            "outer" => SpacesAt::Outer,
+            "bottom" => SpacesAt::Bottom,
+            _ => SpacesAt::Inner,
+        }
+    }
 }
 
 /// How a Markdown file shows: its text, rendered in its place, or rendered beside its text.
@@ -66,7 +99,7 @@ impl MdMode {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { sidebar_right: false, font_size: 12., blame_default: false, autosave: true, checks: true, format_on_save: true, word_wrap: false, minimap: true, diff_changes_only: false, diff_inline: false, recent_folders: Vec::new(), md_open: MdMode::Code, md_eye_beside: false, sticky_scroll: true }
+        Self { sidebar_right: false, font_size: 12., blame_default: false, autosave: true, checks: true, format_on_save: true, word_wrap: false, minimap: true, diff_changes_only: false, diff_inline: false, recent_folders: Vec::new(), md_open: MdMode::Code, md_eye_beside: false, sticky_scroll: true, nav_top: false, spaces: SpacesAt::Inner }
     }
 }
 
@@ -106,6 +139,8 @@ impl Settings {
                 "mdopen" => s.md_open = MdMode::from_id(v),
                 "mdeye" => s.md_eye_beside = v == "beside",
                 "stickyscroll" => s.sticky_scroll = v != "off",
+                "nav" => s.nav_top = v == "top",
+                "spaces" => s.spaces = SpacesAt::from_id(v),
                 _ => {}
             }
         }
@@ -122,7 +157,7 @@ impl Settings {
             std::fs::create_dir_all(dir).ok();
         }
         let mut out = format!(
-            "v = 2\nsidebar = {}\nfont_size = {}\nblame = {}\nautosave = {}\nchecks = {}\nformatonsave = {}\nwrap = {}\nminimap = {}\nchangesonly = {}\ndiffinline = {}\nmdopen = {}\nmdeye = {}\nstickyscroll = {}\ntheme = {}\nui_zoom = {:.2}\n",
+            "v = 2\nsidebar = {}\nfont_size = {}\nblame = {}\nautosave = {}\nchecks = {}\nformatonsave = {}\nwrap = {}\nminimap = {}\nchangesonly = {}\ndiffinline = {}\nmdopen = {}\nmdeye = {}\nstickyscroll = {}\nnav = {}\nspaces = {}\ntheme = {}\nui_zoom = {:.2}\n",
             if self.sidebar_right { "right" } else { "left" },
             self.font_size,
             if self.blame_default { "on" } else { "off" },
@@ -136,6 +171,8 @@ impl Settings {
             self.md_open.id(),
             if self.md_eye_beside { "beside" } else { "place" },
             if self.sticky_scroll { "on" } else { "off" },
+            if self.nav_top { "top" } else { "side" },
+            self.spaces.id(),
             crate::theme::current().id(),
             crate::ui::scale(),
         );

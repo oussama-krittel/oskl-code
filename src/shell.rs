@@ -195,7 +195,7 @@ impl Workspace {
                 .debug_selector(|| "chord-hints".into())
                 .absolute()
                 .bottom(px(if self.shell.zen { 12. } else { STATUS_H + 8. }))
-                .left(px(if self.shell.zen { 12. } else { ACTIVITY_W + 12. }))
+                .left(px(if self.shell.zen { 12. } else { self.activity_w() + 12. }))
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -244,6 +244,9 @@ impl Workspace {
                 .child(ui::small_icon(icon, if on { theme::accent() } else { theme::fg_muted() }))
         };
         let find_label = shortcut("FindFile", "⌘P");
+        if self.settings.nav_top {
+            return Some(self.render_top_bar(window, name, compact, cx));
+        }
         Some(
             div()
                 .id("title-bar")
@@ -322,6 +325,138 @@ impl Workspace {
         )
     }
 
+    /// The title bar with the views as tabs (Settings › Layout › Title bar): the tabs, the
+    /// project's name in the middle, the file finder and the window's buttons.
+    fn render_top_bar(&self, window: &Window, name: String, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let changes: usize = self.repos.iter().map(|r| r.read(cx).status.change_count()).sum();
+        let tab = |id: &'static str, label: &'static str, side: Side, tip: &'static str, count: usize, ws: &Self, cx: &mut Context<Self>| {
+            let on = ws.side_visible && (ws.side == side || (side == Side::Files && matches!(ws.side, Side::Search | Side::Outline)) || (side == Side::Settings && ws.side == Side::Keys));
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .h(px(24.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme::selected()).text_color(theme::fg_bright()))
+                .when(!on, |d| d.text_color(theme::fg_dim()).hover(|s| s.bg(theme::hover()).text_color(theme::fg())))
+                .tooltip(ui::tooltip(tip))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |ws, _, w, cx| {
+                    let side = if side == Side::Files { ws.code_side() } else { side };
+                    ws.select_side(side, w, cx);
+                }))
+                .child(label)
+                .when(count > 0, |d| d.child(div().text_size(px(10.)).text_color(theme::accent()).font_weight(FontWeight::SEMIBOLD).child(count.to_string())))
+        };
+        let button = |id: &'static str, icon: &'static str, tip: &'static str, on: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .tooltip(ui::tooltip(tip))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(ui::small_icon(icon, if on { theme::accent() } else { theme::fg_muted() }))
+        };
+        let divider = || div().flex_none().w(gpui::px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border());
+        let find_label = shortcut("FindFile", "⌘P");
+        div()
+            .id("title-bar")
+            .debug_selector(|| "title-bar".into())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .h(px(TITLE_H))
+            .pl(if window.is_fullscreen() { px(8.) } else { gpui::px(LIGHTS_W) })
+            .pr(px(8.))
+            .bg(self.chrome_bg())
+            .border_b_1()
+            .border_color(self.chrome_border())
+            .text_size(px(12.))
+            .child(button("title-sidebar", "sidebar", "Show or hide the sidebar (⌘B)", self.side_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_sidebar(&ToggleSidebar, w, cx))))
+            .child(div().w(px(4.)))
+            .child(tab("nav-code", "Code", Side::Files, "Files, Search and Outline (⇧⌘E · ⇧⌘F)", 0, self, cx))
+            .child(tab("nav-git", "Git", Side::Git, "Source control (⌃⇧G)", changes, self, cx))
+            .child(tab("nav-prs", "Pull requests", Side::Prs, "Pull requests: list and review them (GitHub, with gh)", 0, self, cx))
+            .child(divider())
+            .child(tab("nav-data", "Data", Side::Databases, "Databases", 0, self, cx))
+            .child(tab("nav-api", "API", Side::Api, "API: requests, collections, environments", 0, self, cx))
+            // The project's name in the middle of the bar; it opens the project switcher.
+            .child(
+                div().flex().flex_1().min_w_0().justify_center().child(
+                    div()
+                        .id("title-project")
+                        .debug_selector(|| "title-project".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .min_w_0()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::fg_bright())
+                        .hover(|s| s.bg(theme::hover()))
+                        .tooltip(ui::tooltip("Projects and windows"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(div().max_w(px(260.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                        .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
+                        .on_click(cx.listener(|ws, _, w, cx| {
+                            ws.shell.project_menu = !ws.shell.project_menu;
+                            if !ws.shell.project_menu && ws.cancel_color_input(cx) {
+                                ws.focus_active(w, cx);
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .id("title-cmd")
+                    .debug_selector(|| "title-cmd".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .w(px(if compact { 120. } else { 240. }))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(theme::bg_editor())
+                    .text_color(theme::fg_muted())
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(theme::border_input()).text_color(theme::fg_dim()))
+                    .child(ui::small_icon("search", theme::fg_muted()).size(px(12.)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Find anything"))
+                    .when(!compact, |d| d.child(kbd(find_label)))
+                    .on_click(cx.listener(|ws, _, w, cx| ws.open_cmd(CmdMode::Files, "", w, cx))),
+            )
+            .child(div().w(px(6.)))
+            .child(button("tb-open", "folder", "Open Folder here (⌘O)", false).on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx))))
+            .child(button("tb-add-folder", "new-folder", "Add Folder to Workspace…", false).on_click(cx.listener(|ws, _, w, cx| ws.add_folder_prompt(w, cx))))
+            .child(button("tb-open-new", "plus", "Open another project in a new window (⌘⇧N) · ⌘` switches", false).on_click(cx.listener(|ws, _, w, cx| ws.pick_folder(true, w, cx))))
+            .when(!compact, |d| d.child(button("title-split", "split", "Split right (⌘\\)", false).on_click(cx.listener(|ws, _, w, cx| ws.split(true, w, cx)))))
+            .child(button("title-panel", "panel", "Show or hide the output panel (⌘J)", self.output_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_output(&ToggleOutput, w, cx))))
+            .child(button("act-settings", "settings", "Settings: theme, zoom, layout, shortcuts (⌘,)", self.side_visible && matches!(self.side, Side::Settings | Side::Keys)).on_click(cx.listener(|ws, _, w, cx| ws.select_side(Side::Settings, w, cx))))
+            .into_any_element()
+    }
+
     /// The project switcher: this project, the recent ones, and the ways to open another.
     pub(super) fn render_project_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.shell.project_menu || self.shell.zen {
@@ -358,7 +493,9 @@ impl Workspace {
                 .occlude()
                 .absolute()
                 .top(px(TITLE_H - 4.))
-                .left(if window.is_fullscreen() { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) })
+                // Under the project's name: centered with the views in the title bar.
+                .when(self.settings.nav_top, |d| d.left(relative(0.5)).ml(px(-150.)))
+                .when(!self.settings.nav_top, |d| d.left(if window.is_fullscreen() { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) }))
                 .w(px(300.))
                 .max_w(relative(0.96))
                 .flex()

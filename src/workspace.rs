@@ -4266,6 +4266,65 @@ impl Workspace {
             )
     }
 
+    /// Settings' Layout: the views in an icon bar or in the title bar, and where the spaces go
+    /// (the window's edge only with the views in the title bar, so the two aren't both there).
+    fn render_layout_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::settings::SpacesAt;
+        let top = self.settings.nav_top;
+        let at = self.spaces_at();
+        let choice = |id: &'static str, label: &'static str, on: bool, enabled: bool, tip: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex_1()
+                .py(px(3.))
+                .text_center()
+                .rounded(px(4.))
+                .tooltip(ui::tooltip(tip))
+                .when(on, |d| d.bg(theme::selected_focused()).text_color(theme::fg_bright()))
+                .when(!on && enabled, |d| d.cursor_pointer().text_color(theme::fg_dim()).hover(|s| s.bg(theme::hover())))
+                .when(!enabled, |d| d.text_color(theme::fg_muted()).opacity(0.45))
+                .child(label)
+        };
+        let group = |label: &'static str| div().px(px(14.)).pt(px(6.)).pb(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child(label);
+        let row = || div().flex().gap(px(2.)).mx(px(14.)).p(px(2.)).rounded(px(5.)).border_1().border_color(theme::border_input());
+        let spaces = |at_: SpacesAt, id: &'static str, label: &'static str, tip: &'static str, cx: &mut Context<Self>| {
+            let enabled = at_ != SpacesAt::Outer || top;
+            choice(id, label, at == at_, enabled, tip).when(enabled, |d| {
+                d.on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.settings.spaces = at_;
+                    ws.settings.save();
+                    cx.notify();
+                }))
+            })
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(group("Views"))
+            .child(
+                row()
+                    .child(choice("nav-side", "Icon bar", !top, true, "Files, Git, Data… as icons on the window's edge").on_click(cx.listener(|ws, _, _, cx| ws.set_nav_top(false, cx))))
+                    .child(choice("nav-top", "Title bar", top, true, "Files, Git, Data… as tabs in the title bar; the sidebar only shows what's in them").on_click(cx.listener(|ws, _, _, cx| ws.set_nav_top(true, cx)))),
+            )
+            .child(group("Spaces"))
+            .child(
+                row()
+                    .child(spaces(SpacesAt::Inner, "spaces-inner", "Inner", "A strip beside the sidebar, on the editor's side", cx))
+                    .child(spaces(SpacesAt::Outer, "spaces-outer", "Outer", if top { "A strip on the window's edge, beside the sidebar" } else { "On the window's edge: with the views in the title bar (the icon bar is there now)" }, cx))
+                    .child(spaces(SpacesAt::Bottom, "spaces-bottom", "Bottom", "A row at the bottom of the sidebar", cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The views in the title bar or in the icon bar. Spaces on the window's edge go beside the
+    /// sidebar on the editor's side while the icon bar is there (`spaces_at`), and come back.
+    fn set_nav_top(&mut self, top: bool, cx: &mut Context<Self>) {
+        self.settings.nav_top = top;
+        self.settings.save();
+        cx.notify();
+    }
+
     /// The Settings panel: theme, interface and code zoom, where the sidebar goes.
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let section = |title: &str| div().px(px(12.)).pt(px(14.)).pb(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_muted()).child(title.to_string());
@@ -4367,6 +4426,8 @@ impl Workspace {
             .child(section("Zoom"))
             .child(stepper("ui-zoom", "Interface", format!("{}%", (ui::scale() * 100.).round()), "Panels, tabs and bars · ⌘⇧+  ⌘⇧−  ⌘⇧0", cx, Self::ui_zoom))
             .child(stepper("code-zoom", "Code text", format!("{}", self.font_size), "Editors, diffs and terminals · ⌘+  ⌘−", cx, Self::zoom))
+            .child(section("Layout"))
+            .child(self.render_layout_settings(cx))
             .child(section("Sidebar"))
             .child(
                 div()
@@ -5946,6 +6007,85 @@ impl Workspace {
             .child(item("act-settings", "settings", Side::Settings, "Settings: theme, zoom, sidebar, shortcuts (⌘,)", self, cx))
     }
 
+    /// The icon bar's width: none when the views are tabs in the title bar.
+    fn activity_w(&self) -> f32 {
+        if self.settings.nav_top { 0. } else { ACTIVITY_W }
+    }
+
+    /// Where the spaces are: on the window's edge only when the icon bar isn't there.
+    fn spaces_at(&self) -> crate::settings::SpacesAt {
+        match self.settings.spaces {
+            crate::settings::SpacesAt::Outer if !self.settings.nav_top => crate::settings::SpacesAt::Inner,
+            s => s,
+        }
+    }
+
+    /// Spaces at the bottom of the sidebar: one pill each (its color and name), New and the
+    /// overview.
+    fn render_space_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pills = self.spaces.iter().enumerate().map(|(i, sp)| {
+            let on = i == self.space;
+            let color = space_color(sp.color);
+            let key = if i < 9 { format!(" · ⌃{}", i + 1) } else { String::new() };
+            div()
+                .id(("space-pill", i))
+                .debug_selector(move || format!("space-pill-{i}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(px(12.))
+                .border_1()
+                .cursor_pointer()
+                .when(on, |d| d.bg(color.opacity(0.14)).border_color(color.opacity(0.7)).text_color(theme::fg_bright()))
+                .when(!on, |d| d.border_color(theme::border()).text_color(theme::fg_dim()).hover(|s| s.bg(theme::hover())))
+                .tooltip(ui::tooltip_text(format!("{}{key}\nDouble-click to rename{}", sp.name, if on && self.spaces.len() > 1 { " · ⌃⌘W closes it" } else { "" })))
+                .on_click(cx.listener(move |ws, ev: &gpui::ClickEvent, w, cx| {
+                    ws.switch_space(i, w, cx);
+                    if ev.click_count() >= 2 {
+                        ws.open_cmd(CmdMode::Command, "space rename ", w, cx);
+                    }
+                }))
+                .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
+                .child(div().max_w(px(110.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(sp.name.clone()))
+        });
+        let button = |id: &'static str, icon: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .tooltip(ui::tooltip(tip))
+                .child(ui::icon(icon, theme::fg_muted()).size(px(13.)))
+        };
+        div()
+            .id("space-strip")
+            .debug_selector(|| "space-strip".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(38.))
+            .px(px(4.))
+            .border_t_1()
+            .border_color(theme::border())
+            .text_size(px(12.))
+            .child(div().id("space-pills").flex().flex_1().min_w_0().items_center().gap(px(5.)).overflow_x_scroll().children(pills))
+            .child(button("space-new", "plus", "New space (⌃⌘N)").on_click(cx.listener(|ws, _, w, cx| {
+                ws.new_space(None, w, cx);
+            })))
+            .child(button("space-overview", "maximize", "Overview of all spaces (⌃⌘O)").on_click(cx.listener(|ws, _, w, cx| ws.toggle_overview(w, cx))))
+            .into_any_element()
+    }
+
     /// The pane drawn in the main area's top-left corner (the first child all the way down).
     fn top_left_pane(&self) -> usize {
         if self.zoomed || self.shell.zen {
@@ -5973,7 +6113,7 @@ impl Workspace {
     /// The spaces rail: a thin strip beside the main area, one mark per space. Clicked (never
     /// just hovered: the side panel's edge is right there, to be dragged), it opens into a column of pills (over the main area, taking no room from it), each with
     /// the space's color and its name written downwards.
-    fn render_space_rail(&self, right: bool, top: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_space_rail(&self, right: bool, outer: bool, top: f32, cx: &mut Context<Self>) -> AnyElement {
         let open = self.rail_open;
         let marks = div().flex().flex_col().items_center().gap(px(5.)).pt(px(38.)).children(self.spaces.iter().enumerate().map(|(i, sp)| {
             let on = i == self.space;
@@ -6000,8 +6140,8 @@ impl Workspace {
                     .debug_selector(|| "space-toggle".into())
                     .absolute()
                     .top(px(top + 8.))
-                    .when(!right, |d| d.right(px(1.)))
-                    .when(right, |d| d.left(px(1.)))
+                    .when(right == outer, |d| d.right(px(1.)))
+                    .when(right != outer, |d| d.left(px(1.)))
                     .w(px(17.))
                     .h(px(22.))
                     .flex()
@@ -7600,6 +7740,11 @@ impl Render for Workspace {
         // The window buttons sit in the title bar; in zen mode, with it gone, they float over the editor.
         self.lights_pad = if lights && self.shell.zen { LIGHTS_W } else { 0. };
         let overlay = self.shell.overlay && self.side_visible;
+        let activity_w = self.activity_w();
+        let spaces_at = self.spaces_at();
+        // Spaces at the bottom of the sidebar: there when it's shown beside the editor, else
+        // the strip beside it.
+        let strip = spaces_at == crate::settings::SpacesAt::Bottom && self.side_visible && !overlay;
         let side_block = self.side_visible.then(|| {
             // A wide grab area centered on the thin line, drawn over the editor beside it
             // (deferred), so the edge is easy to catch and always gets the mouse first.
@@ -7618,7 +7763,7 @@ impl Render for Workspace {
                 .cursor(CursorStyle::ResizeLeftRight)
                 .on_mouse_down(MouseButton::Left, cx.listener(|ws, ev: &MouseDownEvent, _, cx| {
                     ws.resizing_side = true;
-                    ws.resize_grab = ws.side_edge_distance(ev.position) - (ws.side_w + ACTIVITY_W) * ui::scale();
+                    ws.resize_grab = ws.side_edge_distance(ev.position) - (ws.side_w + ws.activity_w()) * ui::scale();
                     cx.stop_propagation();
                 }))
                 .child(div().w(gpui::px(2.)).h_full().group_hover("side-resize", |s| s.bg(theme::focus_border())).when(self.resizing_side, |d| d.bg(theme::focus_border())));
@@ -7626,9 +7771,9 @@ impl Render for Workspace {
                 .flex_none()
                 // Its width is kept, but in a small window it leaves the editors their room.
                 .w(px(if overlay {
-                    self.side_w.min(320.).min(window.viewport_size().width / gpui::px(1.) / ui::scale() - ACTIVITY_W - 16.)
+                    self.side_w.min(320.).min(window.viewport_size().width / gpui::px(1.) / ui::scale() - self.activity_w() - 16.)
                 } else {
-                    self.side_w.min((window.viewport_size().width / gpui::px(1.) / ui::scale() - ACTIVITY_W - 260.).max(170.))
+                    self.side_w.min((window.viewport_size().width / gpui::px(1.) / ui::scale() - self.activity_w() - 260.).max(170.))
                 }))
                 .h_full()
                 .min_w_0()
@@ -7639,8 +7784,12 @@ impl Render for Workspace {
                 .border_color(theme::border())
                 .text_size(px(11.))
                 .bg(theme::bg_side())
-                .debug_selector(|| "side-panel".into())
-                .child(sidebar);
+                .debug_selector(|| "side-panel".into());
+            let panel = if strip {
+                panel.flex().flex_col().child(div().flex().flex_col().flex_1().min_h_0().child(sidebar)).child(self.render_space_strip(cx))
+            } else {
+                panel.child(sidebar)
+            };
             if overlay {
                 // A narrow window: the sidebar lies over the editor, and a click outside closes it.
                 deferred(
@@ -7650,8 +7799,8 @@ impl Render for Workspace {
                         .bottom_0()
                         .occlude()
                         .flex()
-                        .when(!right, |d| d.left(px(ACTIVITY_W)).right_0())
-                        .when(right, |d| d.right(px(ACTIVITY_W)).left_0().justify_end())
+                        .when(!right, |d| d.left(px(activity_w)).right_0())
+                        .when(right, |d| d.right(px(activity_w)).left_0().justify_end())
                         .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, window, cx| {
                             ws.side_visible = false;
                             ws.focus_active(window, cx);
@@ -7678,8 +7827,10 @@ impl Render for Workspace {
             }))
             .when(self.output_visible && !self.shell.zen, |d| d.child(self.render_output(cx)))
             .into_any_element();
-        let activity = self.render_activity_bar(window, cx).into_any_element();
-        let rail = self.render_space_rail(right, 0., cx);
+        let activity = (!self.settings.nav_top).then(|| self.render_activity_bar(window, cx).into_any_element());
+        let outer = spaces_at == crate::settings::SpacesAt::Outer;
+        let rail = (!strip).then(|| self.render_space_rail(right, outer, 0., cx));
+        let (inner_rail, outer_rail) = if outer { (None, rail) } else { (rail, None) };
         let overview = self.overview.then(|| self.render_overview(cx));
         div()
             .key_context({
@@ -7878,7 +8029,7 @@ impl Render for Workspace {
                 if ws.resizing_side {
                     let w = ws.side_edge_distance(ev.position) - ws.resize_grab;
                     // The mouse is in real pixels; the width is stored before the interface zoom.
-                    ws.side_w = (w / ui::scale() - ACTIVITY_W).clamp(170., 900.);
+                    ws.side_w = (w / ui::scale() - ws.activity_w()).clamp(170., 900.);
                 }
                 if ws.resizing_output {
                     ws.output_h = (((b.bottom() - ev.position.y) / gpui::px(1.) - ws.resize_grab) / ui::scale() - STATUS_H).clamp(80., (b.size.height / gpui::px(1.)) / ui::scale() * 0.8);
@@ -7904,9 +8055,9 @@ impl Render for Workspace {
             .child(if self.shell.zen {
                 div().flex().flex_1().min_h_0().child(main)
             } else if right {
-                div().relative().flex().flex_1().min_h_0().child(main).child(rail).children(side_block).child(activity)
+                div().relative().flex().flex_1().min_h_0().child(main).children(inner_rail).children(side_block).children(outer_rail).children(activity)
             } else {
-                div().relative().flex().flex_1().min_h_0().child(activity).children(side_block).child(rail).child(main)
+                div().relative().flex().flex_1().min_h_0().children(activity).children(outer_rail).children(side_block).children(inner_rail).child(main)
             })
             // The command line lives in the status bar, so it stays while one is open.
             .children((!self.shell.zen || self.cmd_mode.is_some()).then(|| self.render_status(window, cx)))
