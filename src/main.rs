@@ -58,6 +58,7 @@ mod table;
 mod terminal;
 mod textcmd;
 mod theme;
+mod theme_preview;
 mod tools;
 mod tserror;
 mod ui;
@@ -119,6 +120,7 @@ pub fn open_window_with(root: PathBuf, file: Option<PathBuf>, cx: &mut App) {
         show: true,
         ..Default::default()
     };
+    theme::sync_kit(cx);
     cx.open_window(options, |window, cx| {
         let ws = cx.new(|cx| Workspace::new(root, window, cx));
         // Bring back this project's splits, files and terminals.
@@ -181,7 +183,11 @@ fn main() {
     });
     let opened = opened_from_os.clone();
     app.run(move |cx: &mut App| {
+        // The installed fonts, so a theme never asks for one this Mac doesn't have.
+        let text = cx.text_system().clone();
+        let fonts = std::thread::spawn(move || text.all_font_names());
         keybindings::init_kit(cx);
+        theme::init_fonts(fonts.join().unwrap_or_default());
         editor::bind_keys();
         workspace::bind_keys();
         file_tree::bind_keys();

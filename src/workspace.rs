@@ -260,6 +260,8 @@ enum CmdMode {
     Symbols,
     /// Picking the branch to compare `compare_from` to.
     CompareTo,
+    /// `:theme`: every theme, the one selected shown on the whole window until Enter or Esc.
+    Themes,
 }
 
 struct CmdItem {
@@ -581,6 +583,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("minimap", "Minimap beside code files: minimap on | off", true),
     ("outline", "Show outline: this file's symbols, or a page's headings, in the sidebar", false),
     ("type", "The file's type for colors and saving: type md | rs | ts | py | json | sql…", true),
+    ("theme", "Theme picker: ↑↓ shows each theme on the whole window, Enter keeps it, Esc goes back", false),
     ("compare-clipboard", "Compare with clipboard: this file, or its selection, against what you copied", false),
     ("todos", "Show TODOs: TODO, FIXME, HACK and XXX comments across the project, in Search", false),
     ("sticky", "Sticky scroll, the function or heading you're in pinned at the top: sticky on | off", true),
@@ -670,6 +673,8 @@ pub struct Workspace {
     cmd_items: Vec<CmdItem>,
     cmd_sel: usize,
     cmd_nav: bool,
+    /// The theme in use when `:theme` opened: Esc goes back to it.
+    theme_back: Option<theme::Theme>,
     branches: Vec<String>,
     /// The branch being compared while the "compare to" picker is open.
     compare_from: Option<String>,
@@ -838,6 +843,7 @@ impl Workspace {
             cmd_items: Vec::new(),
             cmd_sel: 0,
             cmd_nav: false,
+            theme_back: None,
             branches: Vec::new(),
             compare_from: None,
             history: Vec::new(),
@@ -4178,6 +4184,7 @@ impl Workspace {
 
     fn set_theme(&mut self, t: theme::Theme, cx: &mut Context<Self>) {
         theme::set(t);
+        theme::sync_kit(cx);
         self.settings.save();
         cx.refresh_windows();
     }
@@ -4228,29 +4235,25 @@ impl Workspace {
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let section = |title: &str| div().px(px(12.)).pt(px(14.)).pb(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_muted()).child(title.to_string());
         let current = theme::current();
-        let themes = theme::Theme::ALL.into_iter().map(|t| {
-            let on = t == current;
-            let swatch = |hex: u32| div().size(px(12.)).rounded(px(3.)).border_1().border_color(theme::border_input()).bg(theme::c(hex));
-            let [a, b, c] = theme::preview(t);
-            let selector = format!("theme-{}", t.id());
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(26.))
-                .mx(px(6.))
-                .px(px(8.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(theme::selected_focused()))
-                .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
-                .on_click(cx.listener(move |ws, _, _, cx| ws.set_theme(t, cx)))
-                .child(div().w(px(12.)).text_color(theme::accent()).child(if on { "●" } else { "○" }))
-                .child(div().flex_1().text_color(if on { theme::fg_bright() } else { theme::fg() }).child(t.label()))
-                .child(div().flex().gap(px(3.)).child(swatch(a)).child(swatch(b)).child(swatch(c)))
-        }).collect::<Vec<_>>();
+        let theme_row = div()
+            .id("theme-pick")
+            .debug_selector(|| "theme-pick".into())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(28.))
+            .mx(px(6.))
+            .px(px(8.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme::border_input())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover()))
+            .tooltip(ui::tooltip("Every theme: ↑↓ shows each one on the whole window, Enter keeps it (:theme)"))
+            .on_click(cx.listener(|ws, _, window, cx| ws.open_theme_picker(window, cx)))
+            .child(crate::theme_preview::chip(current))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::fg_bright()).child(current.label()))
+            .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(12.)));
         // A label, then − value + (clicking the value resets it), then its shortcut.
         let stepper = |id: &'static str, label: &'static str, value: String, keys: &'static str, cx: &mut Context<Self>, f: fn(&mut Self, f32, &mut Context<Self>)| {
             let button = |sub: &'static str, icon: &'static str, delta: f32, cx: &mut Context<Self>| {
@@ -4325,7 +4328,7 @@ impl Workspace {
             .overflow_y_scroll()
             .child(self.render_settings_tabs(cx))
             .child(section("Theme"))
-            .children(themes)
+            .child(theme_row)
             .child(section("Zoom"))
             .child(stepper("ui-zoom", "Interface", format!("{}%", (ui::scale() * 100.).round()), "Panels, tabs and bars · ⌘⇧+  ⌘⇧−  ⌘⇧0", cx, Self::ui_zoom))
             .child(stepper("code-zoom", "Code text", format!("{}", self.font_size), "Editors, diffs and terminals · ⌘+  ⌘−", cx, Self::zoom))
@@ -4859,6 +4862,7 @@ impl Workspace {
                 CmdMode::Buffers => "files open in this pane".into(),
                 CmdMode::Symbols => "symbol in this file (a function, class, type…)".into(),
                 CmdMode::CompareTo => format!("compare {} to which branch?", self.compare_from.clone().unwrap_or_default()).into(),
+                CmdMode::Themes => "theme".into(),
             };
             c.set_text(text, cx);
             window.focus(&c.focus_target(cx), cx);
@@ -4907,6 +4911,9 @@ impl Workspace {
                     let n = self.cmd_items.len();
                     self.cmd_sel = if up { (self.cmd_sel + n - 1) % n } else { (self.cmd_sel + 1) % n };
                     self.cmd_nav = true;
+                    if mode == CmdMode::Themes {
+                        self.preview_theme(cx);
+                    }
                 } else if mode == CmdMode::Command && !self.history.is_empty() {
                     let ix = match (self.hist_ix, up) {
                         (None, true) => Some(self.history.len() - 1),
@@ -4936,6 +4943,9 @@ impl Workspace {
 
     /// Esc anywhere (or a click outside) closes the command line / finder.
     fn cancel_cmd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cmd_mode == Some(CmdMode::Themes) {
+            self.end_theme_preview(cx);
+        }
         if self.cmd_mode == Some(CmdMode::Search)
             && let (Some(ed), Some(origin)) = (self.active_editor(), self.search_origin)
         {
@@ -4970,8 +4980,57 @@ impl Workspace {
             Some(CmdMode::Symbols) => self.symbol_items(&text, cx),
             Some(CmdMode::Command) => self.command_items(&text, cx),
             Some(CmdMode::CompareTo) => self.compare_items(&text, cx),
+            Some(CmdMode::Themes) => self.theme_items(&text),
             _ => Vec::new(),
         };
+        if self.cmd_mode == Some(CmdMode::Themes) {
+            // Nothing typed: on the theme in use.
+            if text.is_empty() {
+                self.cmd_sel = self.cmd_items.iter().position(|i| !i.detail.is_empty()).unwrap_or(0);
+            }
+            self.preview_theme(cx);
+        }
+    }
+
+    /// The theme picker's rows: every theme, the one in use marked.
+    fn theme_items(&self, query: &str) -> Vec<CmdItem> {
+        let before = self.theme_back.unwrap_or(theme::current());
+        theme::Theme::all()
+            .into_iter()
+            .filter_map(|t| {
+                let (_, positions) = util::fuzzy(query, t.label())?;
+                Some(CmdItem { label: t.label().into(), detail: if t == before { "in use".into() } else { String::new() }, value: t.id().into(), positions, exec: false })
+            })
+            .collect()
+    }
+
+    /// Shows the theme selected in the picker on the whole window; nothing is saved yet.
+    fn preview_theme(&mut self, cx: &mut Context<Self>) {
+        if self.cmd_mode == Some(CmdMode::Themes)
+            && let Some(item) = self.cmd_items.get(self.cmd_sel)
+        {
+            let t = theme::Theme::from_id(&item.value);
+            if t != theme::current() {
+                theme::set(t);
+                theme::sync_kit(cx);
+                cx.refresh_windows();
+            }
+        }
+    }
+
+    /// `:theme` and Settings' theme row: every theme, each shown on the whole window as it's selected.
+    fn open_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_back = Some(theme::current());
+        self.open_cmd(CmdMode::Themes, "", window, cx);
+    }
+
+    /// Back to the theme from before the picker, if it's still only previewing.
+    fn end_theme_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(t) = self.theme_back.take() {
+            theme::set(t);
+            theme::sync_kit(cx);
+            cx.refresh_windows();
+        }
     }
 
     /// Branches to compare `compare_from` to: the current one first, then the rest.
@@ -5141,6 +5200,15 @@ impl Workspace {
                 }
             }
             CmdMode::Symbols => self.go_to_symbol_item(window, cx),
+            CmdMode::Themes => {
+                let picked = self.cmd_items.get(self.cmd_sel).map(|i| theme::Theme::from_id(&i.value));
+                self.theme_back = None;
+                self.close_cmd(window, cx);
+                if let Some(t) = picked {
+                    self.set_theme(t, cx);
+                    self.flash(format!("Theme: {}", t.label()), false, cx);
+                }
+            }
             CmdMode::CompareTo => {
                 let base = self.cmd_items.get(self.cmd_sel).map(|i| i.value.clone());
                 let other = self.compare_from.take();
@@ -5429,6 +5497,7 @@ impl Workspace {
             }
             "outline" => self.show_outline(window, cx),
             "compare-clipboard" => self.compare_clipboard(window, cx),
+            "theme" | "themes" => self.open_theme_picker(window, cx),
             "type" => match (self.active_editor(), Editor::KINDS.iter().find(|(name, ext)| *ext == rest || name.eq_ignore_ascii_case(rest))) {
                 (Some(ed), Some((name, ext))) => {
                     ed.update(cx, |e, cx| e.set_kind(ext, cx));
@@ -6263,7 +6332,7 @@ impl Workspace {
         let count = pane.items.len();
         let is_editor = active_ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Editor(_) | TabKind::Merge(_)));
         // Focus shows as a line on the active tab, not as a colored border around the pane.
-        let frame = theme::frame();
+        let frame = theme::border();
         let cell = self.pane_bounds.clone();
         let content: AnyElement = match active_ix.map(|ix| &self.tabs[ix].kind) {
             Some(TabKind::Editor(e)) => e.clone().into_any_element(),
@@ -7037,6 +7106,7 @@ impl Workspace {
                 CmdMode::Buffers => "≡",
                 CmdMode::Symbols => "@",
                 CmdMode::CompareTo => "⇄",
+                CmdMode::Themes => "◐",
             };
             let hint = match mode {
                 CmdMode::Command => "Tab complete · ↑↓ history · Esc cancel",
@@ -7045,6 +7115,7 @@ impl Workspace {
                 CmdMode::Buffers => "↑↓ select · Enter show · Esc cancel",
                 CmdMode::Symbols => "↑↓ select · Enter go there · Esc cancel",
                 CmdMode::CompareTo => "↑↓ select · Enter compare · Esc cancel",
+                CmdMode::Themes => "↑↓ shows each · Enter keeps · Esc goes back",
             };
             return base
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -7290,6 +7361,7 @@ impl Workspace {
                 })
                 .collect();
             let is_file = self.cmd_mode == Some(CmdMode::Files);
+            let theme_row = (self.cmd_mode == Some(CmdMode::Themes)).then(|| theme::Theme::from_id(&item.value));
             div()
                 .id(("cmd-item", ix))
                 .flex()
@@ -7307,6 +7379,16 @@ impl Workspace {
                     ws.submit_cmd(window, cx);
                 }))
                 .when(is_file, |d| d.child(ui::file_icon(&item.label)))
+                .when_some(theme_row, |d, t| {
+                    d.child(crate::theme_preview::chip(t)).on_hover(cx.listener(move |ws, hovered: &bool, _, cx| {
+                        if *hovered && ws.cmd_sel != ix {
+                            ws.cmd_sel = ix;
+                            ws.cmd_nav = true;
+                            ws.preview_theme(cx);
+                            cx.notify();
+                        }
+                    }))
+                })
                 .child(div().flex_none().text_color(theme::fg_bright()).child(StyledText::new(item.label.clone()).with_highlights(highlights)))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(11.)).text_color(theme::fg_muted()).child(item.detail.clone()))
         });
@@ -8671,10 +8753,21 @@ mod ui_tests {
         click(cx, "ui-zoom-minus");
         assert_eq!(crate::ui::scale(), 1.);
 
-        click(cx, "theme-light");
-        assert_eq!(crate::theme::current(), crate::theme::Theme::Light);
+        // One row for the theme; it opens the picker, which shows each theme as it's selected.
+        click(cx, "theme-pick");
+        cx.simulate_input("Light");
+        cx.run_until_parked();
+        assert_eq!(crate::theme::current(), crate::theme::Theme::Light, "shown while picking");
         assert_eq!(crate::theme::bg_editor(), crate::theme::c(0xffffff));
-        click(cx, "theme-default");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(crate::theme::current(), crate::theme::Theme::Default, "Esc goes back");
+        click(cx, "theme-pick");
+        cx.simulate_input("Light");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(crate::theme::current(), crate::theme::Theme::Light, "Enter keeps it");
+        crate::theme::set(crate::theme::Theme::Default);
         assert_eq!(crate::theme::bg_editor(), crate::theme::c(0x111318), "Default is the original look");
 
         click(cx, "sidebar-right");
