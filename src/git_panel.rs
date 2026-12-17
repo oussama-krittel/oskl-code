@@ -264,7 +264,13 @@ pub struct GitPanel {
     commit_files: std::collections::HashMap<String, Rc<CommitFiles>>,
     /// Every repository in the workspace (the picker's choices) and whether the picker is open.
     repos: Vec<Entity<Repo>>,
-    repo_menu: bool,
+    /// The repositories picked (shared with Pull requests): Changes shows each; `repo` is the
+    /// one in front.
+    picked: Vec<Entity<Repo>>,
+    _picked_subs: Vec<Subscription>,
+    pub(crate) repo_menu: bool,
+    /// Repository's or Graph's list of the picked repositories, open.
+    section_menu: Option<&'static str>,
     /// Unsent commit messages of the repositories not shown.
     drafts: std::collections::HashMap<std::path::PathBuf, String>,
     repo_sub: Subscription,
@@ -326,6 +332,9 @@ impl GitPanel {
         Self {
             focus: cx.focus_handle(),
             repos: vec![repo.clone()],
+            picked: vec![repo.clone()],
+            _picked_subs: Vec::new(),
+            section_menu: None,
             repo,
             commit_input,
             changes_open: true,
@@ -428,6 +437,16 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// The repositories picked; the others than the one in front redraw the panel when they change.
+    pub fn set_picked(&mut self, picked: Vec<Entity<Repo>>, cx: &mut Context<Self>) {
+        if picked != self.picked {
+            self._picked_subs = picked.iter().filter(|r| **r != self.repo).map(|r| cx.observe(r, |_, _, cx| cx.notify())).collect();
+            self.picked = picked;
+            self.section_menu = None;
+            cx.notify();
+        }
+    }
+
     #[cfg(test)]
     pub fn repo_name(&self, cx: &App) -> String {
         self.repo.read(cx).name()
@@ -435,23 +454,189 @@ impl GitPanel {
 
     /// Title bar plus the repository picker, if shown.
     fn head_h(&self) -> f32 {
-        35. + if self.repos.len() > 1 { REPO_H } else { 0. }
+        35. + if self.repos.len() > 1 { choice_h(self.picked.len()) } else { 0. }
     }
 
-    fn render_repo_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        repo_picker("repo-picker", &self.repo, self.repo_menu, cx).on_click(cx.listener(|p, _, _, cx| {
-            p.repo_menu = !p.repo_menu;
+    fn render_repo_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        repo_choice("repo", &self.repos, &self.picked, &self.repo, self.repo_menu, |p: &mut Self, open, cx| {
+            p.repo_menu = open;
             cx.notify();
-        }))
+        }, cx)
     }
 
-    fn render_repo_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let close = |p: &mut Self, cx: &mut Context<Self>| {
-            p.repo_menu = false;
-            cx.notify();
-        };
-        repo_menu("repo", &self.repos, &self.repo, 35., cx).on_mouse_down_out(cx.listener(move |p, _, _, cx| close(p, cx))).on_click(cx.listener(move |p, _, _, cx| close(p, cx)))
+    /// In Repository's and Graph's headers with several repositories picked: which one they
+    /// show, and a list of the others.
+    fn render_section_pick(&self, section: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.picked.len() < 2 {
+            return None;
+        }
+        let open = self.section_menu == Some(section);
+        let name = self.repo.read(cx).name();
+        let items = self.picked.iter().map(|r| {
+            let repo = r.read(cx);
+            let (root, name, branch, on) = (repo.root.clone(), repo.name(), repo.branch_label(), *r == self.repo);
+            let sel = format!("{section}-pick-item-{name}");
+            div()
+                .id(SharedString::from(sel.clone()))
+                .debug_selector(move || sel)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme::selected()))
+                .hover(|s| s.bg(theme::selected_focused()))
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    cx.stop_propagation();
+                    p.section_menu = None;
+                    cx.emit(Request::FocusRepo(root.clone()));
+                }))
+                .child(div().w(px(10.)).text_color(theme::frame_focused()).child(if on { "●" } else { "" }))
+                .child(div().flex_1().text_color(if on { theme::fg_bright() } else { theme::fg() }).child(name))
+                .child(div().text_color(theme::fg_muted()).child(branch))
+        });
+        let id = if section == "refs" { "refs-pick" } else { "graph-pick" };
+        Some(
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.))
+                .max_w(px(120.))
+                .h(px(18.))
+                .px(px(6.))
+                .mr(px(4.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if open { theme::focus_border() } else { theme::border_input() })
+                .font_weight(FontWeight::NORMAL)
+                .text_color(theme::fg_dim())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .tooltip(ui::tooltip("The repository shown here, of the ones picked"))
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    cx.stop_propagation();
+                    p.section_menu = if p.section_menu == Some(section) { None } else { Some(section) };
+                    cx.notify();
+                }))
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(9.)))
+                .when(open, |d| {
+                    d.child(
+                        deferred(
+                            anchored().snap_to_window().child(
+                                div()
+                                    .id(SharedString::from(format!("{section}-pick-menu")))
+                                    .occlude()
+                                    .mt(px(20.))
+                                    .w(px(220.))
+                                    .p(px(4.))
+                                    .bg(theme::bg_popup())
+                                    .border_1()
+                                    .border_color(theme::border_input())
+                                    .rounded(px(6.))
+                                    .shadow_lg()
+                                    .on_mouse_down_out(cx.listener(|p, _, _, cx| {
+                                        p.section_menu = None;
+                                        cx.notify();
+                                    }))
+                                    .children(items),
+                            ),
+                        )
+                        .with_priority(3),
+                    )
+                })
+                .into_any_element(),
+        )
     }
+
+    /// Changes of a picked repository not in front: its files, a click brings it to the front
+    /// (the commit box is then its) and shows the file's diff.
+    fn render_other_changes(&self, repo: &Entity<Repo>, cx: &mut Context<Self>) -> AnyElement {
+        let r = repo.read(cx);
+        let root = r.root.clone();
+        let st = &r.status;
+        let files: Vec<(Change, bool)> = st.conflicts.iter().map(|c| (c.clone(), false)).chain(st.staged.iter().map(|c| (c.clone(), true))).chain(st.unstaged.iter().map(|c| (c.clone(), false))).collect();
+        let name = r.name();
+        let count = st.change_count();
+        let rows = files.into_iter().enumerate().map(|(i, (c, staged))| {
+            let (color, letter) = (ui::status_color(c.status), c.status.letter());
+            let (file, dir) = match c.path.rsplit_once('/') {
+                Some((d, f)) => (f.to_string(), d.to_string()),
+                None => (c.path.clone(), String::new()),
+            };
+            let root = root.clone();
+            div()
+                .id(SharedString::from(format!("other-change-{name}-{i}")))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(22.))
+                .pl(px(22.))
+                .pr(px(10.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(Request::FocusRepo(root.clone()));
+                    Self::open_change_at(root.clone(), staged, &c, true, cx);
+                }))
+                .child(ui::file_icon(&file).size(px(14.)))
+                .child(div().flex_none().text_color(theme::fg()).child(file))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(11.)).text_color(theme::fg_muted()).child(dir))
+                .child(div().flex_none().text_color(color).child(letter))
+                .into_any_element()
+        });
+        let rows: Vec<AnyElement> = rows.collect();
+        div()
+            .flex()
+            .flex_col()
+            .child(self.render_group_head(repo, false, cx))
+            .when(count == 0, |d| d.child(div().pl(px(22.)).h(px(22.)).text_color(theme::fg_muted()).child("No changes")))
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// A picked repository's name over its changes (several picked): branch, how many, and ×.
+    fn render_group_head(&self, repo: &Entity<Repo>, front: bool, cx: &mut Context<Self>) -> AnyElement {
+        let r = repo.read(cx);
+        let (root, name, branch, count) = (r.root.clone(), r.name(), r.branch_label(), r.status.change_count());
+        let sel = format!("changes-group-{name}");
+        let root2 = root.clone();
+        div()
+            .id(SharedString::from(sel.clone()))
+            .debug_selector(move || sel)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(24.))
+            .px(px(10.))
+            .mt(px(4.))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(front, |d| d.text_color(theme::fg_bright()))
+            .when(!front, |d| d.text_color(theme::fg_dim()).cursor_pointer().hover(|s| s.bg(theme::hover())))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::FocusRepo(root.clone()))))
+            .child(ui::small_icon("repo", if front { theme::accent() } else { theme::fg_muted() }))
+            .child(div().flex_none().child(name.clone()))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::NORMAL).text_color(theme::fg_muted()).child(branch))
+            .when(count > 0, |d| d.child(ui::badge(count.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
+            .child(
+                ui::icon_button(SharedString::from(format!("changes-unpick-{name}")), "close")
+                    .debug_selector(move || format!("changes-unpick-{name}"))
+                    .tooltip(ui::tooltip("Take this repository away from the ones shown"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(Request::ToggleRepo(root2.clone()));
+                    })),
+            )
+            .into_any_element()
+    }
+
 
     #[cfg(test)]
     pub fn changes_scroll_max(&self) -> f32 {
@@ -709,6 +894,11 @@ impl GitPanel {
 
     fn open_change(&self, staged: bool, change: &Change, preview: bool, cx: &mut Context<Self>) {
         let root = self.repo.read(cx).root.clone();
+        Self::open_change_at(root, staged, change, preview, cx);
+    }
+
+    /// A change of the repository at `root`: its diff (a new or conflicted file: the file).
+    fn open_change_at(root: std::path::PathBuf, staged: bool, change: &Change, preview: bool, cx: &mut Context<Self>) {
         if matches!(change.status, FileStatus::Untracked | FileStatus::Conflicted) {
             let path = root.join(&change.path);
             return cx.emit(if preview { Request::ShowFile(path) } else { Request::OpenFile { path, line: None, preview } });
@@ -1065,10 +1255,13 @@ impl GitPanel {
     /// The Repository section: its header, and the tree when open (closed, the tree still
     /// draws the graph's menus and dialogs).
     fn render_refs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pick = self.render_section_pick("refs", cx);
         let header = ui::section_header("refs-header", "Repository", self.refs_open, cx.listener(|p, _, _, cx| p.toggle_refs(cx))).child(
             div()
                 .flex()
+                .items_center()
                 .gap(px(1.))
+                .children(pick)
                 .child(ui::icon_button("refs-open-tab", "maximize").debug_selector(|| "refs-open-tab".into()).tooltip(ui::tooltip("Open the Git tab: history, branches and changes side by side")).on_click(cx.listener(|p, _, _, cx| {
                     cx.stop_propagation();
                     cx.emit(Request::OpenGitTab(p.repo.read(cx).root.clone()));
@@ -1564,6 +1757,7 @@ impl GitPanel {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.changes_scroll)
+            .when(self.picked.len() > 1, |d| d.child(self.render_group_head(&self.repo.clone(), true, cx)))
             .child(
                 div()
                     .px(px(12.))
@@ -1662,6 +1856,7 @@ impl GitPanel {
                 )
             })
             .when(!clean, |d| d.children(rows.iter().enumerate().map(|(ix, row)| self.render_list_row(row, ix, focused, cx))))
+            .children(self.picked.iter().filter(|r| **r != self.repo).cloned().collect::<Vec<_>>().into_iter().map(|r| self.render_other_changes(&r, cx)))
     }
 
     fn reachability(&self, cx: &App) -> Rc<(Vec<bool>, Option<usize>)> {
@@ -2003,6 +2198,7 @@ impl Render for GitPanel {
                     }))),
             );
 
+        let graph_pick = self.render_section_pick("graph", cx);
         let graph_header = ui::section_header("graph-header", "Graph", self.graph_open, cx.listener(|p, _, _, cx| {
                 p.graph_open = !p.graph_open;
                 cx.notify();
@@ -2012,6 +2208,7 @@ impl Render for GitPanel {
                     .flex()
                     .items_center()
                     .gap(px(1.))
+                    .children(graph_pick)
                     .child(
                         div()
                             .flex()
@@ -2128,7 +2325,6 @@ impl Render for GitPanel {
                     }))),
             )
             .when(self.repos.len() > 1, |d| d.child(self.render_repo_picker(cx)))
-            .when(self.repo_menu && self.repos.len() > 1, |d| d.child(deferred(self.render_repo_menu(cx)).with_priority(2)))
             .child(
                 div()
                     .flex()
@@ -2392,49 +2588,162 @@ mod tree_tests {
     }
 }
 
-/// The repository shown, with its branch: a click opens the menu of the others. Source Control
-/// and Pull requests both show it, for the same repository.
-pub(crate) fn repo_picker(id: &'static str, repo: &Entity<Repo>, open: bool, cx: &App) -> Stateful<Div> {
-    let repo = repo.read(cx);
-    let (name, branch) = (repo.name(), repo.branch_label());
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.))
-        .h(px(REPO_H - 6.))
-        .mx(px(10.))
-        .mb(px(6.))
-        .px(px(8.))
-        .rounded(px(4.))
-        .bg(theme::ca(0xffffff0d))
-        .border_1()
-        .border_color(if open { theme::focus_border() } else { theme::border_input() })
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::ca(0xffffff17)))
-        .tooltip(ui::tooltip("Repository shown in Source Control and Pull requests"))
-        .child(ui::small_icon("repo", theme::fg_dim()))
-        .child(div().flex_none().text_color(theme::fg_bright()).child(name))
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_dim()).child(branch))
-        .child(ui::small_icon("chevron-down", theme::fg_dim()))
+/// Height of the repository choice: the picker, or the list of the picked and its last row.
+pub(crate) fn choice_h(picked: usize) -> f32 {
+    if picked > 1 { picked as f32 * 24. + 24. + 10. } else { REPO_H }
 }
 
-/// The repositories to pick from, under the picker (`top`: where the picker's row starts);
-/// picking one asks the workspace to show it everywhere (Source Control and Pull requests).
-pub(crate) fn repo_menu<V: EventEmitter<Request>>(prefix: &'static str, repos: &[Entity<Repo>], current: &Entity<Repo>, top: f32, cx: &mut Context<V>) -> Stateful<Div> {
+/// The repositories picked, shared by Source Control and Pull requests. One: a picker with its
+/// branch. Several: a list, each with ×, the one in front marked (a click brings another), and
+/// a last row for the menu. The menu: a checkbox adds or takes away one, a name shows only it.
+pub(crate) fn repo_choice<V: EventEmitter<Request> + 'static>(
+    prefix: &'static str,
+    repos: &[Entity<Repo>],
+    picked: &[Entity<Repo>],
+    front: &Entity<Repo>,
+    open: bool,
+    set_open: fn(&mut V, bool, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let menu = open.then(|| {
+        deferred(
+            anchored().snap_to_window().child(
+                repo_menu(prefix, repos, picked, front, cx)
+                    .on_mouse_down_out(cx.listener(move |v, _, _, cx| set_open(v, false, cx)))
+                    .on_click(cx.listener(move |v, _, _, cx| set_open(v, false, cx))),
+            ),
+        )
+        .with_priority(2)
+    });
+    let toggle = cx.listener(move |v, _, _, cx| set_open(v, !open, cx));
+    if picked.len() < 2 {
+        let repo = front.read(cx);
+        let (name, branch) = (repo.name(), repo.branch_label());
+        let id = SharedString::from(format!("{prefix}-picker"));
+        return div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(
+                div()
+                    .id(id.clone())
+                    .debug_selector(move || id.to_string())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(REPO_H - 6.))
+                    .mx(px(10.))
+                    .mb(px(6.))
+                    .px(px(8.))
+                    .rounded(px(4.))
+                    .bg(theme::ca(0xffffff0d))
+                    .border_1()
+                    .border_color(if open { theme::focus_border() } else { theme::border_input() })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::ca(0xffffff17)))
+                    .tooltip(ui::tooltip("Repositories shown in Source Control and Pull requests: pick one, or several"))
+                    .on_click(toggle)
+                    .child(ui::small_icon("repo", theme::fg_dim()))
+                    .child(div().flex_none().text_color(theme::fg_bright()).child(name))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_dim()).child(branch))
+                    .child(ui::small_icon("chevron-down", theme::fg_dim())),
+            )
+            .children(menu)
+            .into_any_element();
+    }
+    let rows = picked.iter().map(|r| {
+        let repo = r.read(cx);
+        let (root, name, branch, changes, on) = (repo.root.clone(), repo.name(), repo.branch_label(), repo.status.change_count(), r == front);
+        let root2 = root.clone();
+        let (row_id, x_id) = (format!("{prefix}-picked-{name}"), format!("{prefix}-unpick-{name}"));
+        div()
+            .id(SharedString::from(row_id.clone()))
+            .debug_selector(move || row_id)
+            .group("picked-row")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(24.))
+            .px(px(6.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when(on, |d| d.bg(theme::selected()))
+            .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::FocusRepo(root.clone()))))
+            .child(div().flex_none().w(px(8.)).text_color(theme::frame_focused()).child(if on { "●" } else { "" }))
+            .child(div().flex_none().text_color(if on { theme::fg_bright() } else { theme::fg() }).child(name))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_muted()).child(branch))
+            .when(changes > 0, |d| d.child(ui::badge(changes.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
+            .child(
+                div()
+                    .id(SharedString::from(x_id.clone()))
+                    .debug_selector(move || x_id)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.))
+                    .rounded(px(3.))
+                    .hover(|s| s.bg(theme::hover()))
+                    .tooltip(ui::tooltip("Take it away from the ones shown"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(Request::ToggleRepo(root2.clone()));
+                    }))
+                    .child(ui::icon("close", theme::fg_muted()).size(px(10.))),
+            )
+    });
+    let more = SharedString::from(format!("{prefix}-picker"));
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .mx(px(10.))
+        .mb(px(6.))
+        .p(px(2.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if open { theme::focus_border() } else { theme::border_input() })
+        .children(rows)
+        .child(
+            div()
+                .id(more.clone())
+                .debug_selector(move || more.to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(6.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_color(theme::fg_muted())
+                .hover(|s| s.bg(theme::hover()).text_color(theme::fg()))
+                .on_click(toggle)
+                .child(ui::small_icon("plus", theme::fg_muted()))
+                .child(format!("{} repositories", picked.len())),
+        )
+        .children(menu)
+        .into_any_element()
+}
+
+/// The repositories to pick from: the checkbox adds one to the ones shown or takes it away; a
+/// click on the name shows only that one (Source Control and Pull requests alike).
+pub(crate) fn repo_menu<V: EventEmitter<Request>>(prefix: &'static str, repos: &[Entity<Repo>], picked: &[Entity<Repo>], current: &Entity<Repo>, cx: &mut Context<V>) -> Stateful<Div> {
     let common = common_parent(repos.iter().map(|r| r.read(cx).root.clone()));
     let items: Vec<AnyElement> = repos
         .iter()
         .enumerate()
         .map(|(ix, r)| {
             let active = r == current;
+            let checked = picked.contains(r);
             let repo = r.read(cx);
             let root = repo.root.clone();
+            let root2 = root.clone();
             let rel = common.as_ref().and_then(|c| root.parent()?.strip_prefix(c).ok()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
             let changes = repo.status.change_count();
             let name = repo.name();
+            let check_id = format!("{prefix}-check-{name}");
             let (label, branch) = (repo.name(), repo.branch_label());
             div()
                 .id((SharedString::from(format!("{prefix}-item")), ix))
@@ -2443,14 +2752,35 @@ pub(crate) fn repo_menu<V: EventEmitter<Request>>(prefix: &'static str, repos: &
                 .items_center()
                 .gap(px(6.))
                 .h(px(26.))
-                .px(px(8.))
+                .px(px(6.))
                 .mx(px(4.))
                 .rounded(px(3.))
                 .cursor_pointer()
                 .when(active, |d| d.bg(theme::selected()))
                 .hover(|s| s.bg(theme::selected_focused()))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::SelectRepo(root.clone()))))
-                .child(div().w(px(10.)).text_color(theme::frame_focused()).child(if active { "●" } else { "" }))
+                .child(
+                    div()
+                        .id(SharedString::from(check_id.clone()))
+                        .debug_selector(move || check_id)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(14.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if checked { theme::accent() } else { theme::border_input() })
+                        .when(checked, |d| d.bg(theme::accent()))
+                        .tooltip(ui::tooltip(if checked { "Take it away from the ones shown" } else { "Show it too" }))
+                        // Toggling keeps the menu open, to pick several.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(Request::ToggleRepo(root2.clone()));
+                        }))
+                        .when(checked, |d| d.child(ui::icon("check", theme::bg_editor()).size(px(10.)))),
+                )
                 .child(div().flex_none().text_color(if active { theme::fg_bright() } else { theme::fg() }).child(label))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_muted()).child(rel))
                 .child(div().flex_none().flex().items_center().gap(px(3.)).text_color(theme::fg_dim()).child(ui::small_icon("git", theme::fg_dim()).size(px(11.))).child(branch))
@@ -2460,11 +2790,9 @@ pub(crate) fn repo_menu<V: EventEmitter<Request>>(prefix: &'static str, repos: &
         .collect();
     div()
         .id(SharedString::from(format!("{prefix}-menu")))
+        .debug_selector(move || format!("{prefix}-menu"))
         .occlude()
-        .absolute()
-        .top(px(top + REPO_H - 4.))
-        .left(px(10.))
-        .right(px(10.))
+        .w(px(300.))
         .max_h(px(420.))
         .py(px(4.))
         .bg(theme::bg_popup())

@@ -14,20 +14,26 @@ const STATES: [(&str, &str); 4] = [("open", "Open"), ("merged", "Merged"), ("clo
 
 pub struct PrPanel {
     focus: FocusHandle,
+    /// The repository in front (New pull request is for it).
     root: Option<PathBuf>,
+    /// The repositories listed: the ones picked (Source Control's too), each under its name when
+    /// there are several.
+    roots: Vec<PathBuf>,
     /// One of `STATES`' keys.
     pub state: &'static str,
-    /// Each state's list as last read (switching back shows it at once while it's read again).
-    lists: std::collections::HashMap<&'static str, Result<Vec<gh::Pr>, String>>,
+    /// Each repository's list of each state as last read (switching back shows it at once while
+    /// it's read again).
+    lists: std::collections::HashMap<(PathBuf, &'static str), Result<Vec<gh::Pr>, String>>,
     /// The state being read with gh.
     loading: Option<&'static str>,
-    selected: Option<u64>,
+    selected: Option<(PathBuf, u64)>,
     _load: Option<Task<()>>,
     /// The workspace's repositories (a picker shows when there are several, the same one as
     /// Source Control's) and the one shown.
     repos: Vec<Entity<crate::repo::Repo>>,
+    picked: Vec<Entity<crate::repo::Repo>>,
     current: Option<Entity<crate::repo::Repo>>,
-    repo_menu: bool,
+    pub(crate) repo_menu: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -38,12 +44,14 @@ impl PrPanel {
         Self {
             focus: cx.focus_handle(),
             root: None,
+            roots: Vec::new(),
             state: "open",
             lists: Default::default(),
             loading: None,
             selected: None,
             _load: None,
             repos: Vec::new(),
+            picked: Vec::new(),
             current: None,
             repo_menu: false,
             _subs: Vec::new(),
@@ -54,21 +62,24 @@ impl PrPanel {
         self.focus.clone()
     }
 
-    /// The repository to list; read the first time and when it changes.
-    pub fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.root.as_ref() != Some(&root) {
-            self.root = Some(root);
-            self.selected = None;
-            self.lists.clear();
-            self.reload(cx);
+    /// The repositories to list and the one in front; read when a new one is listed.
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>, front: PathBuf, cx: &mut Context<Self>) {
+        self.root = Some(front);
+        if self.roots != roots {
+            let new = roots.iter().any(|r| !self.lists.contains_key(&(r.clone(), self.state)));
+            self.roots = roots;
+            if new {
+                self.reload(cx);
+            }
+            cx.notify();
         }
     }
 
     /// The workspace's repositories and the one shown (Source Control's too).
-    pub fn set_repos(&mut self, repos: Vec<Entity<crate::repo::Repo>>, current: Entity<crate::repo::Repo>, cx: &mut Context<Self>) {
-        if self.current.as_ref() != Some(&current) || self.repos != repos {
-            self.repo_menu = false;
+    pub fn set_repos(&mut self, repos: Vec<Entity<crate::repo::Repo>>, current: Entity<crate::repo::Repo>, picked: Vec<Entity<crate::repo::Repo>>, cx: &mut Context<Self>) {
+        if self.current.as_ref() != Some(&current) || self.repos != repos || self.picked != picked {
             self.repos = repos;
+            self.picked = picked;
             self.current = Some(current);
             cx.notify();
         }
@@ -77,8 +88,8 @@ impl PrPanel {
     /// The review tab in front (None: another tab): its row is marked in the list.
     pub fn set_pr(&mut self, pr: Option<Entity<PrView>>, cx: &mut Context<Self>) {
         if let Some(p) = &pr {
-            let n = p.read(cx).number;
-            if self.selected != Some(n) {
+            let n = (p.read(cx).repo.read(cx).root.clone(), p.read(cx).number);
+            if self.selected.as_ref() != Some(&n) {
                 self.selected = Some(n);
                 cx.notify();
             }
@@ -86,14 +97,22 @@ impl PrPanel {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else { return };
+        if self.roots.is_empty() {
+            return;
+        }
         let state = self.state;
         self.loading = Some(state);
-        let task = cx.background_executor().spawn(async move { gh::list(&root, state).map_err(|e| e.to_string()) });
+        // Each repository at the same time.
+        let tasks: Vec<_> = self.roots.iter().cloned().map(|root| cx.background_executor().spawn(async move { (root.clone(), gh::list(&root, state).map_err(|e| e.to_string())) })).collect();
         self._load = Some(cx.spawn(async move |p, cx| {
-            let prs = task.await;
+            let mut got = Vec::new();
+            for t in tasks {
+                got.push(t.await);
+            }
             p.update(cx, |p, cx| {
-                p.lists.insert(state, prs);
+                for (root, prs) in got {
+                    p.lists.insert((root, state), prs);
+                }
                 p.loading = None;
                 cx.notify();
             })
@@ -102,8 +121,9 @@ impl PrPanel {
         cx.notify();
     }
 
-    fn render_row(&self, p: &gh::Pr, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_row(&self, p: &gh::Pr, root: &PathBuf, cx: &mut Context<Self>) -> impl IntoElement {
         let n = p.number;
+        let root = root.clone();
         let state_color = match p.state.as_str() {
             "MERGED" => rgb(0xa371f7).into(),
             "CLOSED" => theme::git_deleted(),
@@ -123,7 +143,7 @@ impl PrPanel {
             _ => None,
         };
         let age = github_time(&p.updated_at).map(crate::util::short_time).unwrap_or_default();
-        let selected = self.selected == Some(n);
+        let selected = self.selected.as_ref() == Some(&(root.clone(), n));
         let tip = format!("#{n} {}\n{} → {} · by {}", p.title, p.head_ref_name, p.base_ref_name, p.author.login);
         div()
             .id(("pr-row", n as usize))
@@ -139,10 +159,8 @@ impl PrPanel {
             .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
             .tooltip(ui::tooltip_text(tip))
             .on_click(cx.listener(move |p, _, _, cx| {
-                p.selected = Some(n);
-                if let Some(root) = p.root.clone() {
-                    cx.emit(Request::OpenPr(root, n));
-                }
+                p.selected = Some((root.clone(), n));
+                cx.emit(Request::OpenPr(root.clone(), n));
                 cx.notify();
             }))
             .child(div().flex_none().pt(px(2.)).child(ui::icon("pull-request", state_color).size(px(13.))))
@@ -171,6 +189,50 @@ impl PrPanel {
             )
     }
 
+    /// Several repositories: each one's pull requests under its name.
+    fn render_groups(&self, state_name: &str, cx: &mut Context<Self>) -> AnyElement {
+        let groups: Vec<AnyElement> = self
+            .roots
+            .clone()
+            .iter()
+            .map(|root| {
+                let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let list = self.lists.get(&(root.clone(), self.state));
+                let note = |text: String| div().pl(px(22.)).pr(px(10.)).py(px(3.)).text_color(theme::fg_muted()).child(text).into_any_element();
+                let rows: Vec<AnyElement> = match list {
+                    None => vec![note("Fetching…".into())],
+                    Some(Err(e)) => vec![note(e.lines().next().unwrap_or("Couldn't list them").to_string())],
+                    Some(Ok(l)) if l.is_empty() => vec![note(format!("No {state_name} pull requests"))],
+                    Some(Ok(l)) => l.clone().iter().map(|p| self.render_row(p, root, cx).into_any_element()).collect(),
+                };
+                let count = list.and_then(|l| l.as_ref().ok()).map(|l| l.len()).unwrap_or(0);
+                let sel = format!("pr-group-{name}");
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .debug_selector(move || sel)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(24.))
+                            .px(px(12.))
+                            .mt(px(4.))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::fg_dim())
+                            .child(ui::small_icon("repo", theme::fg_muted()))
+                            .child(name)
+                            .when(count > 0, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme::fg_muted()).child(count.to_string()))),
+                    )
+                    .children(rows)
+                    .into_any_element()
+            })
+            .collect();
+        div().id("pr-list").flex().flex_col().gap(px(1.)).pb(px(8.)).flex_1().min_h_0().overflow_y_scroll().children(groups).into_any_element()
+    }
+
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let segment = |key: &'static str, label: &'static str, on: bool| {
             div()
@@ -189,10 +251,18 @@ impl PrPanel {
                 .child(label)
         };
         let name = STATES.iter().find(|(k, _)| *k == self.state).map_or("", |s| s.1).to_lowercase();
-        let shown = self.lists.get(self.state);
+        let several = self.roots.len() > 1;
+        let shown = if several { None } else { self.roots.first().and_then(|r| self.lists.get(&(r.clone(), self.state))) };
         let loading = self.loading.is_some();
-        let count = shown.and_then(|p| p.as_ref().ok()).map(|p| p.len());
+        let count = if several {
+            let lists: Vec<_> = self.roots.iter().filter_map(|r| self.lists.get(&(r.clone(), self.state))?.as_ref().ok()).collect();
+            (!lists.is_empty()).then(|| lists.iter().map(|l| l.len()).sum())
+        } else {
+            shown.and_then(|p| p.as_ref().ok()).map(|p| p.len())
+        };
+        let root = self.roots.first().cloned().unwrap_or_default();
         let body: AnyElement = match shown {
+            _ if several => self.render_groups(&name, cx),
             _ if self.root.is_none() => ui::empty_state("pull-request", "No repository", "Open a folder with a GitHub repository.").into_any_element(),
             None => div()
                 .flex_1()
@@ -220,7 +290,7 @@ impl PrPanel {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .children(list.clone().iter().map(|p| self.render_row(p, cx).into_any_element()).collect::<Vec<_>>())
+                .children(list.clone().iter().map(|p| self.render_row(p, &root, cx).into_any_element()).collect::<Vec<_>>())
                 .into_any_element(),
         };
         div()
@@ -246,10 +316,11 @@ impl PrPanel {
                     .child(ui::icon_button("pr-refresh", "refresh").debug_selector(|| "pr-refresh".into()).tooltip(ui::tooltip("Read them again")).when(!loading, |b| b.on_click(cx.listener(|p, _, _, cx| p.reload(cx))))),
             )
             .when_some(self.current.clone().filter(|_| self.repos.len() > 1), |d, repo| {
-                d.child(crate::git_panel::repo_picker("pr-repo-picker", &repo, self.repo_menu, cx).on_click(cx.listener(|p, _, _, cx| {
-                    p.repo_menu = !p.repo_menu;
+                let (repos, picked) = (self.repos.clone(), self.picked.clone());
+                d.child(crate::git_panel::repo_choice("pr-repo", &repos, &picked, &repo, self.repo_menu, |p: &mut Self, open, cx| {
+                    p.repo_menu = open;
                     cx.notify();
-                })))
+                }, cx))
             })
             // Read again with a list shown: a thin bar running under the header.
             .child(div().flex_none().h(px(2.)).w_full().when(loading && count.is_some(), |d| d.debug_selector(|| "pr-refreshing".into()).child(progress_bar("pr-refresh-bar", None))))
@@ -278,17 +349,7 @@ impl PrPanel {
 impl Render for PrPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.render_list(cx);
-        let menu = match (&self.current, self.repo_menu && self.repos.len() > 1) {
-            (Some(current), true) => {
-                let close = |p: &mut Self, cx: &mut Context<Self>| {
-                    p.repo_menu = false;
-                    cx.notify();
-                };
-                Some(deferred(crate::git_panel::repo_menu("pr-repo", &self.repos.clone(), &current.clone(), 35., cx).on_mouse_down_out(cx.listener(move |p, _, _, cx| close(p, cx))).on_click(cx.listener(move |p, _, _, cx| close(p, cx)))).with_priority(2))
-            }
-            _ => None,
-        };
-        div().key_context("PrPanel").track_focus(&self.focus).relative().size_full().text_size(px(12.)).child(body).children(menu)
+        div().key_context("PrPanel").track_focus(&self.focus).relative().size_full().text_size(px(12.)).child(body)
     }
 }
 

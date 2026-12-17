@@ -91,6 +91,11 @@ pub enum Request {
     CompareFiles(PathBuf, PathBuf),
     /// Show this repository in the Source Control panel.
     SelectRepo(PathBuf),
+    /// Add a repository to the ones picked (Source Control and Pull requests show them all),
+    /// or take it away (never the last one).
+    ToggleRepo(PathBuf),
+    /// One of the picked repositories to the front: the commit box, Repository and Graph show it.
+    FocusRepo(PathBuf),
     /// Pick a folder to add to the workspace.
     AddFolder,
     /// An HTML file opened in the default browser, straight from disk.
