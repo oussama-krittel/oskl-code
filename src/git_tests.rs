@@ -796,7 +796,10 @@ fn the_graph_filter_applies_at_once_and_labels_only_the_picked_branches(cx: &mut
     let shown = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
         ws.read_with(cx, |ws, cx| ws.repo.read(cx).commits.iter().map(|c| (c.subject.clone(), c.refs.iter().map(|r| r.name.clone()).collect::<Vec<_>>())).collect::<Vec<_>>())
     };
-    click(cx, "graph-scope");
+    // Graph's … menu, Branches shown.
+    let _ = at(cx, "graph-more");
+    ws.update(cx, |ws, cx| ws.git_panel.update(cx, |p, cx| p.open_scope(cx)));
+    cx.run_until_parked();
     settle(&ws, cx);
     click(cx, "scope-local-feature");
     settle(&ws, cx);

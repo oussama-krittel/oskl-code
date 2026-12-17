@@ -250,6 +250,12 @@ pub struct DraggedGitPart {
     pub label: String,
 }
 
+/// A picked repository's section in Changes, dragged to another place in the list.
+pub struct DraggedRepo {
+    pub root: std::path::PathBuf,
+    pub label: String,
+}
+
 pub struct DraggedFile {
     pub path: std::path::PathBuf,
     pub label: String,

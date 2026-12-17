@@ -34,6 +34,9 @@ pub struct PrPanel {
     picked: Vec<Entity<crate::repo::Repo>>,
     current: Option<Entity<crate::repo::Repo>>,
     pub(crate) repo_menu: bool,
+    pub(crate) repo_several: bool,
+    /// Repositories whose pull requests are folded away (several picked).
+    folded: std::collections::HashSet<PathBuf>,
     _subs: Vec<Subscription>,
 }
 
@@ -54,6 +57,8 @@ impl PrPanel {
             picked: Vec::new(),
             current: None,
             repo_menu: false,
+            repo_several: false,
+            folded: Default::default(),
             _subs: Vec::new(),
         }
     }
@@ -207,30 +212,45 @@ impl PrPanel {
                 };
                 let count = list.and_then(|l| l.as_ref().ok()).map(|l| l.len()).unwrap_or(0);
                 let sel = format!("pr-group-{name}");
+                let open = !self.folded.contains(root);
+                let key = root.clone();
                 div()
                     .flex()
                     .flex_col()
                     .child(
                         div()
+                            .id(SharedString::from(sel.clone()))
                             .debug_selector(move || sel)
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(px(6.))
-                            .h(px(24.))
-                            .px(px(12.))
-                            .mt(px(4.))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::fg_dim())
-                            .child(ui::small_icon("repo", theme::fg_muted()))
-                            .child(name)
-                            .when(count > 0, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme::fg_muted()).child(count.to_string()))),
+                            .h(px(26.))
+                            .pl(px(8.))
+                            .pr(px(10.))
+                            .bg(theme::ca(0xffffff08))
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::hover()))
+                            .on_click(cx.listener(move |p, _, _, cx| {
+                                if !p.folded.remove(&key) {
+                                    p.folded.insert(key.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(ui::small_icon(if open { "chevron-down" } else { "chevron-right" }, theme::fg_muted()).size(px(10.)))
+                            .child(ui::small_icon("repo", theme::fg_dim()))
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(name))
+                            .when(count > 0, |d| d.child(ui::badge(count.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.)))),
                     )
-                    .children(rows)
+                    // Under its name, set in.
+                    .when(open, |d| d.child(div().flex().flex_col().gap(px(1.)).pl(px(12.)).pt(px(2.)).pb(px(6.)).children(rows)))
                     .into_any_element()
             })
             .collect();
-        div().id("pr-list").flex().flex_col().gap(px(1.)).pb(px(8.)).flex_1().min_h_0().overflow_y_scroll().children(groups).into_any_element()
+        div().id("pr-list").flex().flex_col().pb(px(8.)).flex_1().min_h_0().overflow_y_scroll().children(groups).into_any_element()
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -317,8 +337,9 @@ impl PrPanel {
             )
             .when_some(self.current.clone().filter(|_| self.repos.len() > 1), |d, repo| {
                 let (repos, picked) = (self.repos.clone(), self.picked.clone());
-                d.child(crate::git_panel::repo_choice("pr-repo", &repos, &picked, &repo, self.repo_menu, |p: &mut Self, open, cx| {
+                d.child(crate::git_panel::repo_choice("pr-repo", &repos, &picked, &repo, self.repo_menu, self.repo_several, |p: &mut Self, open, several, cx| {
                     p.repo_menu = open;
+                    p.repo_several = several;
                     cx.notify();
                 }, cx))
             })

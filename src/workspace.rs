@@ -645,6 +645,8 @@ pub struct Workspace {
     git: Entity<Repo>,
     /// The repositories picked in Source Control and Pull requests (roots); `git` is one of them.
     picked: Vec<PathBuf>,
+    /// Each repository section's actions in Changes (several picked) go to its repository.
+    group_subs: Vec<Subscription>,
     repo_subs: Vec<Subscription>,
     tree: Entity<FileTree>,
     git_panel: Entity<GitPanel>,
@@ -816,6 +818,7 @@ impl Workspace {
             outline_at: None,
             git: repo.clone(),
             picked: Vec::new(),
+            group_subs: Vec::new(),
             folders: Vec::new(),
             repos: Vec::new(),
             repo_subs: Vec::new(),
@@ -1022,23 +1025,9 @@ impl Workspace {
         }
         self.repo_subs = watched.iter().flat_map(|r| self.subscribe_repo(r, window, cx)).collect();
         self.repos = list;
-        // The picked ones still there, and always the one in front (a project starts with one).
-        let roots: Vec<PathBuf> = self.repos.iter().map(|r| r.read(cx).root.clone()).collect();
-        self.picked.retain(|p| roots.contains(p));
-        let front = self.git.read(cx).root.clone();
-        if !self.picked.contains(&front) {
-            self.picked.push(front);
-        }
-        let (repos, git, picked) = (self.repos.clone(), self.git.clone(), self.picked_repos(cx));
-        let parts: Vec<Entity<GitPanel>> = self.tabs.iter().filter_map(|t| if let TabKind::GitPart(v) = &t.kind { Some(v.clone()) } else { None }).collect();
-        for p in std::iter::once(self.git_panel.clone()).chain(parts) {
-            let (repos, git, picked) = (repos.clone(), git.clone(), picked.clone());
-            p.update(cx, |p, cx| {
-                p.set_repos(repos, git, cx);
-                p.set_picked(picked, cx);
-            });
-        }
+        self.push_repos(window, cx);
         let extra: Vec<PathBuf> = self.folders.iter().map(|f| f.read(cx).root.clone()).collect();
+        let repos = self.repos.clone();
         self.tree.update(cx, |t, cx| t.set_workspace(extra, repos, cx));
         cx.notify();
     }
@@ -1086,9 +1075,75 @@ impl Workspace {
         }
     }
 
-    /// The picked repositories, in the order they're listed.
+    /// The repositories, picked ones and the one in front to the panels: Source Control (and its
+    /// sections in tabs) with a section per picked repository in Changes when there are several.
+    fn push_repos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The picked ones still there, and always the one in front (a project starts with one).
+        let roots: Vec<PathBuf> = self.repos.iter().map(|r| r.read(cx).root.clone()).collect();
+        self.picked.retain(|p| roots.contains(p));
+        let front = self.git.read(cx).root.clone();
+        if !self.picked.contains(&front) {
+            self.picked.push(front);
+        }
+        let (repos, git, picked) = (self.repos.clone(), self.git.clone(), self.picked_repos(cx));
+        let parts: Vec<Entity<GitPanel>> = self.tabs.iter().filter_map(|t| if let TabKind::GitPart(v) = &t.kind { Some(v.clone()) } else { None }).collect();
+        let mut subs = Vec::new();
+        for host in std::iter::once(self.git_panel.clone()).chain(parts) {
+            // Each host its own sections (a view is drawn in one place), kept while picked.
+            let old: Vec<Entity<GitPanel>> = host.read(cx).groups().to_vec();
+            let groups: Vec<Entity<GitPanel>> = if picked.len() > 1 {
+                picked
+                    .iter()
+                    .map(|r| {
+                        let root = r.read(cx).root.clone();
+                        old.iter().find(|g| g.read(cx).root(cx) == root).cloned().unwrap_or_else(|| {
+                            let r = r.clone();
+                            cx.new(|cx| {
+                                let mut g = GitPanel::new(r, window, cx);
+                                g.set_embedded(cx);
+                                g
+                            })
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for g in &groups {
+                let root = g.read(cx).root(cx);
+                // Its actions are its repository's: it comes to the front (Repository, Graph and
+                // diffs follow), its place in the list stays.
+                subs.push(cx.subscribe_in(g, window, move |ws, _, req: &Request, window, cx| {
+                    if !matches!(req, Request::ToggleRepo(_) | Request::MoveRepo { .. }) {
+                        ws.set_front(&root, window, cx);
+                    }
+                    ws.handle_request(req, window, cx);
+                }));
+            }
+            let (repos, git, picked) = (repos.clone(), git.clone(), picked.clone());
+            host.update(cx, |p, cx| {
+                p.set_repos(repos, git, cx);
+                p.set_picked(picked, cx);
+                p.set_groups(groups, cx);
+            });
+        }
+        self.group_subs = subs;
+        cx.notify();
+    }
+
+    /// A picked repository to the front without looking for repositories again.
+    fn set_front(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git.read(cx).root != root
+            && let Some(r) = self.repos.iter().find(|r| r.read(cx).root == root).cloned()
+        {
+            self.git = r;
+            self.push_repos(window, cx);
+        }
+    }
+
+    /// The picked repositories, in the order picked (dragging a section in Changes reorders them).
     fn picked_repos(&self, cx: &App) -> Vec<Entity<Repo>> {
-        let mut out: Vec<Entity<Repo>> = self.repos.iter().filter(|r| self.picked.contains(&r.read(cx).root)).cloned().collect();
+        let mut out: Vec<Entity<Repo>> = self.picked.iter().filter_map(|p| self.repos.iter().find(|r| r.read(cx).root == *p).cloned()).collect();
         if !out.contains(&self.git) {
             out.insert(0, self.git.clone());
         }
@@ -1109,7 +1164,7 @@ impl Workspace {
                     return self.select_repo(&next, window, cx);
                 }
             }
-            self.refresh_repos(window, cx);
+            self.push_repos(window, cx);
         } else {
             self.picked.push(root.to_path_buf());
             self.select_repo(root, window, cx);
@@ -1119,7 +1174,7 @@ impl Workspace {
     fn select_repo(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = self.repos.iter().find(|r| r.read(cx).root == root).cloned() {
             self.git = r;
-            self.refresh_repos(window, cx);
+            self.push_repos(window, cx);
         }
     }
 
@@ -1753,6 +1808,14 @@ impl Workspace {
                 self.select_repo(root, window, cx);
             }
             Request::ToggleRepo(root) => self.toggle_repo(root, window, cx),
+            Request::MoveRepo { root, before } => {
+                if let Some(i) = self.picked.iter().position(|p| p == root) {
+                    let moved = self.picked.remove(i);
+                    let at = self.picked.iter().position(|p| p == before).unwrap_or(self.picked.len());
+                    self.picked.insert(at, moved);
+                    self.push_repos(window, cx);
+                }
+            }
             Request::OpenGitPart(part) => self.open_git_part(*part, None, window, cx),
             Request::FocusRepo(root) => {
                 if !self.picked.contains(root) {
@@ -2938,6 +3001,8 @@ impl Workspace {
             cx.subscribe_in(&refs, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
         );
         self.add_tab(TabKind::GitPart(view), sub, false, window, cx);
+        // Several picked: its own section per repository.
+        self.push_repos(window, cx);
     }
 
     /// Files dropped from outside the app: the first opens as `drop_file` says (in the pane,
@@ -10532,29 +10597,37 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         cx.run_until_parked();
         assert_eq!(picked(cx), vec!["api"], "a project starts with one");
 
-        // The checkbox adds one (and keeps the menu open to add more).
+        // One at a time until "Select several": then checkboxes, and the menu stays open.
         click(cx, "repo-picker");
-        click(cx, "repo-check-web");
+        assert!(cx.debug_bounds("repo-check-web").is_none(), "no checkboxes yet");
+        click(cx, "repo-several");
+        click(cx, "repo-item-web");
         assert!(cx.debug_bounds("repo-menu").is_some(), "still open");
         click(cx, "repo-check-docs");
-        assert_eq!(picked(cx), vec!["api", "docs", "web"]);
+        assert_eq!(picked(cx), vec!["api", "web", "docs"], "in the order picked");
         assert_eq!(front(cx), "docs", "the one added last is in front");
-        cx.simulate_keystrokes("escape");
         ws.update(cx, |ws, cx| ws.git_panel.update(cx, |p, cx| { p.repo_menu = false; cx.notify(); }));
 
-        // Several: a list with ×, and Changes under each one's name.
+        // Several: a list with ×, and in Changes each its own section with its commit box.
+        let groups = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.git_panel.read(cx).groups().iter().map(|g| g.read(cx).root(cx).file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>());
+        assert_eq!(groups(cx), vec!["api", "web", "docs"]);
         for name in ["api", "web", "docs"] {
             assert!(cx.debug_bounds(Box::leak(format!("repo-picked-{name}").into_boxed_str())).is_some(), "{name} listed");
-            assert!(cx.debug_bounds(Box::leak(format!("changes-group-{name}").into_boxed_str())).is_some(), "{name}'s changes");
+            assert!(cx.debug_bounds(Box::leak(format!("changes-group-{name}").into_boxed_str())).is_some(), "{name}'s section");
         }
-        // Repository and Graph show one of them, picked in their header.
+        let boxes = ws.read_with(cx, |ws, cx| ws.git_panel.read(cx).groups().iter().map(|g| g.read(cx).commit_input.entity_id()).collect::<std::collections::HashSet<_>>().len());
+        assert_eq!(boxes, 3, "a commit box each");
+        // Repository and Graph show one of them, picked in their header; the sections stay put.
         click(cx, "graph-pick");
         click(cx, "graph-pick-item-api");
         assert_eq!(front(cx), "api");
-        assert_eq!(picked(cx).len(), 3, "still all three");
-        // A change of another one brings it to the front and shows its diff.
-        click(cx, "changes-group-web");
-        assert_eq!(front(cx), "web");
+        assert_eq!(groups(cx), vec!["api", "web", "docs"]);
+        // A section's header folds it; dragged before another, it moves there.
+        let docs = ws.read_with(cx, |ws, cx| ws.repos.iter().find(|r| r.read(cx).name() == "docs").unwrap().read(cx).root.clone());
+        let api = ws.read_with(cx, |ws, cx| ws.repos.iter().find(|r| r.read(cx).name() == "api").unwrap().read(cx).root.clone());
+        ws.update_in(cx, |ws, window, cx| ws.handle_request(&crate::request::Request::MoveRepo { root: docs, before: api }, window, cx));
+        cx.run_until_parked();
+        assert_eq!(groups(cx), vec!["docs", "api", "web"]);
 
         // Pull requests list the same ones, and its × is Source Control's too.
         ws.update_in(cx, |ws, window, cx| ws.select_side(super::Side::Prs, window, cx));
@@ -10563,13 +10636,9 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click(cx, "pr-repo-unpick-docs");
         assert_eq!(picked(cx), vec!["api", "web"]);
         // Taking away the one in front brings another; never the last one.
-        click(cx, "pr-repo-unpick-web");
-        assert_eq!((picked(cx), front(cx)), (vec!["api".to_string()], "api".to_string()));
-        // A name in the menu: only that one.
-        click(cx, "pr-repo-picker");
-        click(cx, "pr-repo-check-web");
-        assert_eq!(picked(cx).len(), 2);
-        ws.update(cx, |ws, cx| ws.pr_panel.update(cx, |p, cx| { p.repo_menu = false; cx.notify(); }));
+        click(cx, "pr-repo-unpick-api");
+        assert_eq!((picked(cx), front(cx)), (vec!["web".to_string()], "web".to_string()));
+        // A name in the menu (not selecting several): only that one.
         click(cx, "pr-repo-picker");
         click(cx, "pr-repo-item-docs");
         assert_eq!((picked(cx), front(cx)), (vec!["docs".to_string()], "docs".to_string()));

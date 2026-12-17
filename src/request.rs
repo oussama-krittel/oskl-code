@@ -94,6 +94,8 @@ pub enum Request {
     /// Add a repository to the ones picked (Source Control and Pull requests show them all),
     /// or take it away (never the last one).
     ToggleRepo(PathBuf),
+    /// A picked repository dragged in Changes: it goes just before `before`.
+    MoveRepo { root: PathBuf, before: PathBuf },
     /// A section of Source Control (Changes, Repository, Graph) in a tab of its own.
     OpenGitPart(crate::git_panel::GitPart),
     /// One of the picked repositories to the front: the commit box, Repository and Graph show it.

@@ -295,6 +295,16 @@ pub struct GitPanel {
     picked: Vec<Entity<Repo>>,
     _picked_subs: Vec<Subscription>,
     pub(crate) repo_menu: bool,
+    /// The picker's menu with checkboxes, to pick several.
+    pub(crate) repo_several: bool,
+    /// One repository's section in Changes (several picked): its header, then its changes.
+    pub embedded: bool,
+    /// That section, open.
+    group_open: bool,
+    /// Several picked: each one's section (their own panels, made by the workspace).
+    groups: Vec<Entity<GitPanel>>,
+    /// Graph's … menu (fetch, pull, push, refresh, branches shown).
+    graph_menu: Option<ui::PopMenu<GitPanel>>,
     /// In a tab of its own: only this section, filling it.
     pub solo: Option<GitPart>,
     /// Repository's or Graph's list of the picked repositories, open.
@@ -393,6 +403,11 @@ impl GitPanel {
             expanded: Default::default(),
             commit_files: Default::default(),
             repo_menu: false,
+            repo_several: false,
+            embedded: false,
+            group_open: true,
+            groups: Vec::new(),
+            graph_menu: None,
             drafts: Default::default(),
             repo_sub,
             _repos_subs: Vec::new(),
@@ -466,6 +481,103 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// One repository's section in Changes: its header, its commit box and lists.
+    pub fn set_embedded(&mut self, cx: &mut Context<Self>) {
+        self.embedded = true;
+        self.changes_open = true;
+        cx.notify();
+    }
+
+    /// Each picked repository's section, in the order picked (none: one repository).
+    pub fn set_groups(&mut self, groups: Vec<Entity<GitPanel>>, cx: &mut Context<Self>) {
+        if groups != self.groups {
+            self.groups = groups;
+            cx.notify();
+        }
+    }
+
+    pub fn groups(&self) -> &[Entity<GitPanel>] {
+        &self.groups
+    }
+
+    pub fn root(&self, cx: &App) -> std::path::PathBuf {
+        self.repo.read(cx).root.clone()
+    }
+
+    /// The section's header: open or close it, its branch and changes, refresh, ×; dragged
+    /// onto another, it goes before it.
+    fn render_group_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let r = self.repo.read(cx);
+        let (root, name, branch, count) = (r.root.clone(), r.name(), r.branch_label(), r.status.change_count());
+        let open = self.group_open;
+        let (root_x, root_drop) = (root.clone(), root.clone());
+        let sel = format!("changes-group-{name}");
+        div()
+            .id(SharedString::from(sel.clone()))
+            .debug_selector(move || sel)
+            .group("group-head")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .pl(px(6.))
+            .pr(px(6.))
+            .bg(theme::ca(0xffffff08))
+            .border_t_1()
+            .border_color(theme::border())
+            .text_size(px(12.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover()))
+            .on_click(cx.listener(|p, _, _, cx| {
+                p.group_open = !p.group_open;
+                cx.notify();
+            }))
+            .on_drag(ui::DraggedRepo { root: root.clone(), label: name.clone() }, |d: &ui::DraggedRepo, _, _, cx| cx.new(|_| ui::DragChip(d.label.clone())))
+            .drag_over::<ui::DraggedRepo>(|s, _, _, _| s.border_t_2().border_color(theme::focus_border()))
+            .on_drop(cx.listener(move |_, d: &ui::DraggedRepo, _, cx| {
+                if d.root != root_drop {
+                    cx.emit(Request::MoveRepo { root: d.root.clone(), before: root_drop.clone() });
+                }
+            }))
+            .child(ui::small_icon(if open { "chevron-down" } else { "chevron-right" }, theme::fg_muted()).size(px(10.)))
+            .child(ui::small_icon("repo", theme::fg_dim()))
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(name.clone()))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(px(3.)).overflow_hidden().whitespace_nowrap().text_color(theme::fg_muted()).child(ui::small_icon("git", theme::fg_muted()).size(px(10.))).child(branch))
+            .when(count > 0, |d| d.child(ui::badge(count.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .invisible()
+                    .group_hover("group-head", |s| s.visible())
+                    .child(ui::icon_button(SharedString::from(format!("group-refresh-{name}")), "refresh").tooltip(ui::tooltip("Refresh")).on_click(cx.listener(|p, _, _, cx| {
+                        cx.stop_propagation();
+                        p.repo.update(cx, |r, cx| r.refresh_all(cx));
+                    })))
+                    .child({
+                        let id = format!("changes-unpick-{name}");
+                        ui::icon_button(SharedString::from(id.clone()), "close")
+                            .debug_selector(move || id)
+                            .tooltip(ui::tooltip("Close: take it away from the ones shown"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(Request::ToggleRepo(root_x.clone()));
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The list of branches the graph shows (from Graph's … menu).
+    pub fn open_scope(&mut self, cx: &mut Context<Self>) {
+        self.scope_open = true;
+        let root = self.repo.read(cx).root.clone();
+        (self.scope_local, self.scope_remote) = git::branches_split(&root);
+        cx.notify();
+    }
+
     /// Only this section, filling the panel (a tab of its own).
     pub fn set_solo(&mut self, part: GitPart, cx: &mut Context<Self>) {
         self.solo = Some(part);
@@ -533,8 +645,9 @@ impl GitPanel {
     }
 
     fn render_repo_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        repo_choice("repo", &self.repos, &self.picked, &self.repo, self.repo_menu, |p: &mut Self, open, cx| {
+        repo_choice("repo", &self.repos, &self.picked, &self.repo, self.repo_menu, self.repo_several, |p: &mut Self, open, several, cx| {
             p.repo_menu = open;
+            p.repo_several = several;
             cx.notify();
         }, cx)
     }
@@ -580,16 +693,16 @@ impl GitPanel {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(3.))
-                .max_w(px(120.))
-                .h(px(18.))
+                .gap(px(4.))
+                .max_w(px(110.))
+                .h(px(20.))
                 .px(px(6.))
-                .mr(px(4.))
+                .mr(px(2.))
                 .rounded(px(4.))
-                .border_1()
-                .border_color(if open { theme::focus_border() } else { theme::border_input() })
+                .when(open, |d| d.bg(theme::selected()))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(theme::fg_dim())
+                .child(ui::small_icon("repo", theme::fg_muted()).size(px(11.)))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
                 .tooltip(ui::tooltip("The repository shown here, of the ones picked"))
@@ -599,7 +712,6 @@ impl GitPanel {
                     cx.notify();
                 }))
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(9.)))
                 .when(open, |d| {
                     d.child(
                         deferred(
@@ -629,88 +741,7 @@ impl GitPanel {
         )
     }
 
-    /// Changes of a picked repository not in front: its files, a click brings it to the front
-    /// (the commit box is then its) and shows the file's diff.
-    fn render_other_changes(&self, repo: &Entity<Repo>, cx: &mut Context<Self>) -> AnyElement {
-        let r = repo.read(cx);
-        let root = r.root.clone();
-        let st = &r.status;
-        let files: Vec<(Change, bool)> = st.conflicts.iter().map(|c| (c.clone(), false)).chain(st.staged.iter().map(|c| (c.clone(), true))).chain(st.unstaged.iter().map(|c| (c.clone(), false))).collect();
-        let name = r.name();
-        let count = st.change_count();
-        let rows = files.into_iter().enumerate().map(|(i, (c, staged))| {
-            let (color, letter) = (ui::status_color(c.status), c.status.letter());
-            let (file, dir) = match c.path.rsplit_once('/') {
-                Some((d, f)) => (f.to_string(), d.to_string()),
-                None => (c.path.clone(), String::new()),
-            };
-            let root = root.clone();
-            div()
-                .id(SharedString::from(format!("other-change-{name}-{i}")))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(22.))
-                .pl(px(22.))
-                .pr(px(10.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(Request::FocusRepo(root.clone()));
-                    Self::open_change_at(root.clone(), staged, &c, true, cx);
-                }))
-                .child(ui::file_icon(&file).size(px(14.)))
-                .child(div().flex_none().text_color(theme::fg()).child(file))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(11.)).text_color(theme::fg_muted()).child(dir))
-                .child(div().flex_none().text_color(color).child(letter))
-                .into_any_element()
-        });
-        let rows: Vec<AnyElement> = rows.collect();
-        div()
-            .flex()
-            .flex_col()
-            .child(self.render_group_head(repo, false, cx))
-            .when(count == 0, |d| d.child(div().pl(px(22.)).h(px(22.)).text_color(theme::fg_muted()).child("No changes")))
-            .children(rows)
-            .into_any_element()
-    }
 
-    /// A picked repository's name over its changes (several picked): branch, how many, and ×.
-    fn render_group_head(&self, repo: &Entity<Repo>, front: bool, cx: &mut Context<Self>) -> AnyElement {
-        let r = repo.read(cx);
-        let (root, name, branch, count) = (r.root.clone(), r.name(), r.branch_label(), r.status.change_count());
-        let sel = format!("changes-group-{name}");
-        let root2 = root.clone();
-        div()
-            .id(SharedString::from(sel.clone()))
-            .debug_selector(move || sel)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(24.))
-            .px(px(10.))
-            .mt(px(4.))
-            .text_size(px(11.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(front, |d| d.text_color(theme::fg_bright()))
-            .when(!front, |d| d.text_color(theme::fg_dim()).cursor_pointer().hover(|s| s.bg(theme::hover())))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::FocusRepo(root.clone()))))
-            .child(ui::small_icon("repo", if front { theme::accent() } else { theme::fg_muted() }))
-            .child(div().flex_none().child(name.clone()))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::NORMAL).text_color(theme::fg_muted()).child(branch))
-            .when(count > 0, |d| d.child(ui::badge(count.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
-            .child(
-                ui::icon_button(SharedString::from(format!("changes-unpick-{name}")), "close")
-                    .debug_selector(move || format!("changes-unpick-{name}"))
-                    .tooltip(ui::tooltip("Take this repository away from the ones shown"))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(Request::ToggleRepo(root2.clone()));
-                    })),
-            )
-            .into_any_element()
-    }
 
 
     #[cfg(test)]
@@ -1343,7 +1374,6 @@ impl GitPanel {
                 .items_center()
                 .gap(px(1.))
                 .children(pick)
-                .children(tab)
                 .child(ui::icon_button("refs-open-tab", "maximize").debug_selector(|| "refs-open-tab".into()).tooltip(ui::tooltip("Open the Git tab: history, branches and changes side by side")).on_click(cx.listener(|p, _, _, cx| {
                     cx.stop_propagation();
                     cx.emit(Request::OpenGitTab(p.repo.read(cx).root.clone()));
@@ -1351,7 +1381,8 @@ impl GitPanel {
                 .child(ui::icon_button("refs-fetch", "fetch").tooltip(ui::tooltip("Fetch all remotes")).on_click(cx.listener(|p, _, _, cx| {
                     cx.stop_propagation();
                     p.repo.update(cx, |r, cx| r.run_git(vec!["fetch".into(), "--all".into(), "--prune".into()], cx));
-                }))),
+                })))
+                .children(tab),
         );
         let solo = self.solo.is_some();
         div().flex().flex_col().when(!solo, |d| d.flex_none()).when(solo, |d| d.flex_1().min_h_0().overflow_hidden()).child(header).child(div().flex().flex_col().when(solo, |d| d.flex_1().min_h_0()).child(self.refs.clone()))
@@ -1835,12 +1866,9 @@ impl GitPanel {
             .id("changes-scroll")
             .flex()
             .flex_col()
-            // Fill the space it's given and scroll inside it (otherwise it just grows).
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.changes_scroll)
-            .when(self.picked.len() > 1, |d| d.child(self.render_group_head(&self.repo.clone(), true, cx)))
+            // Fill the space it's given and scroll inside it (otherwise it just grows); a
+            // section of the list of repositories grows, the list scrolls.
+            .when(!self.embedded, |d| d.flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.changes_scroll))
             .child(
                 div()
                     .px(px(12.))
@@ -1933,13 +1961,17 @@ impl GitPanel {
                         .text_center()
                         .text_size(px(12.))
                         .text_color(theme::fg_dim())
-                        .child(ui::icon("check", theme::accent()).size(px(22.)))
-                        .child(div().text_size(px(14.)).text_color(theme::fg_bright()).child("Nothing to commit"))
-                        .child(format!("The working tree is clean on {branch}. Changes you make show up here."))
+                        // One line in a repository's section of a list.
+                        .when(self.embedded, |d| d.flex_row().gap(px(6.)).py(px(4.)).child(ui::icon("check", theme::accent()).size(px(12.))).child("Nothing to commit"))
+                        .when(!self.embedded, |d| {
+                            d.child(ui::icon("check", theme::accent()).size(px(22.)))
+                                .child(div().text_size(px(14.)).text_color(theme::fg_bright()).child("Nothing to commit"))
+                                .child(format!("The working tree is clean on {branch}. Changes you make show up here."))
+                        })
                 )
             })
             .when(!clean, |d| d.children(rows.iter().enumerate().map(|(ix, row)| self.render_list_row(row, ix, focused, cx))))
-            .children(self.picked.iter().filter(|r| **r != self.repo).cloned().collect::<Vec<_>>().into_iter().map(|r| self.render_other_changes(&r, cx)))
+
     }
 
     fn reachability(&self, cx: &App) -> Rc<(Vec<bool>, Option<usize>)> {
@@ -2244,8 +2276,40 @@ impl Focusable for GitPanel {
     }
 }
 
+impl GitPanel {
+    fn render_embedded(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.focus.is_focused(window);
+        let header = self.render_group_header(cx);
+        div()
+            .key_context(if self.typing(window, cx) { "GitPanel typing" } else { "GitPanel" })
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::top))
+            .on_action(cx.listener(Self::bottom))
+            .on_action(cx.listener(Self::open))
+            .on_action(cx.listener(Self::toggle_stage))
+            .on_action(cx.listener(Self::discard))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::on_focus_commit))
+            .on_action(cx.listener(Self::refresh))
+            .on_action(cx.listener(Self::expand))
+            .on_action(cx.listener(Self::collapse))
+            .flex()
+            .flex_none()
+            .flex_col()
+            .pb(px(4.))
+            .child(header)
+            .when(self.group_open, |d| d.child(self.render_changes(focused, window, cx)))
+            .into_any_element()
+    }
+}
+
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.embedded {
+            return self.render_embedded(window, cx);
+        }
         let focused = self.focus.is_focused(window);
         let repo = self.repo.read(cx);
         let graph = repo.graph.clone();
@@ -2303,19 +2367,23 @@ impl Render for GitPanel {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(1.))
                     .children(graph_pick)
                     .child(
                         div()
+                            .id("graph-count")
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(px(3.))
-                            .mr(px(4.))
+                            .mx(px(4.))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(theme::fg_dim())
-                            .child(ui::small_icon("git", theme::fg_dim()))
-                            .child(format!("{commit_count} Items")),
+                            .text_color(theme::fg_muted())
+                            .tooltip(ui::tooltip("Commits shown"))
+                            .child(ui::small_icon("git", theme::fg_muted()).size(px(11.)))
+                            .child(commit_count.to_string()),
                     )
                     .child(
                         ui::icon_button("graph-search", "search").debug_selector(|| "graph-search".into())
@@ -2333,35 +2401,27 @@ impl Render for GitPanel {
                             })),
                     )
                     .child(
-                        ui::icon_button("graph-scope", "filter").debug_selector(|| "graph-scope".into())
-                            .tooltip(ui::tooltip("Choose branches shown in the graph"))
+                        ui::icon_button("graph-more", "ellipsis").debug_selector(|| "graph-more".into())
+                            .tooltip(ui::tooltip("Fetch, pull, push, refresh, branches shown"))
                             .when(graph_all || !graph_only_empty, |b| b.bg(theme::selected()))
-                            .on_click(cx.listener(|p, _, _, cx| {
+                            .on_click(cx.listener(|p, ev: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                p.scope_open = !p.scope_open;
-                                if p.scope_open {
-                                    let root = p.repo.read(cx).root.clone();
-                                    (p.scope_local, p.scope_remote) = git::branches_split(&root);
-                                }
+                                let scoped = { let r = p.repo.read(cx); r.graph_all || !r.graph_only.is_empty() };
+                                let git = |args: &'static [&'static str]| move |p: &mut GitPanel, _: &mut Window, cx: &mut Context<GitPanel>| {
+                                    p.repo.update(cx, |r, cx| r.run_git(args.iter().map(|a| a.to_string()).collect(), cx));
+                                };
+                                p.graph_menu = Some(ui::PopMenu::new(ev.position(), vec![
+                                    ui::pop_item(if scoped { "Branches shown… (filtered)" } else { "Branches shown…" }, "", |p: &mut GitPanel, _, cx| p.open_scope(cx)),
+                                    None,
+                                    ui::pop_item("Fetch all", "", git(&["fetch", "--all", "--prune"])),
+                                    ui::pop_item("Pull", "", git(&["pull"])),
+                                    ui::pop_item("Push", "", git(&["push"])),
+                                    None,
+                                    ui::pop_item("Refresh", "", |p: &mut GitPanel, _, cx| p.repo.update(cx, |r, cx| r.refresh_log(cx))),
+                                ]));
                                 cx.notify();
                             })),
                     )
-                    .child(ui::icon_button("graph-fetch", "fetch").on_click(cx.listener(|p, _, _, cx| {
-                        cx.stop_propagation();
-                        p.repo.update(cx, |r, cx| r.run_git(vec!["fetch".into(), "--all".into(), "--prune".into()], cx));
-                    })))
-                    .child(ui::icon_button("graph-pull", "arrow-down").on_click(cx.listener(|p, _, _, cx| {
-                        cx.stop_propagation();
-                        p.repo.update(cx, |r, cx| r.run_git(vec!["pull".into()], cx));
-                    })))
-                    .child(ui::icon_button("graph-push", "arrow-up").on_click(cx.listener(|p, _, _, cx| {
-                        cx.stop_propagation();
-                        p.repo.update(cx, |r, cx| r.run_git(vec!["push".into()], cx));
-                    })))
-                    .child(ui::icon_button("graph-refresh", "refresh").on_click(cx.listener(|p, _, _, cx| {
-                        cx.stop_propagation();
-                        p.repo.update(cx, |r, cx| r.refresh_log(cx));
-                    })))
                     .children(graph_tab),
             );
 
@@ -2398,6 +2458,7 @@ impl Render for GitPanel {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|p, _, _, _| p.dragging_split = false))
+            .when(solo.is_some(), |d| d.text_size(px(13.)))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -2435,7 +2496,10 @@ impl Render for GitPanel {
                     .when(self.changes_open && !self.graph_open, |d| d.flex_1())
                     .when(!self.changes_open, |d| d.flex_none())
                     .child(changes_header)
-                    .when(self.changes_open, |d| d.child(div().flex().flex_col().flex_1().min_h_0().child(self.render_changes(focused, window, cx)))),
+                    .when(self.changes_open && self.groups.len() > 1, |d| {
+                        d.child(div().id("changes-groups").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().children(self.groups.iter().cloned()))
+                    })
+                    .when(self.changes_open && self.groups.len() < 2, |d| d.child(div().flex().flex_col().flex_1().min_h_0().child(self.render_changes(focused, window, cx)))),
             ))
             .when(both_open, |d| {
                 d.child(
@@ -2534,6 +2598,8 @@ impl Render for GitPanel {
                         )
                     }),
             ))
+            .children(self.graph_menu.as_ref().map(|m| ui::pop_menu(m, |p| &mut p.graph_menu, window, cx)))
+            .into_any_element()
     }
 }
 
@@ -2686,35 +2752,38 @@ mod tree_tests {
     }
 }
 
-/// Height of the repository choice: the picker, or the list of the picked and its last row.
+/// Height of the repository choice: the picker, or the list of the picked (three rows at
+/// most, it scrolls) and its last row.
 pub(crate) fn choice_h(picked: usize) -> f32 {
-    if picked > 1 { picked as f32 * 24. + 24. + 10. } else { REPO_H }
+    if picked > 1 { picked.min(3) as f32 * 24. + 24. + 10. } else { REPO_H }
 }
 
+/// What the repository choice does: open or close its menu, and say whether it has checkboxes.
+pub(crate) type SetChoice<V> = fn(&mut V, bool, bool, &mut Context<V>);
+
 /// The repositories picked, shared by Source Control and Pull requests. One: a picker with its
-/// branch. Several: a list, each with ×, the one in front marked (a click brings another), and
-/// a last row for the menu. The menu: a checkbox adds or takes away one, a name shows only it.
+/// branch. Several: a list (three rows show, it scrolls), each with ×, the one in front marked;
+/// a last row opens the menu. The menu shows one repository; "Select several" gives it
+/// checkboxes. It opens from the top of the choice, so picking doesn't move it.
 pub(crate) fn repo_choice<V: EventEmitter<Request> + 'static>(
     prefix: &'static str,
     repos: &[Entity<Repo>],
     picked: &[Entity<Repo>],
     front: &Entity<Repo>,
     open: bool,
-    set_open: fn(&mut V, bool, &mut Context<V>),
+    several: bool,
+    set: SetChoice<V>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let menu = open.then(|| {
-        deferred(
-            anchored().snap_to_window().child(
-                repo_menu(prefix, repos, picked, front, cx)
-                    .on_mouse_down_out(cx.listener(move |v, _, _, cx| set_open(v, false, cx)))
-                    .on_click(cx.listener(move |v, _, _, cx| set_open(v, false, cx))),
-            ),
-        )
-        .with_priority(2)
+        deferred(anchored().snap_to_window().child(div().mt(px(REPO_H - 4.)).child(repo_menu(prefix, repos, picked, front, several, set, cx).on_mouse_down_out(cx.listener(move |v, _, _, cx| set(v, false, several, cx))))))
+            .with_priority(2)
     });
-    let toggle = cx.listener(move |v, _, _, cx| set_open(v, !open, cx));
-    if picked.len() < 2 {
+    let multi = picked.len() > 1;
+    let toggle = cx.listener(move |v, _, _, cx| set(v, !open, multi, cx));
+    // The menu's anchor: the top-left of the choice, whatever it holds.
+    let anchor = div().h(px(0.)).children(menu);
+    if !multi {
         let repo = front.read(cx);
         let (name, branch) = (repo.name(), repo.branch_label());
         let id = SharedString::from(format!("{prefix}-picker"));
@@ -2722,6 +2791,7 @@ pub(crate) fn repo_choice<V: EventEmitter<Request> + 'static>(
             .flex()
             .flex_col()
             .flex_none()
+            .child(anchor)
             .child(
                 div()
                     .id(id.clone())
@@ -2740,14 +2810,13 @@ pub(crate) fn repo_choice<V: EventEmitter<Request> + 'static>(
                     .border_color(if open { theme::focus_border() } else { theme::border_input() })
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::ca(0xffffff17)))
-                    .tooltip(ui::tooltip("Repositories shown in Source Control and Pull requests: pick one, or several"))
+                    .tooltip(ui::tooltip("Repository shown in Source Control and Pull requests (Select several in the list to show more)"))
                     .on_click(toggle)
                     .child(ui::small_icon("repo", theme::fg_dim()))
                     .child(div().flex_none().text_color(theme::fg_bright()).child(name))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_dim()).child(branch))
                     .child(ui::small_icon("chevron-down", theme::fg_dim())),
             )
-            .children(menu)
             .into_any_element();
     }
     let rows = picked.iter().map(|r| {
@@ -2758,8 +2827,8 @@ pub(crate) fn repo_choice<V: EventEmitter<Request> + 'static>(
         div()
             .id(SharedString::from(row_id.clone()))
             .debug_selector(move || row_id)
-            .group("picked-row")
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(6.))
             .h(px(24.))
@@ -2768,8 +2837,9 @@ pub(crate) fn repo_choice<V: EventEmitter<Request> + 'static>(
             .cursor_pointer()
             .when(on, |d| d.bg(theme::selected()))
             .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
+            .tooltip(ui::tooltip("Show it in Repository and Graph"))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::FocusRepo(root.clone()))))
-            .child(div().flex_none().w(px(8.)).text_color(theme::frame_focused()).child(if on { "●" } else { "" }))
+            .child(ui::small_icon("repo", if on { theme::accent() } else { theme::fg_muted() }))
             .child(div().flex_none().text_color(if on { theme::fg_bright() } else { theme::fg() }).child(name))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_muted()).child(branch))
             .when(changes > 0, |d| d.child(ui::badge(changes.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
@@ -2797,37 +2867,46 @@ pub(crate) fn repo_choice<V: EventEmitter<Request> + 'static>(
         .flex()
         .flex_col()
         .flex_none()
-        .mx(px(10.))
-        .mb(px(6.))
-        .p(px(2.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if open { theme::focus_border() } else { theme::border_input() })
-        .children(rows)
+        .child(anchor)
         .child(
             div()
-                .id(more.clone())
-                .debug_selector(move || more.to_string())
                 .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(24.))
-                .px(px(6.))
+                .flex_col()
+                .flex_none()
+                .mx(px(10.))
+                .mb(px(6.))
+                .p(px(2.))
                 .rounded(px(4.))
-                .cursor_pointer()
-                .text_color(theme::fg_muted())
-                .hover(|s| s.bg(theme::hover()).text_color(theme::fg()))
-                .on_click(toggle)
-                .child(ui::small_icon("plus", theme::fg_muted()))
-                .child(format!("{} repositories", picked.len())),
+                .bg(theme::ca(0xffffff06))
+                .border_1()
+                .border_color(if open { theme::focus_border() } else { theme::border_input() })
+                .child(div().id(SharedString::from(format!("{prefix}-picked-list"))).flex().flex_col().max_h(px(72.)).overflow_y_scroll().children(rows))
+                .child(
+                    div()
+                        .id(more.clone())
+                        .debug_selector(move || more.to_string())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(24.))
+                        .px(px(6.))
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .cursor_pointer()
+                        .text_color(theme::fg_muted())
+                        .hover(|s| s.bg(theme::hover()).text_color(theme::fg()))
+                        .on_click(toggle)
+                        .child(div().flex_1().child(format!("{} repositories", picked.len())))
+                        .child(ui::small_icon("chevron-down", theme::fg_muted())),
+                ),
         )
-        .children(menu)
         .into_any_element()
 }
 
-/// The repositories to pick from: the checkbox adds one to the ones shown or takes it away; a
-/// click on the name shows only that one (Source Control and Pull requests alike).
-pub(crate) fn repo_menu<V: EventEmitter<Request>>(prefix: &'static str, repos: &[Entity<Repo>], picked: &[Entity<Repo>], current: &Entity<Repo>, cx: &mut Context<V>) -> Stateful<Div> {
+/// The repositories to pick from. A click on one shows only it; with "Select several" each has
+/// a checkbox, and a click adds it to the ones shown or takes it away (the menu stays open).
+pub(crate) fn repo_menu<V: EventEmitter<Request> + 'static>(prefix: &'static str, repos: &[Entity<Repo>], picked: &[Entity<Repo>], current: &Entity<Repo>, several: bool, set: SetChoice<V>, cx: &mut Context<V>) -> Stateful<Div> {
     let common = common_parent(repos.iter().map(|r| r.read(cx).root.clone()));
     let items: Vec<AnyElement> = repos
         .iter()
@@ -2837,7 +2916,6 @@ pub(crate) fn repo_menu<V: EventEmitter<Request>>(prefix: &'static str, repos: &
             let checked = picked.contains(r);
             let repo = r.read(cx);
             let root = repo.root.clone();
-            let root2 = root.clone();
             let rel = common.as_ref().and_then(|c| root.parent()?.strip_prefix(c).ok()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
             let changes = repo.status.change_count();
             let name = repo.name();
@@ -2848,56 +2926,86 @@ pub(crate) fn repo_menu<V: EventEmitter<Request>>(prefix: &'static str, repos: &
                 .debug_selector(move || format!("{prefix}-item-{name}"))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .h(px(26.))
-                .px(px(6.))
+                .px(px(8.))
                 .mx(px(4.))
                 .rounded(px(3.))
                 .cursor_pointer()
-                .when(active, |d| d.bg(theme::selected()))
+                .when(active && !several, |d| d.bg(theme::selected()))
                 .hover(|s| s.bg(theme::selected_focused()))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Request::SelectRepo(root.clone()))))
-                .child(
-                    div()
-                        .id(SharedString::from(check_id.clone()))
-                        .debug_selector(move || check_id)
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(14.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(if checked { theme::accent() } else { theme::border_input() })
-                        .when(checked, |d| d.bg(theme::accent()))
-                        .tooltip(ui::tooltip(if checked { "Take it away from the ones shown" } else { "Show it too" }))
-                        // Toggling keeps the menu open, to pick several.
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(Request::ToggleRepo(root2.clone()));
-                        }))
-                        .when(checked, |d| d.child(ui::icon("check", theme::bg_editor()).size(px(10.)))),
-                )
-                .child(div().flex_none().text_color(if active { theme::fg_bright() } else { theme::fg() }).child(label))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if several {
+                        cx.emit(Request::ToggleRepo(root.clone()));
+                    } else {
+                        set(v, false, false, cx);
+                        cx.emit(Request::SelectRepo(root.clone()));
+                    }
+                }))
+                .when(several, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(move || check_id)
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(14.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if checked { theme::accent() } else { theme::border_input() })
+                            .when(checked, |d| d.bg(theme::accent()))
+                            .when(checked, |d| d.child(ui::icon("check", theme::bg_editor()).size(px(10.)))),
+                    )
+                })
+                .when(!several, |d| d.child(ui::small_icon("repo", if active { theme::accent() } else { theme::fg_muted() })))
+                .child(div().flex_none().text_color(if active || checked { theme::fg_bright() } else { theme::fg() }).child(label))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_muted()).child(rel))
                 .child(div().flex_none().flex().items_center().gap(px(3.)).text_color(theme::fg_dim()).child(ui::small_icon("git", theme::fg_dim()).size(px(11.))).child(branch))
                 .when(changes > 0, |d| d.child(ui::badge(changes.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
                 .into_any_element()
         })
         .collect();
+    let several_id = format!("{prefix}-several");
     div()
         .id(SharedString::from(format!("{prefix}-menu")))
         .debug_selector(move || format!("{prefix}-menu"))
         .occlude()
         .w(px(300.))
-        .max_h(px(420.))
-        .py(px(4.))
+        .max_h(px(440.))
+        .flex()
+        .flex_col()
         .bg(theme::bg_popup())
         .border_1()
         .border_color(theme::border_input())
         .rounded(px(6.))
         .shadow_lg()
-        .overflow_y_scroll()
-        .children(items)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(28.))
+                .px(px(10.))
+                .border_b_1()
+                .border_color(theme::border())
+                .text_size(px(11.))
+                .text_color(theme::fg_muted())
+                .child(div().flex_1().child(if several { format!("{} of {} shown", picked.len(), repos.len()) } else { "Repositories".into() }))
+                .child(
+                    div()
+                        .id(SharedString::from(several_id.clone()))
+                        .debug_selector(move || several_id)
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(if several { theme::accent() } else { theme::fg_dim() })
+                        .when(several, |d| d.bg(theme::selected()))
+                        .hover(|s| s.bg(theme::hover()))
+                        .on_click(cx.listener(move |v, _, _, cx| set(v, true, !several, cx)))
+                        .child(if several { "Done selecting" } else { "Select several" }),
+                ),
+        )
+        .child(div().id(SharedString::from(format!("{prefix}-menu-list"))).flex().flex_col().py(px(4.)).min_h_0().overflow_y_scroll().children(items))
 }
