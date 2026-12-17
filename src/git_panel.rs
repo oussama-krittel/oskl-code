@@ -586,6 +586,10 @@ impl GitPanel {
         if (part == GitPart::Repository) != self.refs_open {
             self.toggle_refs(cx);
         }
+        // A tab has the room: the tree isn't held to the sidebar's height.
+        if part == GitPart::Repository {
+            self.refs.update(cx, |t, _| t.max_h = None);
+        }
         cx.notify();
     }
 
@@ -2520,6 +2524,8 @@ impl Render for GitPanel {
             .when(!both_open && solo.is_none(), |d| d.child(div().flex_none().h(px(1.)).bg(theme::border())))
             // Under the split, so dragging it still follows the mouse.
             .when(self.repo.read(cx).is_git && show_refs, |d| d.child(self.render_refs(cx)).child(div().flex_none().h(px(1.)).bg(theme::border())))
+            // Its menus (a commit's right-click menu in Graph) are drawn by the Repository view.
+            .when(self.repo.read(cx).is_git && !show_refs, |d| d.child(div().flex_none().h(px(0.)).child(self.refs.clone())))
             .when(show_graph, |d| d.child(
                 div()
                     .flex()
