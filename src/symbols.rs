@@ -653,6 +653,31 @@ impl Editor {
     }
 }
 
+/// The declarations whose first line has scrolled off the top (sticky scroll), outermost first, at
+/// most `max`. `top(n)` is the file row `n` lines below the first one on screen: the lines pinned
+/// cover those, so the declarations are the ones around the row that stays visible below them.
+pub fn pinned<'a>(symbols: &'a [Symbol], top: impl Fn(usize) -> usize, max: usize) -> Vec<&'a Symbol> {
+    let above = |n: usize| {
+        let row = top(n);
+        let mut out: Vec<&Symbol> = Vec::new();
+        for s in symbols.iter().filter(|s| s.row < row && row <= s.end_row) {
+            if out.last().is_none_or(|l| l.row != s.row) {
+                out.push(s);
+            }
+        }
+        out
+    };
+    for n in 0..max {
+        let found = above(n);
+        if found.len() <= n {
+            return found;
+        }
+    }
+    let found = above(max);
+    let skip = found.len().saturating_sub(max);
+    found.into_iter().skip(skip).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

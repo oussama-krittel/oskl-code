@@ -212,6 +212,11 @@ pub struct PreviewView {
 impl EventEmitter<Request> for PreviewView {}
 
 impl PreviewView {
+    /// The headings of the page's text (⌘⇧O).
+    pub fn symbols(&self, cx: &App) -> Arc<Vec<crate::symbols::Symbol>> {
+        Arc::new(crate::symbols::of(&self.path, &self.text(cx)))
+    }
+
     pub fn new(path: PathBuf, source: Option<Entity<Editor>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kind = kind_of(&path).unwrap_or(Kind::Markdown);
         Self::with_kind(path, kind, String::new(), source, window, cx)

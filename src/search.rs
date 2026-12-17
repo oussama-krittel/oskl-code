@@ -43,6 +43,9 @@ pub fn bind_keys() {
     ]);
 }
 
+/// A comment marker, then TODO, FIXME, HACK or XXX: the rest of the line is what's to do.
+const TODOS: &str = r"(?://|#|/\*|<!--|--|;|%|^\s*\*)\s*(?:TODO|FIXME|HACK|XXX)\b.*";
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
     pub case: bool,
@@ -215,6 +218,16 @@ impl SearchPanel {
 
     pub fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
         self.query.update(cx, |q, cx| q.set_text(text, cx));
+    }
+
+    /// ":todos": every TODO, FIXME, HACK and XXX comment of the project, with no filters.
+    pub fn find_todos(&mut self, cx: &mut Context<Self>) {
+        self.opts = Options { case: true, word: false, regex: true };
+        for filter in [&self.include, &self.exclude] {
+            filter.update(cx, |f, cx| f.set_text("", cx));
+        }
+        self.set_query(TODOS, cx);
+        self.run_search(cx);
     }
 
     pub fn matcher(query: &str, opts: Options) -> Result<Regex, String> {

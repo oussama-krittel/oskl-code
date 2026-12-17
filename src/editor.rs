@@ -15,6 +15,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+thread_local! {
+    /// Sticky scroll (Settings → Sticky scroll): the declarations you're inside stay at the top.
+    static STICKY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+pub fn sticky_scroll() -> bool {
+    STICKY.with(|m| m.get())
+}
+
+pub fn set_sticky_scroll(on: bool) {
+    STICKY.with(|m| m.set(on));
+}
+
+/// Most lines sticky scroll pins.
+const STICKY_MAX: usize = 3;
+
 // The change peek: the card a click on a gutter change mark opens.
 #[path = "peek.rs"]
 mod peek;
@@ -331,6 +347,8 @@ struct MinimapGeom {
 
 struct Layout {
     bounds: Bounds<Pixels>,
+    /// The lines sticky scroll pinned: where each is, and its row and column in the file.
+    sticky: Vec<(Bounds<Pixels>, usize, usize)>,
     text_left: f32,
     gutter_left: f32,
     blame_w: f32,
@@ -1575,6 +1593,26 @@ impl Editor {
         }
     }
 
+    /// Where the view is (cursor row and column, scroll), to come back to it.
+    pub fn view_state(&self) -> (usize, usize, f32) {
+        let (row, col) = self.cursor_rc();
+        (row, col, self.scroll_y)
+    }
+
+    /// Back to a place `view_state` gave: the cursor there and the same scroll.
+    pub fn restore_view(&mut self, (row, col, scroll): (usize, usize, f32), cx: &mut Context<Self>) {
+        self.go_to(row, col, cx);
+        self.scroll_y = scroll;
+        self.center_on_next_layout = false;
+        self.autoscroll = None;
+    }
+
+    /// The lines sticky scroll pinned: where each is, and its row (tests).
+    #[cfg(test)]
+    pub fn sticky_view(&self) -> Vec<(Bounds<Pixels>, usize)> {
+        self.layout.as_ref().map(|l| l.sticky.iter().map(|(b, r, _)| (*b, *r)).collect()).unwrap_or_default()
+    }
+
     fn motion(&mut self, cx: &mut Context<Self>, f: impl FnMut(&mut Buffer)) {
         self.buf.each_cursor(false, f);
         if !self.folds.is_empty() {
@@ -1993,6 +2031,9 @@ impl Editor {
         }
         let Some(l) = &self.layout else { return };
         let (x, text_left) = (ev.position.x / px(1.), l.text_left);
+        if let Some((_, row, col)) = l.sticky.iter().find(|(b, _, _)| b.contains(&ev.position)).copied() {
+            return self.go_to(row, col, cx);
+        }
         if let Some(m) = l.minimap
             && m.bounds.contains(&ev.position)
         {
@@ -2993,8 +3034,38 @@ impl Editor {
             }
         }
 
+        // Sticky scroll: the declarations scrolled off the top stay there, over the first lines.
+        let mut sticky = Vec::new();
+        if full && sticky_scroll() && self.decor.is_none() && self.diff_role == DiffRole::None && self.path.is_some() && self.folds.is_empty() && !wrap_on {
+            let symbols = self.symbols();
+            let at = |n: usize| lines.get(n).map_or(usize::MAX, |l| l.0);
+            let pinned: Vec<(usize, usize)> = crate::symbols::pinned(&symbols, at, STICKY_MAX).iter().map(|s| (s.row, s.col)).collect();
+            if !pinned.is_empty() && pinned.len() as f32 * line_h < height / 2. {
+                let right = left + width - 12. - mini_w;
+                let (n, edge) = (pinned.len() as f32, top);
+                p.sticky_quads.push(fill(Bounds::new(point(px(left), px(edge)), size(px(right - left), px(n * line_h))), theme::bg_editor()));
+                p.sticky_quads.push(fill(Bounds::new(point(px(left), px(edge + n * line_h - 1.)), size(px(right - left), px(1.))), theme::border()));
+                let numbers_right = left + blame_w + numbers_w - 14.;
+                for (i, (r, c)) in pinned.into_iter().enumerate() {
+                    let y = edge + i as f32 * line_h;
+                    let (mut display, mut map) = self.buf.display_line(r);
+                    if display.len() > 1000 {
+                        let cut = (0..=1000).rev().find(|b| display.is_char_boundary(*b)).unwrap_or(0);
+                        display.truncate(cut);
+                        map.iter_mut().for_each(|b| *b = (*b).min(cut));
+                    }
+                    let shaped = self.shape_highlighted(window, r, display, &map);
+                    p.sticky_text.push((point(px(text_left), px(y)), shaped));
+                    let label = self.shape(window, (r + 1).to_string(), theme::line_number());
+                    p.sticky_nums.push((point(px(numbers_right - label.width / px(1.)), px(y)), label));
+                    sticky.push((Bounds::new(point(px(left), px(y)), size(px(right - left), px(line_h))), r, c));
+                }
+            }
+        }
+
         self.layout = Some(Layout {
             bounds,
+            sticky,
             text_left,
             gutter_left: left,
             blame_w,
@@ -3939,6 +4010,10 @@ pub struct EditorPaint {
     gutter_bg: Option<PaintQuad>,
     overlay_text: Vec<(Point<Pixels>, ShapedLine)>,
     quads_over: Vec<PaintQuad>,
+    /// Sticky scroll, painted last over everything: its background, line numbers and lines.
+    sticky_quads: Vec<PaintQuad>,
+    sticky_nums: Vec<(Point<Pixels>, ShapedLine)>,
+    sticky_text: Vec<(Point<Pixels>, ShapedLine)>,
     paths: Vec<(Path<Pixels>, Hsla)>,
     cursor: Option<PaintQuad>,
 }
@@ -4025,6 +4100,17 @@ impl Element for EditorElement {
             for (origin, line) in &p.overlay_text {
                 line.paint(*origin, p.line_h, gpui::TextAlign::Left, None, window, cx).ok();
             }
+            for q in p.sticky_quads.drain(..) {
+                window.paint_quad(q);
+            }
+            for (origin, line) in &p.sticky_nums {
+                line.paint(*origin, p.line_h, gpui::TextAlign::Left, None, window, cx).ok();
+            }
+            window.with_content_mask(Some(ContentMask { bounds: p.text_clip }), |window| {
+                for (origin, line) in &p.sticky_text {
+                    line.paint(*origin, p.line_h, gpui::TextAlign::Left, None, window, cx).ok();
+                }
+            });
         });
     }
 }

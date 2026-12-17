@@ -41,6 +41,9 @@ mod ws_markdown;
 // How Markdown files show: text, rendered in place, or beside (Settings, and a switch per file).
 #[path = "ws_md_modes.rs"]
 mod ws_md_modes;
+// The Outline in the sidebar.
+#[path = "ws_outline.rs"]
+mod ws_outline;
 
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
@@ -227,6 +230,8 @@ const NOTCH_R: f32 = 7.;
 enum Side {
     Files,
     Search,
+    /// The open file's symbols, or a page's headings.
+    Outline,
     Git,
     /// Saved database connections.
     Databases,
@@ -440,6 +445,7 @@ fn side_name(s: Side) -> &'static str {
     match s {
         Side::Files => "files",
         Side::Search => "search",
+        Side::Outline => "outline",
         Side::Git => "git",
         Side::Databases => "databases",
         Side::Api => "api",
@@ -452,6 +458,7 @@ fn side_name(s: Side) -> &'static str {
 fn side_of(name: &str) -> Side {
     match name {
         "search" => Side::Search,
+        "outline" => Side::Outline,
         "git" => Side::Git,
         "databases" => Side::Databases,
         "api" => Side::Api,
@@ -561,6 +568,9 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("autosave", "Auto save: autosave on | off (default on)", true),
     ("wrap", "Word wrap: wrap on | off (⌥Z)", true),
     ("minimap", "Minimap beside code files: minimap on | off", true),
+    ("outline", "Show outline: this file's symbols, or a page's headings, in the sidebar", false),
+    ("todos", "Show TODOs: TODO, FIXME, HACK and XXX comments across the project, in Search", false),
+    ("sticky", "Sticky scroll, the function or heading you're in pinned at the top: sticky on | off", true),
     ("formatonsave", "Format on ⌘S: formatonsave on | off (default on)", true),
     ("problems", "List lint and TypeScript problems (click to jump)", false),
     ("check", "Lint/type-check on save: check on | off | now", true),
@@ -600,6 +610,9 @@ const COMMANDS: &[(&str, &str, bool)] = &[
 
 pub struct Workspace {
     focus: FocusHandle,
+    /// The Outline's list, and the item it last showed at the cursor.
+    outline_scroll: UniformListScrollHandle,
+    outline_at: Option<usize>,
     repo: Entity<Repo>,
     /// Folders added to the workspace next to the project (more roots in the explorer).
     folders: Vec<Entity<Repo>>,
@@ -745,6 +758,7 @@ impl Workspace {
         let mut settings = Settings::load();
         crate::editor::set_word_wrap(settings.word_wrap);
         crate::editor::set_minimap(settings.minimap);
+        crate::editor::set_sticky_scroll(settings.sticky_scroll);
         crate::editor::set_diff_changes_only(settings.diff_changes_only);
         crate::editor::set_diff_inline(settings.diff_inline);
         if has_project {
@@ -768,6 +782,8 @@ impl Workspace {
         window.set_window_title(&if root_is_project(&repo.read(cx).root) { format!("{project} — OSKL Code") } else { "OSKL Code".into() });
         let mut ws = Self {
             focus: cx.focus_handle(),
+            outline_scroll: UniformListScrollHandle::new(),
+            outline_at: None,
             git: repo.clone(),
             folders: Vec::new(),
             repos: Vec::new(),
@@ -3514,6 +3530,7 @@ impl Workspace {
             Side::Databases => window.focus(&self.db_panel.read(cx).focus_target(cx), cx),
             Side::Api => window.focus(&self.api_panel.read(cx).focus_target(cx), cx),
             Side::Prs => window.focus(&self.pr_panel.read(cx).focus_target(cx), cx),
+            Side::Outline => window.focus(&self.focus, cx),
             Side::Search => {
                 let query = self.search.read(cx).query.clone();
                 query.update(cx, |q, cx| {
@@ -4046,6 +4063,33 @@ impl Workspace {
                     .child(side_choice("sidebar-right", "Right", right, cx)),
             )
             .child(div().px(px(14.)).pt(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child("⌘K ⌘B"))
+            .child(section("Editor"))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .mx(px(14.))
+                    .p(px(2.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(theme::border_input())
+                    .child(div().flex_1().py(px(3.)).pl(px(6.)).text_color(theme::fg_dim()).child("Sticky scroll"))
+                    .children([("sticky-on", "On", true), ("sticky-off", "Off", false)].map(|(id, label, on)| {
+                        let lit = crate::editor::sticky_scroll() == on;
+                        div()
+                            .id(id)
+                            .debug_selector(move || id.to_string())
+                            .px(px(12.))
+                            .py(px(3.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .when(lit, |d| d.bg(theme::selected_focused()).text_color(theme::fg_bright()))
+                            .when(!lit, |d| d.text_color(theme::fg_dim()).hover(|s| s.bg(theme::hover())))
+                            .on_click(cx.listener(move |ws, _, _, cx| ws.set_sticky_scroll(on, cx)))
+                            .child(label)
+                    })),
+            )
+            .child(div().px(px(14.)).pt(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child("The function, class or heading you're in stays at the top · :sticky"))
             .child(section("Markdown"))
             .child(self.render_md_settings(cx))
             .child(section("Shortcuts"))
@@ -4221,6 +4265,15 @@ impl Workspace {
         self.settings.save();
         crate::editor::set_minimap(on);
         self.flash(format!("Minimap {}", if on { "on" } else { "off" }), false, cx);
+        cx.refresh_windows();
+    }
+
+    /// Sticky scroll in every code editor (all windows).
+    fn set_sticky_scroll(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.sticky_scroll = on;
+        self.settings.save();
+        crate::editor::set_sticky_scroll(on);
+        self.flash(format!("Sticky scroll {}", if on { "on" } else { "off" }), false, cx);
         cx.refresh_windows();
     }
 
@@ -5075,6 +5128,21 @@ impl Workspace {
                 };
                 self.set_minimap(on, cx);
             }
+            "outline" => self.show_outline(window, cx),
+            "todos" => {
+                self.side = Side::Search;
+                self.side_visible = true;
+                self.search.update(cx, |s, cx| s.find_todos(cx));
+                self.focus_sidebar(window, cx);
+            }
+            "sticky" => {
+                let on = match rest {
+                    "on" => true,
+                    "off" => false,
+                    _ => !crate::editor::sticky_scroll(),
+                };
+                self.set_sticky_scroll(on, cx);
+            }
             "formatonsave" | "fos" => {
                 self.settings.format_on_save = match rest {
                     "on" => true,
@@ -5447,6 +5515,7 @@ impl Workspace {
             .border_color(theme::border())
             .child(item("act-files", "files", Side::Files, "Explorer (⇧⌘E)", self, cx))
             .child(item("act-search", "search", Side::Search, "Search (⇧⌘F)", self, cx))
+            .child(item("act-outline", "outline", Side::Outline, "Outline: this file's symbols, or a page's headings (:outline)", self, cx))
             .child(item("act-git", "git", Side::Git, "Source Control (⌃⇧G)", self, cx).when(changes > 0, |d| {
                 d.child(div().absolute().bottom(px(8.)).right(px(6.)).child(ui::badge(changes.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
             }))
@@ -7067,6 +7136,7 @@ impl Render for Workspace {
                 self.api_panel.clone().into_any_element()
             }
             Side::Search => self.search.clone().into_any_element(),
+            Side::Outline => self.render_outline(cx),
             Side::Prs => {
                 let root = self.git.read(cx).root.clone();
                 let pr = self.active.and_then(|i| match &self.tabs.get(i)?.kind {
@@ -7481,6 +7551,10 @@ mod md_tests;
 #[cfg(test)]
 #[path = "ws_preview_tests.rs"]
 mod preview_tests;
+
+#[cfg(test)]
+#[path = "ws_editor_tests.rs"]
+mod editor_tests;
 
 #[cfg(test)]
 mod ui_tests {
