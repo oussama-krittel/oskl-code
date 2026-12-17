@@ -884,6 +884,30 @@ fn group(n: usize) -> String {
     out
 }
 
+/// Where the cell starting at `from` ends: its separator, its newline, or the end of the text.
+/// Quotes count only around a whole cell (and only when they're closed), so a stray one, as in
+/// `a 5" pipe`, is just a character.
+pub fn cell_end(b: &[u8], from: usize, sep: u8) -> usize {
+    let mut i = quoted_cell(b, from, sep).map_or(from, |(_, close)| close + 1);
+    while i < b.len() && b[i] != sep && b[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+/// The opening and closing quotes of a quoted cell ("" inside is a quote in the text).
+fn quoted_cell(b: &[u8], from: usize, sep: u8) -> Option<(usize, usize)> {
+    let open = (from..b.len()).find(|&i| b[i] == sep || !matches!(b[i], b' ' | b'\t')).filter(|&i| b[i] == b'"')?;
+    let mut i = open + 1;
+    loop {
+        i += b[i..].iter().position(|c| *c == b'"')?;
+        if b.get(i + 1) != Some(&b'"') {
+            return Some((open, i));
+        }
+        i += 2;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

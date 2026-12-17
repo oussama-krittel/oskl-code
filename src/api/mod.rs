@@ -1,15 +1,23 @@
-//! API requests: collections (folders of saved requests), environments, history, cookies.
+//! API requests: collections (Bruno folders of `.bru` files, see `store` and `bru`),
+//! environments, history, cookies.
 //!
 //! Everything is on disk and read when needed: a collection's tree is small (names and
 //! methods), a request is read when it's opened, history is a capped file. Sending runs on
 //! the database thread (see `send`), and big responses go to a temporary file, so memory
 //! stays low however much is sent or received.
 
+pub mod bru;
 pub mod codegen;
+pub mod compare;
+pub mod docs;
+pub mod grpc;
 pub mod import;
+pub mod mock;
+pub mod remote;
 pub mod run;
 pub mod script;
 pub mod send;
+pub mod store;
 pub mod tests;
 pub mod vars;
 pub mod ws;
@@ -288,7 +296,40 @@ pub enum Kind {
     Websocket,
     /// Server-Sent Events.
     Sse,
+    /// gRPC: unary and server streaming (see `grpc`).
+    Grpc,
 }
+
+/// What a `.bru` file says that the app has no field for, kept so saving gives it back.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Bru {
+    /// The place among its siblings (`meta.seq`).
+    pub seq: u32,
+    pub tags: Vec<String>,
+    /// `vars:pre-request` of a request.
+    pub pre_vars: Vec<Row>,
+    /// `vars:post-response` entries that aren't "take it from the response".
+    pub post_vars: Vec<Row>,
+    /// An auth mode the app can't edit (ntlm, wsse…); its block is in `raw`.
+    pub auth_mode: String,
+    /// Blocks the app doesn't read (examples, tests, gRPC…): (name, the block as written).
+    pub raw: Vec<(String, String)>,
+}
+
+/// A response kept with its request ("Save as example"), to look at and compare later.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Example {
+    pub name: String,
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    /// As text, cut at [`EXAMPLE_BODY_MAX`] (the request's file holds it).
+    pub body: String,
+}
+
+pub const EXAMPLE_BODY_MAX: usize = 100_000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -312,8 +353,10 @@ pub struct Request {
     pub post_script: String,
     pub settings: Settings,
     pub docs: String,
-    /// The last response, kept when small (examples).
-    pub example: Option<String>,
+    pub examples: Vec<Example>,
+    /// gRPC requests: the schema and the method.
+    pub grpc: grpc::Grpc,
+    pub bru: Bru,
 }
 
 impl Default for Request {
@@ -336,7 +379,9 @@ impl Default for Request {
             post_script: String::new(),
             settings: Settings::default(),
             docs: String::new(),
-            example: None,
+            examples: Vec::new(),
+            grpc: Default::default(),
+            bru: Bru::default(),
         }
     }
 }
@@ -353,6 +398,7 @@ pub fn method_color(m: &str) -> u32 {
         "DELETE" => 0xf85149,
         "WS" => 0x39c5cf,
         "SSE" => 0xdb61a2,
+        "gRPC" => 0x2dd4bf,
         _ => 0x8b949e,
     }
 }
@@ -381,6 +427,7 @@ pub struct Folder {
     pub pre_script: String,
     pub post_script: String,
     pub pre_requests: Vec<String>,
+    pub bru: Bru,
 }
 
 impl Default for Folder {
@@ -396,6 +443,7 @@ impl Default for Folder {
             pre_script: String::new(),
             post_script: String::new(),
             pre_requests: Vec::new(),
+            bru: Bru::default(),
         }
     }
 }
@@ -446,6 +494,18 @@ impl Folder {
         self.folders.iter_mut().find_map(|f| f.take_folder(id))
     }
 
+    /// Puts request `id` in the place of request `target`, or folder `id` in the place of folder
+    /// `target`, when they are in the same folder (the ones between move over). False: not done.
+    pub fn reorder(&mut self, id: &str, target: &str) -> bool {
+        fn put<T>(v: &mut Vec<T>, id: &str, target: &str, key: impl Fn(&T) -> &str) -> bool {
+            let (Some(a), Some(b)) = (v.iter().position(|x| key(x) == id), v.iter().position(|x| key(x) == target)) else { return false };
+            let x = v.remove(a);
+            v.insert(b, x);
+            true
+        }
+        put(&mut self.requests, id, target, |r| &r.id) || put(&mut self.folders, id, target, |f| &f.id) || self.folders.iter_mut().any(|f| f.reorder(id, target))
+    }
+
     /// Every request's id, in order (for the runner).
     pub fn all_requests(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -475,6 +535,8 @@ pub struct Collection {
     pub id: String,
     /// Saved for this project (shown only in its windows), else for every window.
     pub project: Option<PathBuf>,
+    /// Its Bruno folder on disk (None: not saved yet).
+    pub dir: Option<PathBuf>,
     /// The collection's own folder: its name, settings, and everything in it.
     pub root: Folder,
 }
@@ -482,15 +544,11 @@ pub struct Collection {
 impl Collection {
     pub fn new(name: &str, project: Option<PathBuf>) -> Collection {
         let id = new_id();
-        Collection { id: id.clone(), project, root: Folder { id, name: name.into(), ..Default::default() } }
+        Collection { id: id.clone(), project, dir: None, root: Folder { id, name: name.into(), ..Default::default() } }
     }
 
     pub fn name(&self) -> &str {
         &self.root.name
-    }
-
-    fn dir(&self) -> Option<PathBuf> {
-        Some(base(self.project.as_deref())?.join("collections").join(&self.id))
     }
 }
 
@@ -506,6 +564,9 @@ pub struct Environment {
     pub vars: Vec<Row>,
     /// A linked .env file, read when sending.
     pub dotenv: String,
+    /// The collection's folder when it's a Bruno `environments/<name>.bru` file there; else it
+    /// is kept in the app's store (the global one, and those made before collections held them).
+    pub dir: Option<PathBuf>,
 }
 
 pub fn new_id() -> String {
@@ -516,8 +577,9 @@ pub fn new_id() -> String {
 
 // ---------------------------------------------------------------- where things are kept
 
-/// Where API data is kept: `~/.config/oskl/api`, and under it `projects/<name>-<id>` for each
-/// project's own (nothing is written into the projects themselves).
+/// Where the app keeps what isn't in a collection folder: `~/.config/oskl/api` (the index of
+/// ids, history, the environments outside collections, collections made without a project),
+/// and under it `projects/<name>-<id>` for each project's own.
 pub fn base(project: Option<&Path>) -> Option<PathBuf> {
     #[cfg(test)]
     let global = TEST_BASE.with(|b| b.borrow().clone()).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/oskl/api")))?;
@@ -592,7 +654,7 @@ thread_local! {
     pub static TEST_BASE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
@@ -601,121 +663,22 @@ fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
     std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| e.to_string())
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-/// The collections saved for everyone and in these projects.
-pub fn collections(roots: &[PathBuf]) -> Vec<Collection> {
-    let mut out = Vec::new();
-    let bases: Vec<(Option<PathBuf>, PathBuf)> =
-        std::iter::once(None).chain(roots.iter().cloned().map(Some)).filter_map(|p| Some((p.clone(), base(p.as_deref())?))).collect();
-    for (project, b) in bases {
-        let Ok(dir) = std::fs::read_dir(b.join("collections")) else { continue };
-        for e in dir.flatten() {
-            if let Some(mut c) = read_json::<Collection>(&e.path().join("collection.json")) {
-                c.project = project.clone();
-                if !out.iter().any(|o: &Collection| o.id == c.id) {
-                    out.push(c);
-                }
-            }
-        }
-    }
-    out.sort_by_key(|c| c.name().to_lowercase());
-    out
-}
-
-pub fn save_collection(c: &Collection) -> Result<(), String> {
-    let dir = c.dir().ok_or("no home folder")?;
-    // The project is where it's kept, not part of it (the file moves with the folder).
-    let mut c = c.clone();
-    c.project = None;
-    write_json(&dir.join("collection.json"), &c)
-}
-
-pub fn delete_collection(c: &Collection) -> Result<(), String> {
-    let dir = c.dir().ok_or("no home folder")?;
-    std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
-}
-
-fn request_path(c: &Collection, id: &str) -> Option<PathBuf> {
-    Some(c.dir()?.join("requests").join(format!("{id}.json")))
-}
-
-pub fn load_request(c: &Collection, id: &str) -> Option<Request> {
-    read_json(&request_path(c, id)?)
-}
-
-/// Saves a request, and its name and method in the collection's tree (which is saved too).
-pub fn save_request(c: &mut Collection, req: &Request, folder: Option<&str>) -> Result<(), String> {
-    write_json(&request_path(c, &req.id).ok_or("no home folder")?, req)?;
-    let method = match req.kind {
-        Kind::Http => req.method.clone(),
-        Kind::Websocket => "WS".into(),
-        Kind::Sse => "SSE".into(),
-    };
-    let item = Item { id: req.id.clone(), name: req.name.clone(), method };
-    if let Some(it) = find_item_mut(&mut c.root, &req.id) {
-        *it = item;
-    } else {
-        c.root.folder_or_self(folder).requests.push(item);
-    }
-    save_collection(c)
-}
-
-fn find_item_mut<'a>(f: &'a mut Folder, id: &str) -> Option<&'a mut Item> {
-    if let Some(i) = f.requests.iter_mut().find(|r| r.id == id) {
-        return Some(i);
-    }
-    f.folders.iter_mut().find_map(|x| find_item_mut(x, id))
-}
-
-pub fn delete_request(c: &mut Collection, id: &str) -> Result<(), String> {
-    c.root.take(id);
-    if let Some(p) = request_path(c, id) {
-        std::fs::remove_file(p).ok();
-    }
-    save_collection(c)
-}
-
-/// Deletes a folder and its requests' files.
-pub fn delete_folder(c: &mut Collection, id: &str) -> Result<(), String> {
-    if let Some(f) = c.root.take_folder(id) {
-        for r in f.all_requests() {
-            if let Some(p) = request_path(c, &r) {
-                std::fs::remove_file(p).ok();
-            }
-        }
-    }
-    save_collection(c)
-}
-
-/// A copy of a request, saved next to it.
-pub fn duplicate_request(c: &mut Collection, id: &str) -> Result<Request, String> {
-    let mut r = load_request(c, id).ok_or("the request isn't there any more")?;
-    r.id = new_id();
-    r.name = format!("{} copy", r.name);
-    let folder = c.root.chain_to(id).last().map(|f| f.id.clone());
-    save_request(c, &r, folder.as_deref())?;
-    Ok(r)
-}
-
-/// Moves a request into another folder (of the same collection), at its end.
-pub fn move_request(c: &mut Collection, id: &str, to_folder: &str) -> Result<(), String> {
-    let item = c.root.take(id).ok_or("not found")?;
-    c.root.folder_or_self(Some(to_folder)).requests.push(item);
-    save_collection(c)
-}
+pub use store::{close_collection, collections, delete_collection, delete_folder, delete_request, duplicate_request, file_of, fingerprint, load_request, move_request, new_collection, open_collection, save_collection, save_order, save_request, take_notices};
 
 // ---------------------------------------------------------------- environments
 
 const ENV_SECRETS: &str = "OSKL Code API";
 
-fn envs_path(project: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn envs_path(project: Option<&Path>) -> Option<PathBuf> {
     Some(base(project)?.join("environments.json"))
 }
 
-/// The environments for everyone and these projects, the global one first.
+/// The environments for everyone and these projects, the global one first: the ones kept
+/// in the app's store, and those in the collections' `environments` folders.
 pub fn environments(roots: &[PathBuf]) -> Vec<Environment> {
     let mut out: Vec<Environment> = Vec::new();
     for project in std::iter::once(None).chain(roots.iter().cloned().map(Some)) {
@@ -727,6 +690,11 @@ pub fn environments(roots: &[PathBuf]) -> Vec<Environment> {
             }
         }
     }
+    for e in store::collection_environments(roots) {
+        if !out.iter().any(|o| o.id == e.id) {
+            out.push(e);
+        }
+    }
     if !out.iter().any(|e| e.global) {
         out.insert(0, Environment { id: "global".into(), name: "Global".into(), global: true, ..Default::default() });
     }
@@ -734,14 +702,20 @@ pub fn environments(roots: &[PathBuf]) -> Vec<Environment> {
     out
 }
 
-/// Saves an environment (secret values go to the Keychain, the file keeps their names).
+/// Saves an environment (secret values go to the Keychain, the file keeps their names): in
+/// its collection's `environments` folder when it has one, else in the app's store.
 pub fn save_environment(env: &Environment) -> Result<(), String> {
+    for v in env.vars.iter().filter(|v| v.flag) {
+        set_secret(&format!("{}/{}", env.id, v.key), &v.value)?;
+    }
+    if let Some(dir) = &env.dir {
+        return store::save_environment(env, dir);
+    }
     let path = envs_path(env.project.as_deref()).ok_or("no home folder")?;
     let mut list: Vec<Environment> = read_json(&path).unwrap_or_default();
     let mut stored = env.clone();
     stored.project = None;
     for v in stored.vars.iter_mut().filter(|v| v.flag) {
-        set_secret(&format!("{}/{}", env.id, v.key), &v.value)?;
         v.value.clear();
     }
     match list.iter_mut().find(|e| e.id == env.id) {
@@ -752,12 +726,15 @@ pub fn save_environment(env: &Environment) -> Result<(), String> {
 }
 
 pub fn delete_environment(env: &Environment) -> Result<(), String> {
-    let path = envs_path(env.project.as_deref()).ok_or("no home folder")?;
-    let mut list: Vec<Environment> = read_json(&path).unwrap_or_default();
-    list.retain(|e| e.id != env.id);
     for v in env.vars.iter().filter(|v| v.flag) {
         set_secret(&format!("{}/{}", env.id, v.key), "").ok();
     }
+    if env.dir.is_some() {
+        return store::delete_environment(env);
+    }
+    let path = envs_path(env.project.as_deref()).ok_or("no home folder")?;
+    let mut list: Vec<Environment> = read_json(&path).unwrap_or_default();
+    list.retain(|e| e.id != env.id);
     write_json(&path, &list)
 }
 
@@ -773,14 +750,14 @@ pub fn with_secrets(env: &Environment) -> Environment {
 #[cfg(test)]
 static TEST_SECRETS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
 
-fn secret(key: &str) -> String {
+pub(crate) fn secret(key: &str) -> String {
     #[cfg(test)]
     return TEST_SECRETS.lock().unwrap().get(key).cloned().unwrap_or_default();
     #[cfg(not(test))]
     crate::db::keychain::read(ENV_SECRETS, key).unwrap_or_default()
 }
 
-fn set_secret(key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn set_secret(key: &str, value: &str) -> Result<(), String> {
     #[cfg(test)]
     {
         let _ = ENV_SECRETS;
@@ -894,28 +871,6 @@ fn visit_file(id: &str) -> Option<PathBuf> {
     Some(visits_dir()?.join(format!("{id}.json")))
 }
 
-/// Back from [`send::base64`].
-pub fn unbase64(s: &str) -> Vec<u8> {
-    let val = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' | b'-' => Some(62),
-        b'/' | b'_' => Some(63),
-        _ => None,
-    };
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0);
-    for v in s.bytes().filter_map(val) {
-        acc = (acc << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    out
-}
 
 pub fn visit_detail(id: &str) -> Option<VisitDetail> {
     serde_json::from_slice(&std::fs::read(visit_file(id)?).ok()?).ok()
@@ -976,7 +931,8 @@ pub fn add_history(v: &Visit) {
         std::fs::create_dir_all(d).ok();
     }
     let mut v = v.clone();
-    v.request.example = None;
+    v.request.bru = Bru::default();
+    v.request.examples.clear();
     let Ok(line) = serde_json::to_string(&v) else { return };
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
@@ -1025,7 +981,8 @@ mod store_tests {
     #[test]
     fn collections_requests_and_folders_are_saved_as_files() {
         let d = temp();
-        let mut c = Collection::new("Shop API", None);
+        let proj = d.join("proj");
+        let mut c = Collection::new("Shop API", Some(proj.clone()));
         let mut f = Folder { name: "Orders".into(), ..Default::default() };
         let fid = f.id.clone();
         f.headers.push(Row::new("X-Team", "core"));
@@ -1035,18 +992,20 @@ mod store_tests {
         save_request(&mut c, &r, Some(&fid)).unwrap();
         r.method = "POST".into();
         save_request(&mut c, &r, Some(&fid)).unwrap();
-        let back = collections(&[]);
+        // A project's collection is a Bruno folder in the project, shown in its windows only.
+        assert!(proj.join("bruno/Shop API/bruno.json").exists() && proj.join("bruno/Shop API/Orders/List orders.bru").exists());
+        assert_eq!(collections(&[]).len(), 0, "not in other windows");
+        let back = collections(&[proj.clone()]);
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].root.folders[0].requests, vec![Item { id: r.id.clone(), name: "List orders".into(), method: "POST".into() }], "saved once, with its method");
-        assert_eq!(load_request(&back[0], &r.id).unwrap(), r);
-        // A workspace one lives in the project.
-        let proj = d.join("proj");
-        let w = Collection::new("Local", Some(proj.clone()));
-        save_collection(&w).unwrap();
-        assert!(base(Some(&proj)).unwrap().join("collections").join(&w.id).join("collection.json").exists(), "kept in the store, under the project");
-        assert!(!proj.join(".oskl").exists(), "nothing written into the project");
+        let loaded = load_request(&back[0], &r.id).unwrap();
+        assert_eq!((loaded.name, loaded.method, loaded.url), (r.name.clone(), r.method.clone(), r.url.clone()));
+        // One for every window lives in the store.
+        let g = Collection::new("Local", None);
+        save_collection(&g).unwrap();
+        assert!(d.join("global/collections/Local/bruno.json").exists());
         assert_eq!(collections(&[proj.clone()]).len(), 2);
-        assert_eq!(collections(&[]).len(), 1, "not in other windows");
+        assert_eq!(collections(&[]).len(), 1);
         let copy = duplicate_request(&mut c, &r.id).unwrap();
         assert_eq!(c.root.folders[0].requests.len(), 2);
         assert_eq!(copy.name, "List orders copy");
@@ -1059,7 +1018,35 @@ mod store_tests {
     }
 
     #[test]
-    fn data_kept_in_a_project_moves_to_the_store() {
+    fn requests_and_folders_are_reordered_and_the_order_is_kept_on_disk() {
+        let d = temp();
+        let mut c = Collection::new("Shop", Some(d.join("proj")));
+        let (a, b) = (Folder { name: "A".into(), ..Default::default() }, Folder { name: "B".into(), ..Default::default() });
+        let (aid, bid) = (a.id.clone(), b.id.clone());
+        c.root.folders.extend([a, b]);
+        save_collection(&c).unwrap();
+        let ids: Vec<String> = ["one", "two", "three"]
+            .iter()
+            .map(|n| {
+                let r = Request { name: n.to_string(), url: "http://x".into(), ..Default::default() };
+                save_request(&mut c, &r, Some(&aid)).unwrap();
+                r.id
+            })
+            .collect();
+        assert!(c.root.reorder(&ids[2], &ids[0]) && !c.root.reorder(&ids[1], "nope"));
+        assert!(c.root.reorder(&bid, &aid));
+        save_order(&c, &aid).unwrap();
+        save_collection(&c).unwrap();
+        let all = collections(&[d.join("proj")]);
+        let back = &all[0];
+        assert_eq!(back.root.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["B", "A"]);
+        assert_eq!(back.root.folders[1].requests.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["three", "one", "two"]);
+        assert_eq!(back.root.all_requests().len(), 3);
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn data_kept_in_a_project_moves_to_the_store_and_then_to_bruno_folders() {
         let d = temp();
         let proj = d.join("old-proj");
         let old = proj.join(".oskl/api/collections/c1");
@@ -1068,6 +1055,7 @@ mod store_tests {
         let found = collections(&[proj.clone()]);
         assert_eq!(found.iter().map(|c| c.name()).collect::<Vec<_>>(), ["Legacy"]);
         assert!(!proj.join(".oskl").exists(), "moved out of the project");
+        assert!(proj.join("bruno/Legacy/bruno.json").exists(), "then made a Bruno folder");
         assert!(d.join("global/projects").read_dir().unwrap().next().unwrap().unwrap().file_name().to_string_lossy().starts_with("old-proj-"));
         std::fs::remove_dir_all(d).ok();
     }
@@ -1121,7 +1109,7 @@ mod store_tests {
         assert!(visit_detail("a1").is_none(), "its file goes with it");
         delete_history(None);
         assert!(visit_detail("a2").is_none());
-        assert_eq!(unbase64(&send::base64(b"hello, world!")), b"hello, world!");
+        assert_eq!(crate::util::unbase64(&send::base64(b"hello, world!")).unwrap(), b"hello, world!");
         std::fs::remove_dir_all(d).ok();
     }
 }

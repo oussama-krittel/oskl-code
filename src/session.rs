@@ -15,6 +15,10 @@ pub enum LayoutState {
 pub enum ItemState {
     File { path: PathBuf, row: usize, col: usize },
     Terminal { cwd: PathBuf },
+    /// A database tab, with its query text when it has one.
+    Db { open: crate::db_view::Open, text: Option<String> },
+    /// An API tab, with what's typed in it and not saved.
+    Api { open: crate::api_view::ApiOpen, draft: Option<Box<crate::api::Request>> },
     /// A new file never saved (⌘N): its number and text, kept until it's saved or closed.
     Untitled {
         n: usize,

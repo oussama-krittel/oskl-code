@@ -12,6 +12,9 @@ pub struct Vars {
     pub layers: Vec<(String, HashMap<String, String>)>,
 }
 
+/// Where a request's own variables are, among the layers.
+pub const REQUEST_VARS: &str = "this request";
+
 pub fn map(rows: &[Row]) -> HashMap<String, String> {
     rows.iter().filter(|r| r.on && !r.key.is_empty()).map(|r| (r.key.clone(), r.value.clone())).collect()
 }
@@ -56,14 +59,53 @@ impl Vars {
         v
     }
 
+    /// The request's own variables (its `vars:pre-request`): above the folders', the
+    /// collection's and the environments' (only what scripts set wins over them).
+    pub fn with_request(mut self, rows: &[Row]) -> Vars {
+        let at = self.layers.iter().position(|(s, _)| s == "request").map_or(0, |i| i + 1);
+        self.layers.insert(at, (REQUEST_VARS.into(), map(rows)));
+        self
+    }
+
     /// A variable's value and where it's from (system environment variables last).
+    /// `process.env.X` is X from a linked .env file, else from the app's own environment.
     pub fn get(&self, name: &str) -> Option<(String, String)> {
+        if let Some(k) = name.strip_prefix("process.env.") {
+            let from_file = self.layers.iter().filter(|(s, _)| s == ".env").find_map(|(_, m)| m.get(k));
+            return from_file.map(|v| (v.clone(), ".env".to_string())).or_else(|| std::env::var(k).ok().map(|v| (v, "system".into())));
+        }
         for (scope, m) in &self.layers {
             if let Some(v) = m.get(name) {
                 return Some((v.clone(), scope.clone()));
             }
         }
         std::env::var(name).ok().map(|v| (v, "system".into()))
+    }
+
+    /// What to show for `{{name}}`: its value (masked when secret) and where it's from; None when
+    /// nothing sets it.
+    pub fn describe(&self, name: &str, secret: &std::collections::HashSet<String>) -> Option<(String, String)> {
+        if let Some((_, what)) = DYNAMIC.iter().find(|(n, _)| *n == name) {
+            return Some((format!("{what}, new each time"), "dynamic".into()));
+        }
+        let (value, scope) = self.get(name)?;
+        Some((if secret.contains(name) { "••••••••".to_string() } else { value }, scope))
+    }
+
+    /// The names that can be used, with where each is from (nearest first), then the dynamic ones.
+    pub fn names(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (scope, m) in &self.layers {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            for k in keys {
+                if !out.iter().any(|(n, _)| n == k) {
+                    out.push((k.clone(), scope.clone()));
+                }
+            }
+        }
+        out.extend(DYNAMIC.iter().map(|(n, _)| (n.to_string(), "dynamic".to_string())));
+        out
     }
 
     /// Every variable's value (the nearest layer's), for scripts.
@@ -121,6 +163,32 @@ impl Vars {
     }
 }
 
+/// Each `{{name}}` in a text: (line, first char, char after the last, name), for marking them.
+pub fn refs(text: &str) -> Vec<(usize, usize, usize, String)> {
+    let mut out = Vec::new();
+    for (row, line) in text.split('\n').enumerate() {
+        let c: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i + 1 < c.len() {
+            if c[i] == '{' && c[i + 1] == '{' {
+                let close = (i + 2..c.len() - 1).find(|&j| c[j] == '}' && c[j + 1] == '}');
+                if let Some(j) = close {
+                    let name: String = c[i + 2..j].iter().collect();
+                    let name = name.trim();
+                    // JSON like `{{"a":1}}` isn't a variable.
+                    if !name.is_empty() && name.len() < 100 && !name.contains(['{', '}', '"', '\'']) {
+                        out.push((row, i, j + 2, name.to_string()));
+                    }
+                    i = j + 2;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
 /// The dynamic variables: new each time they're used.
 pub const DYNAMIC: &[(&str, &str)] = &[
     ("$uuid", "a random UUID v4"),
@@ -171,26 +239,16 @@ pub fn uuid() -> String {
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
-/// Now as ISO 8601, UTC (no date library needed).
+/// Now as ISO 8601, UTC.
 pub fn iso_now() -> String {
-    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let secs = d.as_secs() as i64;
-    let (y, m, day) = civil(secs.div_euclid(86_400));
-    let t = secs.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z", t / 3600, t / 60 % 60, t % 60, d.subsec_millis())
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// (year, month, day) from days since 1970-01-01.
 pub fn civil(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
+    use chrono::Datelike;
+    let d = chrono::DateTime::from_timestamp(days * 86_400, 0).unwrap_or_default().date_naive();
+    (d.year().into(), d.month().into(), d.day().into())
 }
 
 fn dynamic(name: &str) -> Option<String> {
@@ -233,6 +291,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_requests_own_variable_wins_over_the_collection_and_environment() {
+        let env = Environment { name: "Dev".into(), vars: vec![Row::new("baseUrl", "https://dev.test")], ..Default::default() };
+        let coll = vec![Row::new("baseUrl", "https://api.test")];
+        let mut v = Vars::new(&[&coll], Some(&env), None).with_request(&[Row::new("baseUrl", "http://localhost:3000")]);
+        assert_eq!(v.get("baseUrl"), Some(("http://localhost:3000".into(), REQUEST_VARS.into())));
+        // What a script sets still wins.
+        v.set("request", "baseUrl", "http://script.test");
+        assert_eq!(v.get("baseUrl").unwrap().0, "http://script.test");
+    }
+
+    #[test]
     fn variables_resolve_by_precedence_and_nest() {
         let env = Environment { name: "Dev".into(), vars: vec![Row::new("host", "localhost:3000"), Row::new("base", "http://{{host}}"), Row::new("who", "env")], ..Default::default() };
         let global = Environment { name: "Global".into(), vars: vec![Row::new("who", "global"), Row::new("g", "1")], ..Default::default() };
@@ -247,5 +316,27 @@ mod tests {
         assert_eq!((id.len(), &id[14..15]), (36, "4"));
         assert!(v.resolve("{{$isoTimestamp}}", &mut missing).ends_with('Z'));
         assert_eq!(civil(19_723), (2024, 1, 1));
+    }
+
+    #[test]
+    fn variables_are_found_described_and_masked() {
+        assert_eq!(refs("a {{x}} b\n{{ y }}{{$uuid}} {{\"k\":1}} {{"), [(0, 2, 7, "x".into()), (1, 0, 7, "y".into()), (1, 7, 16, "$uuid".into())]);
+        let env = Environment { name: "Dev".into(), vars: vec![Row::new("host", "h"), Row::new("tok", "abc")], ..Default::default() };
+        let v = Vars::new(&[], Some(&env), None);
+        let secret: std::collections::HashSet<String> = ["tok".to_string()].into();
+        assert_eq!(v.describe("host", &secret), Some(("h".into(), "Dev".into())));
+        assert_eq!(v.describe("tok", &secret).unwrap().0, "••••••••");
+        assert_eq!(v.describe("nope", &secret), None);
+        assert_eq!(v.describe("$uuid", &secret).unwrap().1, "dynamic");
+        assert!(v.names().iter().any(|(n, s)| n == "host" && s == "Dev"));
+        // process.env.X: from the app's environment (a linked .env file wins over it).
+        let path = std::env::temp_dir().join(format!("oskl-{}.env", super::super::new_id()));
+        std::fs::write(&path, "FROM_FILE=1\nHOME=file\n").unwrap();
+        let env = Environment { name: "Dev".into(), dotenv: path.to_string_lossy().into(), ..Default::default() };
+        let v = Vars::new(&[], Some(&env), None);
+        assert_eq!(v.get("process.env.FROM_FILE"), Some(("1".into(), ".env".into())));
+        assert_eq!(v.get("process.env.HOME"), Some(("file".into(), ".env".into())));
+        assert!(v.get("process.env.OSKL_SURELY_NOT_SET").is_none());
+        std::fs::remove_file(path).ok();
     }
 }

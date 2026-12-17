@@ -1562,6 +1562,11 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            Request::Db(crate::db_view::DbRequest::Refresh { conn, path }) => {
+                let (conn, path) = (conn.clone(), path.clone());
+                self.db_panel.update(cx, |p, cx| p.refresh_node(&conn, path, cx));
+            }
+            Request::Output { title, text, err } => self.show_output(title.clone(), text, *err, cx),
             Request::Db(crate::db_view::DbRequest::Connected(id)) => {
                 for t in &self.tabs {
                     if let TabKind::Db(v) = &t.kind
@@ -1573,7 +1578,7 @@ impl Workspace {
             }
             // Only a tab sends this (handled where it's subscribed).
             Request::Db(crate::db_view::DbRequest::Close) => {}
-            Request::Api(crate::api_view::ApiRequest::Open(open)) => self.open_api(open.clone(), window, cx),
+            Request::Api(crate::api_view::ApiRequest::Open(open) | crate::api_view::ApiRequest::Preview(open)) => self.open_api(open.clone(), window, cx),
             Request::Api(crate::api_view::ApiRequest::Changed) => {
                 self.api_panel.update(cx, |p, cx| p.reload(cx));
                 cx.notify();
@@ -2311,6 +2316,8 @@ impl Workspace {
                             }
                         }
                         TabKind::Terminal(t) => Some(ItemState::Terminal { cwd: t.read(cx).cwd.clone() }),
+                        TabKind::Db(v) => v.read(cx).session_state(cx).map(|(open, text)| ItemState::Db { open, text }),
+                        TabKind::Api(v) => v.read(cx).session_state(cx).map(|(open, draft)| ItemState::Api { open, draft: draft.map(Box::new) }),
                         _ => None,
                     };
                     if let Some(item) = item {
@@ -2487,6 +2494,20 @@ impl Workspace {
                         self.open_terminal_in(cwd, None, window, cx);
                         opened.push(self.active.map(|a| self.tabs[a].id));
                     }
+                    ItemState::Db { open, text } => {
+                        self.open_db(open.clone(), false, window, cx);
+                        if let (Some(text), Some(TabKind::Db(v))) = (text, self.active.map(|a| &self.tabs[a].kind)) {
+                            v.clone().update(cx, |v, cx| v.set_query(text, cx));
+                        }
+                        opened.push(self.active.map(|a| self.tabs[a].id));
+                    }
+                    ItemState::Api { open, draft } => {
+                        self.open_api(open.clone(), window, cx);
+                        if let (Some(draft), Some(TabKind::Api(v))) = (draft, self.active.map(|a| &self.tabs[a].kind)) {
+                            v.clone().update(cx, |v, cx| v.restore_draft((**draft).clone(), cx));
+                        }
+                        opened.push(self.active.map(|a| self.tabs[a].id));
+                    }
                     _ => opened.push(None),
                 }
             }
@@ -2550,6 +2571,9 @@ impl Workspace {
             return self.flash("This pane has unsaved files — save them first (:w) or close them with :q!".into(), true, cx);
         }
         for t in items {
+            if let Some(TabKind::Db(v)) = self.tab_ix(t).map(|ix| &self.tabs[ix].kind) {
+                v.read(cx).keep_query(cx);
+            }
             self.drop_tab(t);
         }
         if self.panes.len() > 1 {
@@ -2573,6 +2597,7 @@ impl Workspace {
             TabKind::DiffEdit(d) => d.read(cx).right.read(cx).buf.is_dirty(),
             TabKind::Merge(m) => m.read(cx).result.read(cx).buf.is_dirty(),
             TabKind::Api(v) => v.read(cx).is_dirty(),
+            TabKind::Db(v) => v.read(cx).has_changes(),
             _ => false,
         }
     }
@@ -3455,6 +3480,9 @@ impl Workspace {
         if let TabKind::Preview(v) = &self.tabs[ix].kind {
             v.clone().update(cx, |v, cx| v.release(window, cx));
         }
+        if let TabKind::Db(v) = &self.tabs[ix].kind {
+            v.read(cx).keep_query(cx);
+        }
         // A database stays connected when its tabs close (Disconnect in the panel, or closing
         // the window, ends it).
         self.drop_tab(id);
@@ -4002,6 +4030,13 @@ impl Workspace {
     }
 
     fn format_file(&mut self, _: &FormatFile, _: &mut Window, cx: &mut Context<Self>) {
+        // In a query tab: the SQL in its editor.
+        if let Some(TabKind::Db(v)) = self.active.and_then(|a| self.tabs.get(a)).map(|t| &t.kind) {
+            return match v.clone().update(cx, |v, cx| v.format_sql(cx)) {
+                Ok(()) => self.flash("Formatted the SQL".into(), false, cx),
+                Err(e) => self.flash(e, true, cx),
+            };
+        }
         let Some(ed) = self.active_editor() else { return self.flash("Open a file to format it".into(), true, cx) };
         let (Some(path), text) = (ed.read(cx).path.clone(), ed.read(cx).text()) else { return };
         let root = self.root(cx);
@@ -4752,7 +4787,11 @@ impl Workspace {
             TabKind::Terminal(t) => Some(t.downgrade()),
             _ => None,
         });
-        let target = match (term, page, diff, self.active_editor()) {
+        let answer = self.active.and_then(|ix| match &self.tabs[ix].kind {
+            TabKind::Api(v) => v.read(cx).answer_editor(),
+            _ => None,
+        });
+        let target = match (term, page, diff, answer.or_else(|| self.active_editor())) {
             (Some(t), ..) => FindOn::Terminal(t),
             (_, Some(p), ..) => FindOn::Page(p),
             (_, _, Some(d), _) => FindOn::Diff(d.downgrade()),
@@ -4813,7 +4852,7 @@ impl Workspace {
 
     /// The pane the find bar is showing on, while what it searches is still that pane's
     /// visible item (a file, the editable side of a diff, a merge result, or a diff).
-    fn find_target(&self, _cx: &App) -> Option<usize> {
+    fn find_target(&self, cx: &App) -> Option<usize> {
         let (pane, on) = self.find_on.as_ref()?;
         let active = self.pane(*pane)?.active.and_then(|t| self.tab_ix(t))?;
         let ok = match (&self.tabs[active].kind, on) {
@@ -4821,6 +4860,7 @@ impl Workspace {
             (TabKind::Preview(p), FindOn::Page(w)) => p.entity_id() == w.entity_id(),
             (TabKind::Terminal(t), FindOn::Terminal(w)) => t.entity_id() == w.entity_id(),
             (TabKind::Editor(e), FindOn::Editor(w)) => e.entity_id() == w.entity_id(),
+            (TabKind::Api(v), FindOn::Editor(w)) => v.read(cx).answer_editor().is_some_and(|e| e.entity_id() == w.entity_id()),
             (TabKind::DiffEdit(_), FindOn::Editor(w)) => self.diff_edit_right(active).is_some_and(|e| e.entity_id() == w.entity_id()),
             (TabKind::Merge(m), FindOn::Editor(w)) => self.merge_results.iter().any(|(v, e)| v == m && e.entity_id() == w.entity_id()),
             _ => false,
@@ -6431,6 +6471,11 @@ impl Workspace {
                     let (title, icon_name, dirty) = self.tab_title(&self.tabs[ix], cx);
                     let active = pane.active == Some(*tid);
                     let term = matches!(self.tabs[ix].kind, TabKind::Terminal(_));
+                    // A database tab shows the color its connection is marked with.
+                    let mark = match &self.tabs[ix].kind {
+                        TabKind::Db(v) => v.read(cx).mark(),
+                        _ => None,
+                    };
                     let preview = self.tabs[ix].preview;
                     Some(
                         div()
@@ -6468,6 +6513,7 @@ impl Workspace {
                                 Some(kind) => ui::icon(&format!("db-{kind}"), theme::c(crate::db::Kind::ALL.into_iter().find(|k| k.id() == kind).map(|k| k.color()).unwrap_or(0x888888))).size(px(12.)),
                                 None => ui::file_icon(&icon_name).size(px(12.)),
                             } })
+                            .when_some(mark, |d, c| d.child(div().flex_none().size(px(7.)).rounded_full().bg(theme::c(c))))
                             .child(div().max_w(px(180.)).overflow_hidden().whitespace_nowrap().when(preview, |d| d.italic()).child(title.clone()))
                             .when(dirty, |d| d.child(div().text_color(theme::git_modified()).child("●")))
                             .child(
@@ -7977,6 +8023,7 @@ mod ui_tests {
             // As the app starts: the kit's widgets and text selection.
             crate::keybindings::init_kit(cx);
             crate::editor::bind_keys();
+            crate::list_keys::bind_keys();
             crate::workspace::bind_keys();
             crate::file_tree::bind_keys();
             crate::git_panel::bind_keys();
@@ -11476,8 +11523,8 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         // Its own history: the clock lists its sends; one opens as it was, read-only.
         cx.run_until_parked();
         click_on(cx, "api-history");
-        assert!(cx.debug_bounds("api-menu-item-1").is_some() && cx.debug_bounds("api-menu-item-2").is_none(), "this request's two sends");
-        click_on(cx, "api-menu-item-0");
+        assert!(cx.debug_bounds("menu-item-1").is_some() && cx.debug_bounds("menu-item-2").is_none(), "this request's two sends");
+        click_on(cx, "menu-item-0");
         cx.run_until_parked();
         let visit = api_tab(&ws, cx).expect("the send opens");
         assert_ne!(visit.entity_id(), tab.entity_id(), "in a tab of its own");
@@ -11574,8 +11621,8 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: row.center(), modifiers: gpui::Modifiers::none(), click_count: 1, first_mouse: false });
         cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Right, position: row.center(), modifiers: gpui::Modifiers::none(), click_count: 1 });
         cx.run_until_parked();
-        let rename = (0..12).find(|i| cx.debug_bounds(Box::leak(format!("api-panel-menu-{i}").into_boxed_str())).is_some() && *i == 4).expect("Rename in the menu");
-        click_on(cx, Box::leak(format!("api-panel-menu-{rename}").into_boxed_str()));
+        assert!(cx.debug_bounds("menu-Rename").is_some(), "Rename in the menu");
+        click_on(cx, "menu-Rename");
         cx.simulate_input("Billing");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -11794,6 +11841,25 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
     }
 
     #[gpui::test]
+    fn a_query_and_an_unsent_request_come_back(cx: &mut TestAppContext) {
+        let (ws, cx) = setup(cx);
+        let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+        ws.update_in(cx, |ws, window, cx| ws.open_api(crate::api_view::ApiOpen::New { coll: None, folder: None, req: None }, window, cx));
+        cx.run_until_parked();
+        ws.update(cx, |ws, cx| {
+            let Some(super::TabKind::Api(v)) = ws.active.map(|a| &ws.tabs[a].kind) else { panic!("a request tab") };
+            v.clone().update(cx, |v, cx| v.set_url("http://localhost:1/kept", cx));
+            ws.save_session(cx);
+        });
+        let (ws2, cx2) = cx.add_window_view(|window, cx| Workspace::new(root.clone(), window, cx));
+        ws2.update_in(cx2, |ws, window, cx| ws.restore_session(window, cx));
+        cx2.run_until_parked();
+        ws2.read_with(cx2, |ws, cx| {
+            assert!(ws.tabs.iter().any(|t| matches!(&t.kind, super::TabKind::Api(v) if v.read(cx).url_text(cx) == "http://localhost:1/kept")), "the request, as typed");
+        });
+    }
+
+    #[gpui::test]
     fn a_failed_connection_says_so_in_a_popup(cx: &mut TestAppContext) {
         let (ws, cx) = setup(cx);
         let mut c = crate::db::Conn::new(crate::db::Kind::Redis);
@@ -11806,7 +11872,10 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("db-connect-0").is_some(), "not connected: Connect shows");
-        assert!(cx.debug_bounds("db-edit-0").is_some() && cx.debug_bounds("db-delete-0").is_some(), "with Edit and Remove");
+        let row = cx.debug_bounds("db-conn-Nowhere").expect("its row").center();
+        cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("db-edit-0").is_some() && cx.debug_bounds("db-delete-0").is_some(), "with Edit and Remove, on hover");
         assert!(cx.debug_bounds("db-query-0").is_none(), "queries only once it's connected");
         click_on(cx, "db-connect-0");
         wait_for(cx, "the popup", |cx| ws.read_with(cx, |ws, _| ws.ask.is_some()));

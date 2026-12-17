@@ -376,3 +376,458 @@ pub fn is_folded(key: &str) -> bool {
 pub fn card() -> Div {
     div().flex().flex_col().rounded(theme::r_lg()).border_1().border_color(theme::border()).bg(theme::bg_card()).overflow_hidden()
 }
+
+/// How much a button asks for attention. One `Primary` per view at most.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Btn {
+    /// The one action the view is for: filled with the accent.
+    Primary,
+    /// Everything else: a faint fill, no border.
+    Secondary,
+    /// In a toolbar or beside text: no fill until hovered.
+    Ghost,
+    /// The confirming button of something that destroys work.
+    Danger,
+}
+
+/// One command of a right-click menu; a separator is None.
+pub struct PopItem<V> {
+    label: SharedString,
+    keys: SharedString,
+    act: std::rc::Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>,
+    kind: PopKind,
+    checked: bool,
+    sel: Option<SharedString>,
+}
+
+/// An open menu (right-click, or a button's dropdown): where, and its commands. Drawn by
+/// gpui-kit's popup menu (↑↓, Enter and Esc work; the keyboard goes back where it was when it closes).
+pub struct PopMenu<V> {
+    pub at: Point<Pixels>,
+    pub items: Vec<Option<PopItem<V>>>,
+    /// Opens under the button it's drawn beside, by this corner, instead of at `at`.
+    below: Option<Anchor>,
+    kit: std::cell::RefCell<Option<(Entity<gpui_kit::component::menu::PopupMenu>, Subscription)>>,
+}
+
+/// A toolbar or header strip inside a view: one height, a hairline under it.
+pub fn bar() -> Div {
+    div().flex().flex_none().items_center().gap(px(4.)).h(theme::h_bar()).px(px(8.)).border_b_1().border_color(theme::border()).text_size(theme::text_md())
+}
+
+/// A push button. Chain `.on_click`, `.tooltip`, `.debug_selector`; for the compact size in a
+/// row or header chain `.h(theme::row_h()).px(px(8.))`; while it can't act, `.opacity(0.5)`.
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, icon_name: Option<&str>, kind: Btn) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    let (bg, hover, text) = match kind {
+        Btn::Primary => (theme::accent(), theme::accent_hover(), theme::on(theme::accent())),
+        Btn::Secondary => (theme::ghost_fill(), theme::fg().opacity(0.16), theme::fg()),
+        Btn::Ghost => (gpui::transparent_black(), theme::ghost_hover(), theme::fg_dim()),
+        Btn::Danger => (theme::danger(), theme::danger().opacity(0.88), theme::on(theme::danger())),
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(theme::h_ctl())
+        .px(px(12.))
+        .rounded(theme::r_md())
+        .whitespace_nowrap()
+        .text_size(theme::text_md())
+        .when(matches!(kind, Btn::Primary | Btn::Danger), |d| d.font_weight(FontWeight::MEDIUM))
+        .bg(bg)
+        .text_color(text)
+        .hover(move |s| s.bg(hover))
+        .when_some(icon_name, |d, i| d.child(small_icon(i, text)))
+        .when(!label.is_empty(), |d| d.child(label))
+}
+
+/// A check box: reviewed, enabled, picked. Filled with the accent while on.
+pub fn check(on: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(14.))
+        .rounded(px(3.5))
+        .when(on, |d| d.bg(theme::accent()).child(small_icon("check", theme::on(theme::accent())).size(px(11.))))
+        .when(!on, |d| d.border_1().border_color(theme::fg_muted()))
+}
+
+/// A count beside a title: a plain dim number, not a colored badge.
+pub fn count(n: impl Into<SharedString>) -> Div {
+    div().flex_none().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(n.into())
+}
+
+/// A dialog's surface, `w` wide: the caller puts it in `dialog_scrim` (or its own centered layer).
+pub fn dialog(w: f32) -> Div {
+    div().w(px(w)).max_w(relative(0.9)).flex().flex_col().gap(px(12.)).p(px(16.)).bg(theme::bg_popup()).border_1().border_color(theme::border()).rounded(theme::r_xl()).shadow_lg().text_size(theme::text_lg()).text_color(theme::fg())
+}
+
+/// A single line that takes the room left in its row and ends in "…" instead of wrapping.
+pub fn ellipsis() -> Div {
+    div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
+}
+
+/// The box around a one-line text field (an `Editor` in single-line mode, usually): pass
+/// whether the field has the keyboard, for the focus ring.
+pub fn field(input: impl IntoElement, focused: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .h(theme::h_ctl())
+        .px(px(8.))
+        .rounded(theme::r_md())
+        .bg(theme::bg_input())
+        .border_1()
+        .border_color(if focused { theme::focus_border() } else { theme::border_input() })
+        .text_size(theme::text_md())
+        .child(div().flex_1().min_w_0().child(input))
+}
+
+/// A foldable section's caption: a chevron, the title, then (chained by the caller) a count and
+/// buttons. Clicking the chevron or title folds or opens the section `key` (the caller's
+/// buttons don't: a click on them would bubble to a handler on the whole row); the caller only
+/// needs to skip its content while `is_folded(key)` and redraw (`on_toggle` runs after the switch).
+pub fn fold_caption(key: &'static str, title: impl Into<SharedString>, on_toggle: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let open = !is_folded(key);
+    div()
+        .id(SharedString::from(format!("fold-row-{key}")))
+        .group(SharedString::from(format!("fold-{key}")))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(28.))
+        .pt(px(6.))
+        .pl(px(2.))
+        .pr(px(4.))
+        .text_size(theme::text_sm())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::fg_muted())
+        .child(
+            div()
+                .id(SharedString::from(format!("fold-{key}")))
+                .debug_selector(move || format!("fold-{key}"))
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .items_center()
+                .gap(px(4.))
+                .rounded(theme::r_sm())
+                .hover(|s| s.text_color(theme::fg_dim()))
+                .on_click(move |_, window, cx| {
+                    toggle_fold(key);
+                    on_toggle(window, cx);
+                    window.refresh();
+                })
+                .child(small_icon(if open { "chevron-down" } else { "chevron-right" }, theme::fg_muted()).size(px(10.)))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.into())),
+        )
+}
+
+/// A one-pixel line between two regions.
+pub fn hairline() -> Div {
+    div().flex_none().h(gpui::px(1.)).bg(theme::border())
+}
+
+/// A line of help or detail: small, dim; it wraps.
+pub fn hint(text: impl Into<SharedString>) -> Div {
+    div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(text.into())
+}
+
+/// An icon button that stays lit while what it switches is on.
+pub fn icon_toggle(id: impl Into<ElementId>, name: &str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(theme::row_h())
+        .rounded(theme::r_sm())
+        .when(on, |d| d.bg(theme::accent_soft()))
+        .when(!on, |d| d.hover(|s| s.bg(theme::ghost_hover())))
+        .child(small_icon(name, if on { theme::accent_text() } else { theme::fg_dim() }))
+}
+
+/// A key or chord, as on the key cap.
+pub fn kbd(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(theme::h_mini())
+        .min_w(theme::h_mini())
+        .px(px(4.))
+        .rounded(px(4.))
+        .bg(theme::ghost_fill())
+        .text_color(theme::fg_dim())
+        .text_size(theme::text_sm())
+        .child(text.into())
+}
+
+/// A form field's caption.
+pub fn label(text: impl Into<SharedString>) -> Div {
+    div().flex_none().text_size(theme::text_sm()).text_color(theme::fg_dim()).child(text.into())
+}
+
+/// A scroll handle kept by name, for a list whose view keeps none.
+/// shortcut: two views showing the same list at once share its handle; give the view a field if that matters.
+pub fn list_handle(name: &'static str) -> UniformListScrollHandle {
+    thread_local! {
+        static KEPT: std::cell::RefCell<std::collections::HashMap<&'static str, UniformListScrollHandle>> = Default::default();
+    }
+    KEPT.with(|k| k.borrow_mut().entry(name).or_default().clone())
+}
+
+/// A popup menu's surface: put `menu_item`s and `menu_separator`s in it. The caller anchors
+/// it and closes it on a click outside.
+pub fn menu() -> Div {
+    div().flex().flex_col().min_w(px(180.)).py(px(4.)).bg(theme::bg_popup()).border_1().border_color(theme::border()).rounded(theme::r_lg()).shadow_lg().text_size(theme::text_md()).text_color(theme::fg())
+}
+
+/// One command of a menu: chain its label, then (dim, at the right) its shortcut.
+pub fn menu_item(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .h(px(24.))
+        .px(px(8.))
+        .mx(px(4.))
+        .rounded(theme::r_sm())
+        .when(enabled, |d| d.hover(|s| s.bg(theme::selected_focused())))
+        .when(!enabled, |d| d.text_color(theme::fg_muted()))
+}
+
+/// A state in words (Merged, Draft, editable): its color as text on a faint fill of the same.
+pub fn pill(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(theme::h_mini())
+        .px(px(7.))
+        .rounded(px(9.))
+        .bg(theme::soft(color))
+        .text_color(color)
+        .text_size(theme::text_sm())
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
+pub fn pop_danger<V>(label: impl Into<SharedString>, act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Option<PopItem<V>> {
+    Some(PopItem { kind: PopKind::Danger, ..pop_item(label, "", act)? })
+}
+
+/// `keys`: its shortcut, or a dim detail, shown at the right.
+pub fn pop_item<V>(label: impl Into<SharedString>, keys: impl Into<SharedString>, act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Option<PopItem<V>> {
+    Some(PopItem { label: label.into(), keys: keys.into(), act: std::rc::Rc::new(act), kind: PopKind::Normal, checked: false, sel: None })
+}
+
+/// Draws a view's open menu; `slot` is where the view keeps it (cleared by a pick, Esc or a click outside).
+pub fn pop_menu<V: Render>(open: &PopMenu<V>, slot: fn(&mut V) -> &mut Option<PopMenu<V>>, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
+    use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+    let mut kit = open.kit.borrow_mut();
+    let (menu, _) = kit.get_or_insert_with(|| {
+        let view = cx.entity().downgrade();
+        type Act<V> = std::rc::Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
+        type Row<V> = (SharedString, SharedString, Act<V>, PopKind, bool, Option<SharedString>);
+        let items: Vec<Option<Row<V>>> =
+            open.items.iter().map(|i| i.as_ref().map(|it| (it.label.clone(), it.keys.clone(), it.act.clone(), it.kind, it.checked, it.sel.clone()))).collect();
+        // Long lists (branches, columns) scroll inside the window.
+        let max_h = window.viewport_size().height * 0.85;
+        let menu = PopupMenu::build(window, cx, move |mut m, _, _| {
+            m = m.max_h(max_h).scrollable(true);
+            for (ix, item) in items.into_iter().enumerate() {
+                let Some((label, keys, act, kind, checked, own)) = item else {
+                    m = m.separator();
+                    continue;
+                };
+                if kind == PopKind::Title {
+                    m = m.label(label);
+                    continue;
+                }
+                let view = view.clone();
+                let sel = format!("menu-{label}");
+                let row = move |_: &mut Window, _: &mut App| {
+                    let (sel, own) = (sel.clone(), own.clone());
+                    // Found by label (`menu-Copy Path`), by place (`menu-item-0`) or by its own selector.
+                    div().w_full().debug_selector(move || format!("menu-item-{ix}")).child(div().w_full().when_some(own, |d, own| d.debug_selector(move || own.to_string())).child(div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(16.))
+                        .debug_selector(move || sel)
+                        .when(kind == PopKind::Danger, |d| d.text_color(theme::danger()))
+                        .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone()))
+                        .child(div().flex_none().text_color(theme::fg_muted()).child(keys.clone()))))
+                };
+                m = m.item(PopupMenuItem::element(row).checked(checked).on_click(move |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        *slot(v) = None;
+                        act(v, w, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+            }
+            m
+        });
+        let sub = cx.subscribe(&menu, move |v, _, _: &DismissEvent, cx| {
+            *slot(v) = None;
+            cx.notify();
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        (menu, sub)
+    });
+    match open.below {
+        None => deferred(anchored().position(open.at).snap_to_window().child(menu.clone())).with_priority(3).into_any_element(),
+        Some(corner) => div()
+            .absolute()
+            .map(|d| if matches!(corner, Anchor::TopLeft | Anchor::TopRight) { d.top_full() } else { d.bottom_full() })
+            .map(|d| if matches!(corner, Anchor::TopRight | Anchor::BottomRight) { d.right_0() } else { d.left_0() })
+            .child(deferred(anchored().anchor(corner).snap_to_window().child(menu.clone())).with_priority(3))
+            .into_any_element(),
+    }
+}
+
+pub fn pop_title<V: 'static>(label: impl Into<SharedString>) -> Option<PopItem<V>> {
+    Some(PopItem { kind: PopKind::Title, ..pop_item(label, "", |_: &mut V, _, _| {})? })
+}
+
+/// A row of a list or tree: one height, no outline; the selection is a fill, stronger while
+/// its list has the keyboard.
+pub fn row(id: impl Into<ElementId>, selected: bool, focused: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .h(theme::row_h())
+        .px(px(8.))
+        .rounded(theme::r_sm())
+        .when(selected, |d| d.bg(if focused { theme::selected_focused() } else { theme::selected() }))
+        .when(!selected, |d| d.hover(|s| s.bg(theme::ghost_hover())))
+}
+
+/// A list (or another area that scrolls by a handle) with the kit's scrollbar over it. The box
+/// takes the list's place: it fills a flex parent along its axis, or the whole of any other.
+pub fn scrolled(list: impl IntoElement, handle: &(impl gpui_kit::component::scroll::ScrollbarHandle + Clone)) -> Div {
+    div().relative().flex().flex_col().flex_1().min_w_0().min_h_0().size_full().child(list).child(scrollbar(handle))
+}
+
+/// One choice of a segmented control.
+pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .h(theme::row_h())
+        .px(px(8.))
+        .rounded(theme::r_sm())
+        .whitespace_nowrap()
+        .text_size(theme::text_md())
+        .font_weight(FontWeight::MEDIUM)
+        .when(active, |d| d.bg(theme::ghost_fill()).text_color(theme::fg_bright()))
+        .when(!active, |d| d.text_color(theme::fg_dim()).hover(|s| s.text_color(theme::fg())))
+        .child(label.into())
+}
+
+/// A segmented control (Open / Merged / Closed): put `segment`s in it. No track: the chosen one's
+/// fill is enough.
+pub fn segmented() -> Div {
+    div().flex().flex_none().items_center().gap(px(2.))
+}
+
+/// A drag edge between two areas: a one-pixel line in a 5-point grab strip, lit while hovered
+/// or dragged. `vertical`: the line runs top to bottom (the areas sit side by side). The caller
+/// chains `on_mouse_down` to start its drag.
+pub fn splitter(id: impl Into<ElementId>, vertical: bool, dragging: bool) -> Stateful<Div> {
+    edge(id, vertical, dragging, 5., true)
+}
+
+/// An on/off switch; the caller adds `on_click`.
+pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let sel = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || sel.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(30.))
+        .h(theme::h_mini())
+        .px(px(2.))
+        .rounded(px(9.))
+        .bg(if on { theme::accent() } else { theme::ghost_fill() })
+        .when(on, |d| d.justify_end())
+        .child(div().size(px(14.)).rounded(px(7.)).bg(if on { theme::on(theme::accent()) } else { theme::fg_dim() }))
+}
+
+impl<V> PopItem<V> {
+    /// Shows a check before it (the picked one of a choice).
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
+
+    /// A test selector of its own, besides `menu-{label}` and `menu-item-{ix}`.
+    pub fn sel(mut self, sel: impl Into<SharedString>) -> Self {
+        self.sel = Some(sel.into());
+        self
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PopKind {
+    Normal,
+    /// Destroys something: in the danger colour.
+    Danger,
+    /// A caption over the items below it; not clickable.
+    Title,
+}
+
+impl<V> PopMenu<V> {
+    /// At a point (where the right click was).
+    pub fn new(at: Point<Pixels>, items: Vec<Option<PopItem<V>>>) -> Self {
+        Self { at, items, below: None, kit: Default::default() }
+    }
+
+}
+
+fn edge(id: impl Into<ElementId>, vertical: bool, dragging: bool, size: f32, line: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group("splitter")
+        .flex()
+        .flex_none()
+        .justify_center()
+        .items_center()
+        .when(vertical, |d| d.w(px(size)).h_full().cursor(CursorStyle::ResizeLeftRight))
+        .when(!vertical, |d| d.flex_col().h(px(size)).w_full().cursor(CursorStyle::ResizeUpDown))
+        .child(
+            div()
+                .flex_none()
+                .when(line, |d| d.bg(theme::border()))
+                .when(vertical, |d| d.w(gpui::px(1.)).h_full())
+                .when(!vertical, |d| d.h(gpui::px(1.)).w_full())
+                .group_hover("splitter", |s| s.bg(theme::focus_border()))
+                .when(dragging, |d| d.bg(theme::focus_border())),
+        )
+}

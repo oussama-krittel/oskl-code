@@ -93,6 +93,16 @@ fn files(r: &Ready) -> Vec<(String, String, bool)> {
     }
 }
 
+/// A request as code, with its collection's and environments' variables filled in (secret
+/// values aren't read here: they stay `{{names}}`).
+pub fn code_for(lang: &str, req: &super::Request, coll: Option<&super::Collection>, env: Option<&super::Environment>, global: Option<&super::Environment>) -> String {
+    let folders = coll.map(|c| super::run::chain(c, &req.id)).unwrap_or_default();
+    let inner: Vec<&super::Folder> = folders.iter().rev().copied().collect();
+    let rows: Vec<&[super::Row]> = inner.iter().map(|f| f.vars.as_slice()).collect();
+    let vars = super::vars::Vars::new(&rows, env, global).with_request(&req.bru.pre_vars);
+    generate(lang, &super::send::prepare(req, &inner, &vars))
+}
+
 pub fn generate(lang: &str, r: &Ready) -> String {
     let (h, body) = parts(r);
     let u = url(r);

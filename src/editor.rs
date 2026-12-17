@@ -2071,7 +2071,7 @@ impl Editor {
         self.line_at_disp(self.disp_for_y(y))
     }
 
-    fn pos_for_point(&self, p: Point<Pixels>) -> usize {
+    pub fn pos_for_point(&self, p: Point<Pixels>) -> usize {
         let Some(l) = &self.layout else { return self.buf.sel.head };
         if let Some(w) = self.wrap_data.as_ref().filter(|_| self.wrap_active()) {
             // Wrapped: find the segment under the pointer, then the column inside it.

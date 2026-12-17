@@ -1,6 +1,7 @@
 //! Redis (one multiplexed connection per database number). Keys are listed with SCAN, never
 //! KEYS, so a big server isn't blocked; values are read in capped ranges.
 
+use crate::util::url_encode as enc;
 use super::{Conn, Grid, Node, NodeKind, Page, PageSpec, cell};
 use anyhow::{Result, anyhow, bail};
 use redis::Value;
@@ -10,6 +11,11 @@ use redis::aio::MultiplexedConnection;
 const MAX_KEYS: usize = 500;
 
 pub async fn connect(conn: &Conn, secret: &str, db: &str) -> Result<MultiplexedConnection> {
+    Ok(client(conn, secret, db)?.get_multiplexed_async_connection().await?)
+}
+
+/// The client for a database number (what connections of their own, for Pub/Sub and Monitor, are made from).
+pub(super) fn client(conn: &Conn, secret: &str, db: &str) -> Result<redis::Client> {
     let db: i64 = db.trim().parse().unwrap_or(0);
     let auth = match (conn.user.is_empty(), secret.is_empty()) {
         (_, true) => String::new(),
@@ -19,13 +25,9 @@ pub async fn connect(conn: &Conn, secret: &str, db: &str) -> Result<MultiplexedC
     let scheme = if conn.tls { "rediss" } else { "redis" };
     let insecure = if conn.tls && conn.trust_cert { "#insecure" } else { "" };
     let host = if conn.host.contains(':') { format!("[{}]", conn.host) } else { conn.host.clone() };
-    let client = redis::Client::open(format!("{scheme}://{auth}{host}:{}/{db}{insecure}", conn.port))?;
-    Ok(client.get_multiplexed_async_connection().await?)
+    Ok(redis::Client::open(format!("{scheme}://{auth}{host}:{}/{db}{insecure}", conn.port))?)
 }
 
-fn enc(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
 
 pub async fn version(c: &mut MultiplexedConnection) -> Result<String> {
     let info: String = redis::cmd("INFO").arg("server").query_async(c).await?;
@@ -236,7 +238,7 @@ pub async fn page(c: &mut MultiplexedConnection, path: &[String], spec: &PageSpe
     Ok(Page { grid, total, estimate: false })
 }
 
-fn glob_escape(s: &str) -> String {
+pub(super) fn glob_escape(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         if "*?[]\\".contains(c) {

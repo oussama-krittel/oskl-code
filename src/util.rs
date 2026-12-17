@@ -88,9 +88,10 @@ pub fn parse_location(line: &str) -> Option<(String, usize, usize)> {
     None
 }
 
-/// Standard base64 with padding.
+/// Standard base64 with padding (the `base64` crate).
 pub fn base64(bytes: &[u8]) -> String {
-    crate::api::send::base64(bytes)
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// A word that could be a commit hash: 7–40 hex digits with both a digit and a letter
@@ -100,6 +101,43 @@ pub fn sha_like(word: &str) -> bool {
         && word.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         && word.chars().any(|c| c.is_ascii_digit())
         && word.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// Writes a file only this user can read (drafts and queries can hold secrets), all of it or
+/// nothing of it.
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let part = path.with_extension("part");
+    std::fs::remove_file(&part).ok();
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?.write_all(bytes)?;
+    std::fs::rename(&part, path)
+}
+
+/// One part of a URL (a path segment, a query value, a user name), percent-encoded.
+pub fn url_encode(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, UNRESERVED).to_string()
+}
+
+/// `%xx` escapes back to text; a bad escape stays as it is.
+pub fn url_decode(s: &str) -> String {
+    percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
+}
+
+/// A form or query value: `+` is a space, then `%xx` escapes.
+pub fn form_decode(s: &str) -> String {
+    url_decode(&s.replace('+', " "))
+}
+
+/// What a URL part keeps as is: letters, digits and `-._~` (RFC 3986's unreserved characters).
+const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+/// Base64 back to bytes, either alphabet (`+/` or `-_`), padded or not, whitespace ignored;
+/// None when it isn't base64.
+pub fn unbase64(s: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let clean: String = s.chars().filter(|c| !c.is_ascii_whitespace() && *c != '=').map(|c| match c { '-' => '+', '_' => '/', c => c }).collect();
+    base64::engine::general_purpose::STANDARD_NO_PAD.decode(clean).ok()
 }
 
 #[cfg(test)]

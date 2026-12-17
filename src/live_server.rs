@@ -107,7 +107,7 @@ impl Drop for LiveServer {
 }
 
 /// The first free port from `first`, on 127.0.0.1 only (no one else can reach it).
-fn bind_from(first: u16) -> Result<(TcpListener, u16)> {
+pub fn bind_from(first: u16) -> Result<(TcpListener, u16)> {
     for port in first..first.saturating_add(100) {
         if let Ok(l) = TcpListener::bind(("127.0.0.1", port)) {
             return Ok((l, port));

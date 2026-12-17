@@ -534,6 +534,7 @@ mod defaults {
     fn load_all() {
         crate::editor::bind_keys();
         crate::workspace::bind_keys();
+        crate::list_keys::bind_keys();
         crate::file_tree::bind_keys();
         crate::git_panel::bind_keys();
         crate::diff_view::bind_keys();

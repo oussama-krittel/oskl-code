@@ -24,6 +24,101 @@ pub fn json_path(v: &serde_json::Value, path: &str) -> Result<Vec<serde_json::Va
     Ok(q.query(v).all().into_iter().cloned().collect())
 }
 
+/// The JSONPath of the value (or key) at char `offset` of a JSON text; on a bracket, comma or
+/// blank, that of the object or list around it. None: the text isn't JSON there.
+pub fn path_at(text: &str, offset: usize) -> Option<String> {
+    enum Seg {
+        Key(String),
+        At(usize),
+    }
+    // One per open object or list: the path of the item being read in it.
+    struct Open {
+        array: bool,
+        item: Option<Seg>,
+        want_key: bool,
+    }
+    fn show(path: &[&Seg]) -> String {
+        path.iter().fold("$".to_string(), |s, seg| match seg {
+            Seg::At(i) => format!("{s}[{i}]"),
+            Seg::Key(k) if !k.is_empty() && !k.starts_with(|c: char| c.is_ascii_digit()) && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("{s}.{k}"),
+            Seg::Key(k) => format!("{s}['{}']", k.replace('\\', "\\\\").replace('\'', "\\'")),
+        })
+    }
+    let c: Vec<char> = text.chars().collect();
+    let mut stack: Vec<Open> = Vec::new();
+    // The path of the thing being read: the open items, innermost last.
+    let here = |stack: &[Open], with_item: bool| -> String {
+        let n = if with_item { stack.len() } else { stack.len().saturating_sub(1) };
+        show(&stack[..n].iter().filter_map(|o| o.item.as_ref()).collect::<Vec<_>>())
+    };
+    // A value starts: in a list, the next item.
+    fn start(stack: &mut [Open]) {
+        if let Some(o) = stack.last_mut().filter(|o| o.array) {
+            o.item = Some(Seg::At(match o.item { Some(Seg::At(i)) => i + 1, _ => 0 }));
+        }
+    }
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        match ch {
+            _ if ch.is_whitespace() => {}
+            '{' | '[' => {
+                start(&mut stack);
+                if i == offset {
+                    return Some(here(&stack, true));
+                }
+                stack.push(Open { array: ch == '[', item: None, want_key: ch == '{' });
+            }
+            '}' | ']' => {
+                if i == offset {
+                    return Some(here(&stack, false));
+                }
+                stack.pop()?;
+            }
+            ',' | ':' => {
+                if i == offset {
+                    return Some(here(&stack, false));
+                }
+                if ch == ',' && let Some(o) = stack.last_mut() {
+                    o.want_key = !o.array;
+                }
+            }
+            _ => {
+                // A string or a bare word, up to its end.
+                let mut j = i;
+                let mut text = String::new();
+                if ch == '"' {
+                    j += 1;
+                    while j < c.len() && c[j] != '"' {
+                        if c[j] == '\\' && j + 1 < c.len() {
+                            j += 1;
+                        }
+                        text.push(c[j]);
+                        j += 1;
+                    }
+                } else {
+                    while j + 1 < c.len() && !matches!(c[j + 1], ',' | '}' | ']' | ':') && !c[j + 1].is_whitespace() {
+                        j += 1;
+                    }
+                }
+                match stack.last_mut() {
+                    Some(o) if !o.array && o.want_key && ch == '"' => {
+                        o.item = Some(Seg::Key(text));
+                        o.want_key = false;
+                    }
+                    _ => start(&mut stack),
+                }
+                if (i..=j).contains(&offset) {
+                    return Some(here(&stack, true));
+                }
+                i = j;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn type_name(v: &serde_json::Value) -> &'static str {
     match v {
         serde_json::Value::Null => "null",
@@ -213,6 +308,25 @@ mod checks {
         assert_eq!(passed, [true, true, true, true, true, true, true, true, true, true, false, false], "{out:#?}");
         assert_eq!(out[10].detail, "status 201");
         assert!(out[11].detail.contains("nope"), "{}", out[11].detail);
+    }
+
+    #[test]
+    fn the_path_of_a_value_is_found_from_where_it_is_in_the_text() {
+        let v: serde_json::Value = serde_json::from_str(r#"{"a":{"b":[1,{"c":"x, y"}]},"d y":2,"e":[]}"#).unwrap();
+        let text = serde_json::to_string_pretty(&v).unwrap();
+        let at = |needle: &str, shift: usize| path_at(&text, text.find(needle).unwrap() + shift).unwrap();
+        assert_eq!(at("x, y", 1), "$.a.b[1].c");
+        assert_eq!(at("\"c\"", 1), "$.a.b[1].c");
+        assert_eq!(at("1,", 0), "$.a.b[0]");
+        assert_eq!(at("\"d y\"", 1), "$['d y']");
+        assert_eq!(at("2,", 0), "$['d y']");
+        assert_eq!(path_at(&text, 0).as_deref(), Some("$"));
+        assert_eq!(path_at(&text, text.find('[').unwrap()).as_deref(), Some("$.a.b"));
+        // Every value found by its path is the one that was pointed at.
+        let spot = text.find("x, y").unwrap();
+        let found = json_path(&v, &path_at(&text, spot).unwrap()).unwrap();
+        assert_eq!(found, [serde_json::json!("x, y")]);
+        assert_eq!(path_at(&text, text.len() + 5), None);
     }
 
     #[test]

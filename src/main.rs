@@ -58,6 +58,7 @@ mod table;
 mod terminal;
 mod textcmd;
 mod theme;
+mod list_keys;
 mod theme_preview;
 mod tools;
 mod tserror;
@@ -189,6 +190,7 @@ fn main() {
         keybindings::init_kit(cx);
         theme::init_fonts(fonts.join().unwrap_or_default());
         editor::bind_keys();
+        list_keys::bind_keys();
         workspace::bind_keys();
         file_tree::bind_keys();
         git_panel::bind_keys();

@@ -620,6 +620,30 @@ pub fn blame_age(age_days: f64) -> Hsla {
     Hsla { h: 0.08, s: 0.75, l: 0.25 + 0.35 * t, a: 0.35 + 0.65 * t }
 }
 
+pub fn h_ctl() -> Pixels { px(26.) }
+
+/// A view's own header (a table's, a response's, a pull request's): taller than a toolbar.
+pub fn h_header() -> Pixels { px(36.) }
+
+pub fn h_lg() -> Pixels { px(32.) }
+
+// Heights: badges and key caps; (rows are `row_h`); buttons and fields; tab rows, toolbars and
+// panel headers; the one large field of a dialog or palette.
+pub fn h_mini() -> Pixels { px(18.) }
+
+/// `c` as a quiet fill behind content of the same color (status pills, notices).
+pub fn soft(c: Hsla) -> Hsla { c.opacity(0.14) }
+
+pub fn text_lg() -> Pixels { px(14.) }
+
+pub fn text_xl() -> Pixels { px(15.) }
+
+// Type: six sizes, no others. Lists, tabs and bars use `text_md`; prose, fields and buttons in
+// dialogs `text_lg`; secondary detail `text_sm`; counts and key caps `text_xs`.
+pub fn text_xs() -> Pixels { px(10.) }
+
+pub fn r_xl() -> Pixels { px(12.) }
+
 #[cfg(test)]
 mod tests {
     use super::*;

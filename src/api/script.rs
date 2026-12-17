@@ -52,6 +52,14 @@ const PRELUDE: &str = r#"
     const h = hdrs(req.headers);
     Object.defineProperty(req, 'header', { value: h, enumerable: false });
     req.setHeader = h.set; req.getHeader = h.get; req.removeHeader = h.remove;
+    // Bruno's names.
+    req.getUrl = () => req.url; req.setUrl = (u) => { req.url = String(u); };
+    req.getMethod = () => req.method; req.setMethod = (m) => { req.method = String(m).toUpperCase(); };
+    req.getBody = () => { try { return JSON.parse(req.body); } catch (e) { return req.body; } };
+    req.setBody = (b) => { req.body = typeof b === 'string' ? b : JSON.stringify(b); };
+    req.getHeaders = () => h.toObject();
+    req.setHeaders = (o) => { req.headers.length = 0; for (const k of Object.keys(o)) req.headers.push([k, String(o[k])]); };
+    globalThis.req = req;
   }
   let resp = __in.response;
   if (resp) {
@@ -63,6 +71,13 @@ const PRELUDE: &str = r#"
     resp.code = resp.status;
     resp.responseTime = resp.time;
     resp.to = { have: { status: (s) => expect(resp.status).to.equal(s) } };
+    // Bruno's `res`: the body is already parsed when it is JSON, header names are lower case.
+    let parsed; try { parsed = JSON.parse(resp.body); } catch (e) { parsed = resp.body; }
+    const lower = Object.fromEntries(resp.headers.map(x => [x[0].toLowerCase(), x[1]]));
+    globalThis.res = {
+      status: resp.status, statusText: resp.statusText, headers: lower, body: parsed, responseTime: resp.time,
+      getStatus: () => resp.status, getBody: () => parsed, getHeader: (k) => lower[String(k).toLowerCase()], getHeaders: () => lower, getResponseTime: () => resp.time,
+    };
   }
   class Fail extends Error {}
   function expect(actual) {
@@ -122,6 +137,15 @@ const PRELUDE: &str = r#"
     uuid: () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }),
   };
   globalThis.tc = tc; globalThis.pm = tc;
+  // Bruno's `bru`: one set of variables here, so the getters read the same place.
+  const penv = __in.env || {};
+  globalThis.bru = {
+    getVar: (k) => vars[k], setVar: setter('request'), hasVar: (k) => k in vars,
+    getEnvVar: (k) => vars[k], setEnvVar: setter('environment'),
+    getGlobalEnvVar: (k) => vars[k], setGlobalEnvVar: setter('global'),
+    getCollectionVar: (k) => vars[k], getProcessEnv: (k) => penv[k],
+  };
+  globalThis.process = { env: penv };
 })();
 "#;
 
@@ -131,7 +155,9 @@ pub fn run(source: &str, vars: &HashMap<String, String>, request: Option<serde_j
     if source.trim().is_empty() {
         return ScriptResult::default();
     }
-    let input = serde_json::json!({ "vars": vars, "request": request, "response": response, "info": info });
+    // The app's environment is handed over only to scripts that ask for it.
+    let env: HashMap<String, String> = if source.contains("rocess") { std::env::vars().collect() } else { HashMap::new() };
+    let input = serde_json::json!({ "vars": vars, "request": request, "response": response, "info": info, "env": env });
     match eval(source, &input) {
         Ok(r) => r,
         Err(e) => ScriptResult { error: Some(e), ..Default::default() },
@@ -220,6 +246,37 @@ mod scripts {
         assert_eq!(post.tests.iter().map(|t| t.pass).collect::<Vec<_>>(), [true, true, false, true], "{:?}", post.tests);
         assert!(post.tests[2].detail.contains("not: expected"), "{}", post.tests[2].detail);
         assert_eq!(post.vars[0].2, "3");
+    }
+
+    #[test]
+    fn bruno_scripts_work_too() {
+        let vars: HashMap<String, String> = [("token".to_string(), "t1".to_string())].into();
+        let req = serde_json::json!({ "method": "GET", "url": "http://x/a", "headers": [["Accept", "*/*"]], "body": "" });
+        let pre = run(
+            "bru.setVar('n', bru.getVar('token') + '!'); bru.setEnvVar('e', 'v'); req.setUrl(req.getUrl() + '?q=1'); req.setHeader('X-A', 'b'); req.setBody({ a: 1 }); bru.setVar('seen', req.getHeader('x-a') + String(process.env.HOME === bru.getProcessEnv('HOME')));",
+            &vars,
+            Some(req),
+            None,
+            serde_json::json!({}),
+        );
+        assert_eq!(pre.error, None);
+        let r = pre.request.unwrap();
+        assert_eq!((r["url"].as_str(), r["body"].as_str()), (Some("http://x/a?q=1"), Some("{\"a\":1}")));
+        assert_eq!(r["headers"][1], serde_json::json!(["X-A", "b"]));
+        let v: Vec<_> = pre.vars.iter().map(|(s, k, v)| format!("{s}:{k}={v}")).collect();
+        assert_eq!(v, ["request:n=t1!", "environment:e=v", "request:seen=btrue"]);
+
+        let resp = serde_json::json!({ "status": 201, "headers": [["Content-Type", "application/json"]], "body": "{\"id\":7}", "time": 5 });
+        let post = run(
+            "tc.test('bruno', () => { expect(res.status).to.equal(201); expect(res.getStatus()).to.equal(201); expect(res.body.id).to.equal(7); expect(res.getBody().id).to.equal(7); expect(res.getHeader('Content-Type')).to.include('json'); expect(res.headers['content-type']).to.include('json'); }); bru.setVar('id', res.body.id);",
+            &vars,
+            None,
+            Some(resp),
+            serde_json::json!({}),
+        );
+        assert_eq!(post.error, None);
+        assert!(post.tests[0].pass, "{:?}", post.tests);
+        assert_eq!(post.vars[0].2, "7");
     }
 
     #[test]

@@ -85,6 +85,8 @@ pub enum Request {
     OpenDefault(PathBuf),
     /// Compare branches: the branch checked out against the default one, both changeable in the view.
     CompareBranches,
+    /// A command's output in the Output panel (a database backup: its tool's words).
+    Output { title: String, text: String, err: bool },
     /// The explorer's "Compare with Selected": the file picked first, then this one.
     CompareFiles(PathBuf, PathBuf),
     /// Show this repository in the Source Control panel.
