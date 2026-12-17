@@ -10,8 +10,6 @@ use std::sync::Arc;
 
 #[path = "gh.rs"]
 pub mod gh;
-#[path = "git_draft.rs"]
-pub mod draft;
 #[path = "git_undo.rs"]
 pub mod undo;
 

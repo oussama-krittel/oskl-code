@@ -758,7 +758,6 @@ impl Workspace {
             .child(self.start_row("git", pane, "Source control", &shortcut("ShowGit", "⌃⇧G"), cx, |ws, w, cx| ws.show_git(&ShowGit, w, cx)))
             .child(self.start_row("terminal", pane, "Terminal in this split", &shortcut("NewTerminal", "⌘T"), cx, |ws, w, cx| ws.open_terminal_view(None, w, cx)))
             .child(self.start_row("split", pane, "Split right", &shortcut("SplitRight", "⌘\\"), cx, |ws, w, cx| ws.split(true, w, cx)))
-            .child(self.start_row("claude", pane, "Ask Claude", &shortcut("OpenClaude", "⌘Esc"), cx, |ws, w, cx| ws.open_agent(false, None, None, w, cx)))
             .child(self.start_row("keys", pane, "Every shortcut", &shortcut("ShowKeysPanel", "⌘K ⌘S"), cx, |ws, w, cx| ws.show_keys_panel(&ShowKeysPanel, w, cx)));
 
         // Recent projects are on the screen shown before a project is open, not here.

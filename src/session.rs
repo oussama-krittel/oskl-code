@@ -15,7 +15,7 @@ pub enum LayoutState {
 pub enum ItemState {
     File { path: PathBuf, row: usize, col: usize },
     Terminal { cwd: PathBuf },
-    /// An agent chat: its session, and the agent (an `acp::AGENTS` id; empty in older saves: Claude).
+    /// An agent chat, from before chats were taken out: still read so older saves load, and skipped.
     Agent {
         session: Option<String>,
         #[serde(default)]

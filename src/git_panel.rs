@@ -225,7 +225,6 @@ pub struct GitPanel {
     focus: FocusHandle,
     repo: Entity<Repo>,
     pub commit_input: Entity<Editor>,
-    pub drafter: git::draft::Drafter,
     changes_open: bool,
     graph_open: bool,
     staged_open: bool,
@@ -329,7 +328,6 @@ impl GitPanel {
             repos: vec![repo.clone()],
             repo,
             commit_input,
-            drafter: Default::default(),
             changes_open: true,
             graph_open: true,
             staged_open: true,
@@ -1582,16 +1580,11 @@ impl GitPanel {
                             .bg(theme::bg_input())
                             .border_1()
                             .border_color(if input_focused { theme::focus_border() } else { theme::border_input() })
-                            // Draft sits inside the box, top right, beside the message.
                             .debug_selector(|| "commit-box".into())
                             .flex()
                             .items_start()
                             .gap(px(4.))
-                            .child(div().flex_1().min_w_0().debug_selector(|| "commit-text".into()).child(self.commit_input.clone()))
-                            .child(git::draft::icon("commit-draft", self.drafter.running()).on_click(cx.listener(|panel, _, _, cx| {
-                                let root = panel.repo.read(cx).root.clone();
-                                panel.drafter.toggle(root, &panel.commit_input, cx);
-                            }))),
+                            .child(div().flex_1().min_w_0().debug_selector(|| "commit-text".into()).child(self.commit_input.clone())),
                     )
                     .child(
                         div()

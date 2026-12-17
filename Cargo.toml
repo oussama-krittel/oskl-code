@@ -79,7 +79,6 @@ tree-sitter-toml-ng = "0.7.0"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-yaml = "0.7.2"
 yaml-rust2 = "0.13.0"
-agent-client-protocol = "=5.2.0"
 tree-sitter-c = "0.24.2"
 tree-sitter-cpp = "0.23.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

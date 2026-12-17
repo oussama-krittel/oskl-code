@@ -63,7 +63,6 @@ pub struct GitView {
     /// The change shown: (staged, path).
     change: Option<(bool, String)>,
     pub commit_msg: Entity<Editor>,
-    pub drafter: git::draft::Drafter,
     amend: bool,
     /// A commit to select once the history (just widened to every branch) has it.
     pending: Option<String>,
@@ -146,7 +145,6 @@ impl GitView {
             edit: None,
             change: None,
             commit_msg,
-            drafter: Default::default(),
             amend: false,
             pending: None,
             _auto_fetch: cx.spawn(async move |v, cx| loop {
@@ -665,10 +663,6 @@ impl GitView {
                                     .child("Amend the last commit"),
                             )
                             .child(div().flex_1())
-                            .child(git::draft::button("git-draft", self.drafter.running()).on_click(cx.listener(|v, _, _, cx| {
-                                let root = v.repo.read(cx).root.clone();
-                                v.drafter.toggle(root, &v.commit_msg, cx);
-                            })))
                             .child({
                                 // Git's advice: a subject of 50, at most 72, characters.
                                 let n = self.commit_msg.read(cx).text().lines().next().unwrap_or("").chars().count();

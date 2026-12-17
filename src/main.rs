@@ -1,10 +1,6 @@
 mod api;
 mod api_panel;
 mod api_view;
-mod acp;
-mod agent;
-mod agent_view;
-mod claude_panel;
 
 mod assets;
 mod buffer;
@@ -185,7 +181,6 @@ fn main() {
     app.run(move |cx: &mut App| {
         keybindings::init_kit(cx);
         editor::bind_keys();
-        agent_view::bind_keys();
         workspace::bind_keys();
         file_tree::bind_keys();
         git_panel::bind_keys();

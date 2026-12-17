@@ -1554,114 +1554,23 @@ fn a_commit_is_fixed_up_with_the_staged_changes_and_undone(cx: &mut gpui::TestAp
     assert_eq!(git_out(&dir, &["show", "HEAD^1~1:a.txt"]), "a2");
 }
 
-/// A stand-in for `claude -p`: what it is asked is on its input (the staged diff).
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
-in=$(cat)
-case "$in" in
-  *FAILME*) echo "not signed in" >&2; exit 1 ;;
-  *SLOWME*) exec sleep 30 ;;
-esac
-[ "$1" = "-p" ] || exit 2
-echo "Update $(echo "$in" | grep -m1 '^+++ b/' | cut -c7-)"
-echo
-echo "Because the tests say so."
-"#;
-
 #[gpui::test]
-fn claude_drafts_the_commit_message_and_can_be_stopped(cx: &mut gpui::TestAppContext) {
+fn a_long_commit_message_wraps_inside_the_box_and_uses_its_width(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one");
-        let fake = dir.with_file_name(format!("{}-claude", dir.file_name().unwrap().to_string_lossy()));
-        std::fs::create_dir_all(&fake).unwrap();
-        std::fs::write(fake.join("claude"), FAKE_CLAUDE).unwrap();
-        sh(&fake, "chmod +x claude");
-        // shortcut: process-wide; only this test reads it.
-        unsafe { std::env::set_var("OSKL_CLAUDE", fake.join("claude")) };
     });
-    let dir = root(&ws, cx);
-    let wait = |ws: &Entity<Workspace>, cx: &mut VisualTestContext, done: &dyn Fn(&mut VisualTestContext) -> bool| {
-        for _ in 0..200 {
-            settle(ws, cx);
-            if done(cx) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        panic!("took too long");
-    };
-    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
-    settle(&ws, cx);
-    command(&ws, cx, "repo");
-    let view = git_tab(&ws, cx);
-    click(cx, "git-local");
-    let msg = |view: &Entity<crate::git_panel::view::GitView>, cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.commit_msg.read(cx).text());
-    let sidebar_drafting = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.git_panel.read(cx).drafter.running());
-
-    // Nothing staged: it says so, without running Claude.
-    click(cx, "git-draft");
-    wait(&ws, cx, &|cx| flashed(&ws, cx).contains("Nothing is staged"));
-    assert_eq!(msg(&view, cx), "");
-
-    // Staged: the message fills the box, which stays editable.
-    sh(&dir, "git add b.txt");
-    settle(&ws, cx);
-    click(cx, "git-draft");
-    wait(&ws, cx, &|cx| !view.read_with(cx, |v, cx| v.commit_msg.read(cx).text().is_empty()));
-    assert_eq!(msg(&view, cx), "Update b.txt\n\nBecause the tests say so.");
-    click(cx, "git-commit-msg");
-    cx.simulate_input("!");
-    assert!(msg(&view, cx).contains('!'), "editable");
-
-    // A failure is said plainly, and the message is left alone.
-    std::fs::write(dir.join("c.txt"), "FAILME\n").unwrap();
-    sh(&dir, "git add c.txt");
-    settle(&ws, cx);
-    let kept = msg(&view, cx);
-    click(cx, "git-draft");
-    wait(&ws, cx, &|cx| flashed(&ws, cx).contains("not signed in"));
-    assert!(flashed(&ws, cx).contains("couldn't draft"), "{}", flashed(&ws, cx));
-    assert_eq!(msg(&view, cx), kept);
-
-    // A slow one shows progress and stops when clicked; the sidebar's button does the same.
-    sh(&dir, "git reset -q c.txt");
-    std::fs::write(dir.join("d.txt"), "SLOWME\n").unwrap();
-    sh(&dir, "git add d.txt");
     show_git(&ws, cx);
     settle(&ws, cx);
-    let _ = at(cx, "commit-draft");
-    // Straight to what the button does: a click settles, which would wait for Claude to finish.
-    let press = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        ws.update(cx, |ws, cx| {
-            let root = ws.git.read(cx).root.clone();
-            ws.git_panel.update(cx, |p, cx| p.drafter.toggle(root, &p.commit_input, cx))
-        })
-    };
-    press(&ws, cx);
-    assert!(sidebar_drafting(&ws, cx), "it is working");
-    press(&ws, cx);
-    assert!(!sidebar_drafting(&ws, cx), "stopped");
-    assert_eq!(flashed(&ws, cx), "Stopped drafting");
-    assert_eq!(ws.read_with(cx, |ws, cx| ws.git_panel.read(cx).commit_input.read(cx).text()), "");
-
-    // Claude Code missing: the plain reason.
-    unsafe { std::env::set_var("OSKL_CLAUDE", dir.join("no-such-claude")) };
-    click(cx, "commit-draft");
-    wait(&ws, cx, &|cx| flashed(&ws, cx).contains("Couldn't run Claude Code"));
-
-    // The button stays inside a narrow sidebar.
+    // A narrow sidebar: the box stays inside it.
     ws.update(cx, |ws, cx| {
         ws.side_w = 180.;
         cx.notify();
     });
     settle(&ws, cx);
-    let draft = cx.debug_bounds("commit-draft").expect("the button");
-    let edge = gpui::px((super::ACTIVITY_W + 180.) * crate::ui::scale());
-    assert!(draft.right() <= edge && draft.left() >= gpui::px(0.), "{draft:?} inside {edge:?}");
-    // Inside the message box, on its right, beside the message rather than under it.
     let bx = cx.debug_bounds("commit-box").expect("the message box");
-    assert!(draft.left() > bx.left() && draft.right() <= bx.right() && draft.top() >= bx.top() && draft.bottom() <= bx.bottom(), "{draft:?} in {bx:?}");
-    assert!(draft.right() > bx.right() - gpui::px(12.), "at the right edge: {draft:?} in {bx:?}");
+    let edge = gpui::px((super::ACTIVITY_W + 180.) * crate::ui::scale());
+    assert!(bx.right() <= edge, "{bx:?} inside {edge:?}");
     // A long message wraps onto more lines (the box grows down, never sideways).
     ws.update(cx, |ws, cx| ws.git_panel.update(cx, |p, cx| p.commit_input.update(cx, |e, cx| e.set_text(&"word ".repeat(60), cx))));
     settle(&ws, cx);

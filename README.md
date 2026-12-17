@@ -232,14 +232,6 @@ Works like VS Code's:
 - ⌘⌥Enter (or double-click a split header) maximizes a split and back.
 - The terminal is a full terminal (vim, htop, less, mouse and scrolling work). ⌘-click a `file:line` it printed to open it.
 
-### Agent chat (⌘Esc)
-
-Chats with a coding agent over the [Agent Client Protocol](https://agentclientprotocol.com): Claude Code by default (through `npx @agentclientprotocol/claude-agent-acp`, signed in with your `claude login`; needs Node 22+), or Codex, Gemini CLI, GitHub Copilot, OpenCode, Goose or Cursor (the agent button in the chat's header, or `/agent`). The ✦ button in the activity bar or ⌘Esc opens the chat, ⌘⇧Esc a new one, ⌘K ⌘A mentions the selected lines; `:claude <message>` asks from the command line. The agent only runs while a chat is in use: it's stopped after two idle minutes and the next message picks the conversation up again.
-
-- The open file and selection go with each message (click the chip to stop that). `@` mentions files, `/` lists the agent's commands, ⇧⇥ switches modes. Paste or drop pictures and files.
-- The agent asks before tools run, with its own choices (for Claude: Yes, Yes and allow all edits, No); typing a message instead answers No. Edits show as diffs, and the agent's plan is pinned above the box. File names open in the editor; ⌘-click opens them in their default app.
-- The pickers under the box (mode, model…) are the agent's own. The header shows context used, cost, and Claude's plan limits. The clock lists past conversations, when the agent keeps them; the ⋯ menu has compact, export and (Claude) "continue in terminal".
-
 ### Command line (⌘⇧P or ⌘;)
 
 Type commands; Tab completes paths and branches:

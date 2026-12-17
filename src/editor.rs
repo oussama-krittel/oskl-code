@@ -184,8 +184,6 @@ pub enum EditorEvent {
     OpenAt(crate::definition::Target),
     /// A short message for the status bar.
     Notice(String),
-    /// A picture pasted into a chat box.
-    Image(Image),
     /// "Open diff" on the change peek: this file's changes in the editable diff.
     OpenDiff,
 }
@@ -363,9 +361,6 @@ pub struct Editor {
     pub read_only: bool,
     /// A password box: every character drawn as a dot, and nothing copied out.
     pub secret: bool,
-    /// A chat box: Enter sends (⇧Enter for a new line), long lines wrap, pasted pictures are
-    /// handed out (`EditorEvent::Image`).
-    pub chat: bool,
     /// Long lines wrap at the box's width, which grows with them (a commit message).
     pub wrap: bool,
     /// A multi-line box as tall as its container (scrolling inside), not its lines (up to 10).
@@ -473,7 +468,6 @@ impl Editor {
             root: None,
             placeholder: SharedString::default(),
             secret: false,
-            chat: false,
             wrap: false,
             fill_height: false,
             max_rows: 10,
@@ -1011,7 +1005,7 @@ impl Editor {
     }
 
     fn wrap_active(&self) -> bool {
-        (word_wrap() && self.mode == EditorMode::Full && self.decor.is_none()) || self.chat || self.wrap
+        (word_wrap() && self.mode == EditorMode::Full && self.decor.is_none()) || self.wrap
     }
 
     /// Recomputes wrap points when the text, the width (in columns) or the folds changed.
@@ -1455,8 +1449,7 @@ impl Editor {
         });
         Some(
             deferred(
-                // A chat box sits at the bottom of its tab: the list opens above the line typed on.
-                anchored().anchor(if self.chat { Anchor::BottomLeft } else { Anchor::TopLeft }).position(point(px(x), px(if self.chat { y - l.line_h } else { y }))).snap_to_window().child(
+                anchored().anchor(Anchor::TopLeft).position(point(px(x), px(y))).snap_to_window().child(
                     div()
                         .id("completion")
                         .w(px(320.))
@@ -1703,12 +1696,7 @@ impl Editor {
         self.edit(cx, |b| b.kill_line())
     }
 
-    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        // In a chat box, a suggestion already typed out in full (`/clear`) leaves Enter to send.
-        let typed_out = self.chat && self.completion.as_ref().is_some_and(|c| c.shown.get(c.sel).is_some_and(|&ix| c.items[ix].label == c.ctx.prefix()));
-        if typed_out {
-            self.completion = None;
-        }
+    fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
         if self.completion.is_some() {
             if !self.enter_submits {
                 return self.accept_completion(cx);
@@ -1717,7 +1705,6 @@ impl Editor {
         }
         match self.mode {
             EditorMode::SingleLine => cx.emit(EditorEvent::Submit),
-            EditorMode::MultiLine if self.chat && !window.modifiers().shift => cx.emit(EditorEvent::Submit),
             _ => {
                 let markdown = self.lang == Some(Lang::Markdown);
                 self.edit(cx, |b| {
@@ -1817,12 +1804,6 @@ impl Editor {
             return;
         }
         let clip = cx.read_from_clipboard();
-        let image = clip.as_ref().and_then(|c| c.entries().iter().find_map(|e| if let ClipboardEntry::Image(i) = e { Some(i.clone()) } else { None }));
-        if self.chat
-            && let Some(image) = image
-        {
-            return cx.emit(EditorEvent::Image(image));
-        }
         let Some(mut text) = clip.and_then(|c| c.text()) else { return };
         if self.mode == EditorMode::SingleLine {
             text = text.replace(['\n', '\r'], " ");
@@ -1965,7 +1946,7 @@ impl Editor {
             }
             return;
         }
-        if self.mode == EditorMode::Full && self.decor.is_none() && !self.chat && x >= text_left - 28. && x < text_left - 18. && self.click_change_mark(ev.position.y, peek, cx) {
+        if self.mode == EditorMode::Full && self.decor.is_none() && x >= text_left - 28. && x < text_left - 18. && self.click_change_mark(ev.position.y, peek, cx) {
             return;
         }
         if self.mode == EditorMode::Full && self.decor.is_none() && x >= text_left - 18. && x < text_left - 2. {
@@ -2266,7 +2247,7 @@ impl Editor {
         let content_h = if full { (disp_count.saturating_sub(1)) as f32 * line_h + height } else { disp_count as f32 * line_h };
         // The box was sized at the last frame's width: when the new width wraps to another row
         // count, it's sized again next frame (a refresh asked for while drawing is ignored).
-        if (self.chat || self.wrap) && (disp_count.clamp(1, 10) as f32 * line_h - height).abs() > 0.5 {
+        if self.wrap && (disp_count.clamp(1, 10) as f32 * line_h - height).abs() > 0.5 {
             window.on_next_frame(|window, _| window.refresh());
         }
         let max_scroll = (content_h - height).max(0.);
@@ -3910,7 +3891,7 @@ impl Element for EditorElement {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        // Wrapped rows count (the chat box): a long line grows the box instead of hiding. The wrap
+        // Wrapped rows count (the commit box): a long line grows the box instead of hiding. The wrap
         // is redone for the text as it is now (at the last width), so the box fits it this frame.
         let (mode, lh, rows, fill) = self.editor.update(cx, |ed, _| {
             if let Some(cols) = ed.wrap_data.as_ref().map(|w| w.key.1).filter(|_| ed.mode == EditorMode::MultiLine && ed.wrap_active()) {
@@ -4113,43 +4094,4 @@ mod tests {
         assert_eq!(super::wrap_points(&b, 0, 6).0, vec![0, 6, 12], "no space: cut mid-word");
     }
 
-    /// The chat box: ⇧Enter adds a line and the box is one row taller in that same frame.
-    #[gpui::test]
-    fn chat_box_grows_with_its_lines(cx: &mut gpui::TestAppContext) {
-        use super::{Editor, EditorMode};
-        use gpui::{AppContext as _, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, div};
-        struct Host(gpui::Entity<Editor>);
-        impl Render for Host {
-            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-                div().w(gpui::px(400.)).child(div().debug_selector(|| "chat-box".into()).child(self.0.clone()))
-            }
-        }
-        cx.update(|cx| {
-            crate::keybindings::init_kit(cx);
-            super::bind_keys();
-            crate::keybindings::apply(cx);
-        });
-        let ed = cx.new(|cx| {
-            let mut ed = Editor::new(EditorMode::MultiLine, cx);
-            ed.chat = true;
-            ed
-        });
-        let (_, cx) = cx.add_window_view(|_, _| Host(ed.clone()));
-        cx.update(|window, cx| window.focus(&ed.focus_handle(cx), cx));
-        let height = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            cx.debug_bounds("chat-box").expect("drawn").size.height
-        };
-        cx.simulate_input("one");
-        let one = height(cx);
-        // Shift held, as the keyboard reports it (Enter alone sends).
-        cx.simulate_modifiers_change(gpui::Modifiers::shift());
-        cx.simulate_keystrokes("shift-enter");
-        cx.simulate_modifiers_change(gpui::Modifiers::none());
-        // The new, still empty line shows at once (not after the next key).
-        assert_eq!(ed.read_with(cx, |ed, _| ed.text()), "one\n");
-        let two = height(cx);
-        let lh = gpui::px(ed.read_with(cx, |ed, _| ed.line_height()));
-        assert_eq!((one, two), (lh, lh * 2.), "one row, then two");
-    }
 }

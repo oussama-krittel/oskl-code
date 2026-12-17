@@ -176,7 +176,7 @@ pub fn folder_color(name: &str) -> u32 {
         "public" | "static" | "assets" | "images" | "img" | "icons" | "fonts" => 0xffa000,
         "dist" | "build" | "out" | "target" | ".next" | ".expo" => 0xe57373,
         "docs" | "doc" => 0x2196f3,
-        "config" | "configs" | ".vscode" | ".idea" | ".claude" | "scripts" => 0x7986cb,
+        "config" | "configs" | ".vscode" | ".idea" | "scripts" => 0x7986cb,
         "hooks" | "utils" | "helpers" | "services" | "api" | "server" => 0x26a69a,
         "styles" | "css" | "theme" => 0xec407a,
         "types" | "typings" | "@types" => 0x0288d1,

@@ -56,7 +56,7 @@ actions!(
         OpenFolder, OpenFolderNewWindow, CloseFolder, NextWindow, SearchAll, ShowKeysPanel, ToggleSidebarSide,
         UiZoomIn, UiZoomOut, UiZoomReset, ShowSettings,
         SplitRight, SplitDown, ClosePane, ZoomPane, FocusLeft, FocusRight, FocusUp, FocusDown,
-        NewTerminal, ToggleTerminal, PaneBuffers, OpenClaude, NewClaude, MentionInClaude,
+        NewTerminal, ToggleTerminal, PaneBuffers,
         GoBack, GoForward, TogglePreview, PreviewToSide,
         MoveItemLeft, MoveItemRight, MoveItemUp, MoveItemDown,
         Buffer1, Buffer2, Buffer3, Buffer4, Buffer5, Buffer6, Buffer7, Buffer8, Buffer9,
@@ -149,9 +149,6 @@ pub fn bind_keys() {
         crate::keybindings::kb("cmd-|", SplitDown, None),
         crate::keybindings::kb("cmd-shift-w", ClosePane, None),
         crate::keybindings::kb("cmd-t", NewTerminal, None),
-        crate::keybindings::kb("cmd-escape", OpenClaude, None),
-        crate::keybindings::kb("cmd-shift-escape", NewClaude, None),
-        crate::keybindings::kb("cmd-k cmd-a", MentionInClaude, Some("Editor")),
         crate::keybindings::kb("cmd-e", PaneBuffers, None),
         crate::keybindings::kb("cmd-s", Save, None),
         crate::keybindings::kb("cmd-w", CloseTab, None),
@@ -235,8 +232,6 @@ enum Side {
     Databases,
     /// API requests: collections, history, environments.
     Api,
-    /// Claude Code: sessions, usage, skills, MCP servers…
-    Claude,
     /// The repository's pull requests (`gh`), reviewed in their own tab.
     Prs,
     /// Settings, and its Shortcuts tab (the shortcuts list).
@@ -274,7 +269,6 @@ enum TabKind {
     Preview(Entity<PreviewView>),
     Db(Entity<crate::db_view::DbView>),
     Api(Entity<crate::api_view::ApiView>),
-    Agent(Entity<crate::agent_view::AgentView>),
     Git(Entity<crate::git_panel::view::GitView>),
     /// A pull request's review.
     Pr(Entity<crate::git_panel::pr::PrView>),
@@ -449,7 +443,6 @@ fn side_name(s: Side) -> &'static str {
         Side::Git => "git",
         Side::Databases => "databases",
         Side::Api => "api",
-        Side::Claude => "claude",
         Side::Prs => "prs",
         Side::Settings => "settings",
         Side::Keys => "keys",
@@ -462,7 +455,6 @@ fn side_of(name: &str) -> Side {
         "git" => Side::Git,
         "databases" => Side::Databases,
         "api" => Side::Api,
-        "claude" => Side::Claude,
         "prs" => Side::Prs,
         "keys" => Side::Keys,
         "settings" => Side::Settings,
@@ -575,7 +567,6 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("vsplit", "Split right (⌘\\), optionally opening a file: vsplit <path>", true),
     ("split", "Split down (⌘⇧\\), optionally opening a file: split <path>", true),
     ("term", "Terminal in this pane (⌘T); term <cmd> runs a command", true),
-    ("claude", "Chat with Claude Code (⌘Esc; ⌘⇧Esc a new chat); claude <message> asks right away", true),
     ("close", "Close this pane (⌘⇧W)", false),
     ("space", "Spaces: space new [name] · rename <name> · close · move <n> · <n> (⌃1–9 go, ⌃⌥1–9 move, ⌃⌘O overview)", true),
     ("only", "Close all other panes", false),
@@ -610,7 +601,6 @@ pub struct Workspace {
     git_panel: Entity<GitPanel>,
     db_panel: Entity<crate::db_panel::DbPanel>,
     api_panel: Entity<crate::api_panel::ApiPanel>,
-    claude_panel: Entity<crate::claude_panel::ClaudePanel>,
     pr_panel: Entity<crate::pr_panel::PrPanel>,
     search: Entity<SearchPanel>,
     keys: Entity<KeysPanel>,
@@ -717,8 +707,6 @@ pub struct Workspace {
     _quit_sub: Option<Subscription>,
     drop_hint: Option<(usize, DropZone)>,
     extra_subs: Vec<Subscription>,
-    /// The editor last in front: its file and selection go along with Claude chat messages.
-    agent_editor: Rc<RefCell<Option<WeakEntity<Editor>>>>,
     /// Each pane's row of tabs: its scroll, and the tab last scrolled into view.
     tab_rows: std::cell::RefCell<HashMap<usize, (ScrollHandle, Option<usize>)>>,
 }
@@ -731,7 +719,6 @@ impl Workspace {
         let db_root = repo.read(cx).root.clone();
         let db_panel = cx.new(|cx| crate::db_panel::DbPanel::new(vec![db_root.clone()], cx));
         let api_panel = cx.new(|cx| crate::api_panel::ApiPanel::new(if root_is_project(&db_root) { vec![db_root] } else { Vec::new() }, cx));
-        let claude_panel = cx.new(|cx| crate::claude_panel::ClaudePanel::new(repo.read(cx).root.clone(), window, cx));
         let pr_panel = cx.new(crate::pr_panel::PrPanel::new);
         let cmd = cx.new(|cx| Editor::new(EditorMode::SingleLine, cx));
         let search = cx.new(|cx| SearchPanel::new(repo.clone(), window, cx));
@@ -762,7 +749,6 @@ impl Workspace {
             cx.subscribe_in(&git_panel.read(cx).refs.clone(), window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&db_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&api_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
-            cx.subscribe_in(&claude_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&pr_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&cmd, window, |ws, _, ev: &EditorEvent, window, cx| ws.on_cmd_event(ev, window, cx)),
         ];
@@ -779,7 +765,6 @@ impl Workspace {
             git_panel,
             db_panel,
             api_panel,
-            claude_panel,
             pr_panel,
             search,
             keys,
@@ -871,7 +856,6 @@ impl Workspace {
             _quit_sub: None,
             drop_hint: None,
             extra_subs: Vec::new(),
-            agent_editor: Default::default(),
             tab_rows: Default::default(),
         };
         ws.start_watcher(cx);
@@ -1547,11 +1531,6 @@ impl Workspace {
             Request::Ask(ask) => self.open_ask(ask.clone(), window, cx),
             Request::CommitFailed(f) => self.commit_failed(f.clone(), window, cx),
             Request::OpenTerminal(dir) => self.open_terminal_in(dir.clone(), None, window, cx),
-            Request::RunInTerminal { dir, command } => self.open_terminal_in(dir.clone(), Some(command.clone()), window, cx),
-            Request::OpenChat(session) => match session.as_ref().and_then(|id| self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Agent(v) if v.read(cx).session().as_ref() == Some(id)))) {
-                Some(ix) => self.activate(ix, window, cx),
-                None => self.open_agent(true, session.as_ref().map(|_| "claude"), session.clone(), window, cx),
-            },
             Request::SelectRepo(root) => self.select_repo(root, window, cx),
             Request::AddFolder => self.add_folder_prompt(window, cx),
             Request::OpenInBrowser(p) => self.open_in_browser(p.clone(), cx),
@@ -2166,7 +2145,6 @@ impl Workspace {
                             e.path.clone().map(|path| ItemState::File { path, row, col })
                         }
                         TabKind::Terminal(t) => Some(ItemState::Terminal { cwd: t.read(cx).cwd.clone() }),
-                        TabKind::Agent(a) => Some(ItemState::Agent { session: a.read(cx).session(), agent: a.read(cx).agent_id().into() }),
                         _ => None,
                     };
                     if let Some(item) = item {
@@ -2330,10 +2308,8 @@ impl Workspace {
                         }
                         opened.push(self.active.map(|a| self.tabs[a].id));
                     }
-                    ItemState::Agent { session, agent } => {
-                        self.open_agent(true, Some(agent.as_str()), session.clone(), window, cx);
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
+                    // Chats were taken out: an older save's chat isn't opened.
+                    ItemState::Agent { .. } => {}
                     ItemState::Terminal { cwd } => {
                         let cwd = if cwd.is_dir() { cwd.clone() } else { self.root(cx) };
                         self.open_terminal_in(cwd, None, window, cx);
@@ -2772,7 +2748,6 @@ impl Workspace {
             TabKind::Preview(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Db(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Api(v) => window.focus(&v.read(cx).focus_target(cx), cx),
-            TabKind::Agent(v) => window.focus(&v.read(cx).focus_target(cx), cx),
         }
     }
 
@@ -3003,35 +2978,6 @@ impl Workspace {
         });
         self.add_tab(TabKind::Api(view), sub, false, window, cx);
         cx.notify();
-    }
-
-    /// ⌘Esc: the Claude chat (the one open, else a new one); `new` always starts another.
-    fn open_agent(&mut self, new: bool, agent: Option<&str>, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if !new && let Some(ix) = self.tabs.iter().rposition(|t| matches!(t.kind, TabKind::Agent(_))) {
-            return self.activate(ix, window, cx);
-        }
-        let root = self.root(cx);
-        let editor = self.agent_editor.clone();
-        let view = cx.new(|cx| crate::agent_view::AgentView::new(root, agent, session, editor, window, cx));
-        let sub = cx.subscribe_in(&view, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx));
-        self.add_tab(TabKind::Agent(view), sub, false, window, cx);
-        cx.notify();
-    }
-
-    /// ⌘K ⌘A: the editor's file and selected lines as an @-mention in the Claude chat.
-    fn mention_in_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ed) = self.active_editor() else { return };
-        let root = self.root(cx);
-        let ed = ed.read(cx);
-        let Some(path) = ed.path.clone() else { return };
-        let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
-        let r = ed.buf.sel.range();
-        let (a, b) = (ed.buf.pos_to_rc(r.start).0 + 1, ed.buf.pos_to_rc(r.end).0 + 1);
-        let mention = if r.is_empty() { format!("@{rel} ") } else if a == b { format!("@{rel}#L{a} ") } else { format!("@{rel}#L{a}-{b} ") };
-        self.open_agent(false, None, None, window, cx);
-        if let Some(TabKind::Agent(v)) = self.active.map(|a| &self.tabs[a].kind) {
-            v.clone().update(cx, |v, cx| v.insert(&mention, window, cx));
-        }
     }
 
     /// Opens a database tab (or shows the one already showing the same thing).
@@ -3429,7 +3375,6 @@ impl Workspace {
                 let (title, _, dirty) = v.title(cx);
                 (title, format!("api:{}", v.method().unwrap_or_default()), dirty)
             }
-            TabKind::Agent(v) => (v.read(cx).title(), "agent:".into(), false),
         }
     }
 
@@ -3556,7 +3501,6 @@ impl Workspace {
             Side::Git => window.focus(&self.git_panel.read(cx).focus_target(cx), cx),
             Side::Databases => window.focus(&self.db_panel.read(cx).focus_target(cx), cx),
             Side::Api => window.focus(&self.api_panel.read(cx).focus_target(cx), cx),
-            Side::Claude => window.focus(&self.claude_panel.read(cx).focus_target(cx), cx),
             Side::Prs => window.focus(&self.pr_panel.read(cx).focus_target(cx), cx),
             Side::Search => {
                 let query = self.search.read(cx).query.clone();
@@ -3719,7 +3663,7 @@ impl Workspace {
                 d.update(cx, |d, cx| d.set_blame(on, cx));
                 self.blame_default = on;
             }
-            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Agent(_) | TabKind::Git(_) | TabKind::Pr(_) => {}
+            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::Pr(_) => {}
         }
         self.settings.blame_default = self.blame_default;
         self.settings.save();
@@ -3868,12 +3812,6 @@ impl Workspace {
         }
         self.side = side;
         self.focus_sidebar(window, cx);
-        // Claude: its panel read afresh, and the chat (the one open, else a new one) beside it.
-        if side == Side::Claude {
-            let root = self.root(cx);
-            self.claude_panel.update(cx, |p, cx| p.refresh(root, cx));
-            self.open_agent(false, None, None, window, cx);
-        }
     }
 
     fn search_all(&mut self, _: &SearchAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -4628,7 +4566,7 @@ impl Workspace {
                     self.cmd.update(cx, |c, cx| c.set_text(&value, cx));
                 }
             }
-            EditorEvent::OpenCommit(_) | EditorEvent::Saved | EditorEvent::CompareConflict | EditorEvent::OpenMergeEditor | EditorEvent::OpenAt(_) | EditorEvent::Notice(_) | EditorEvent::Image(_) | EditorEvent::OpenDiff => {}
+            EditorEvent::OpenCommit(_) | EditorEvent::Saved | EditorEvent::CompareConflict | EditorEvent::OpenMergeEditor | EditorEvent::OpenAt(_) | EditorEvent::Notice(_) | EditorEvent::OpenDiff => {}
         }
     }
 
@@ -5057,19 +4995,6 @@ impl Workspace {
                 let command = (!rest.is_empty()).then(|| rest.to_string());
                 self.open_terminal_view(command, window, cx);
             }
-            "claude" => {
-                self.close_cmd(window, cx);
-                self.open_agent(false, None, None, window, cx);
-                if !rest.is_empty()
-                    && let Some(TabKind::Agent(v)) = self.active.map(|a| &self.tabs[a].kind)
-                {
-                    let rest = rest.to_string();
-                    v.clone().update(cx, |v, cx| {
-                        v.insert(&rest, window, cx);
-                        v.send_now(window, cx);
-                    });
-                }
-            }
             "close" => self.close_pane(self.focused_pane, window, cx),
             "only" => {
                 let others: Vec<usize> = self.panes.iter().map(|p| p.id).filter(|p| *p != self.focused_pane).collect();
@@ -5430,7 +5355,7 @@ impl Workspace {
                         v.update(cx, |v, cx| v.mark_stale(cx));
                     }
                 }
-                TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Agent(_) | TabKind::Git(_) | TabKind::Pr(_) => {}
+                TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::Pr(_) => {}
             }
         }
         for r in &meta_repos {
@@ -5509,7 +5434,6 @@ impl Workspace {
             .child(item("act-prs", "pull-request", Side::Prs, "Pull requests: list and review them (GitHub, with gh)", self, cx))
             .child(item("act-databases", "database", Side::Databases, "Databases", self, cx))
             .child(item("act-api", "api", Side::Api, "API: requests, collections, environments", self, cx))
-            .child(item("act-claude", "sparkle", Side::Claude, "Claude: sessions, usage, skills, MCP (⌘Esc chat; ⌘⇧Esc a new one)", self, cx))
             .child(div().flex_1())
             .child(tool("tb-open", "folder", "Open Folder here (⌘O)", 16.).on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx))))
             .child(tool("tb-add-folder", "new-folder", "Add Folder to Workspace…", 16.).on_click(cx.listener(|ws, _, w, cx| ws.add_folder_prompt(w, cx))))
@@ -5957,7 +5881,6 @@ impl Workspace {
             Some(TabKind::Preview(v)) => v.clone().into_any_element(),
             Some(TabKind::Db(v)) => v.clone().into_any_element(),
             Some(TabKind::Api(v)) => v.clone().into_any_element(),
-            Some(TabKind::Agent(v)) => v.clone().into_any_element(),
             Some(TabKind::Git(v)) => v.clone().into_any_element(),
             Some(TabKind::Pr(v)) => v.clone().into_any_element(),
             None if self.panes.len() == 1 => self.render_welcome(cx),
@@ -6076,7 +5999,7 @@ impl Workspace {
                                 }
                             }))
                             .child(div().text_color(if active && focused { theme::frame_focused() } else { theme::fg_muted() }).child(if i < 9 { format!("{}", i + 1) } else { "·".into() }))
-                            .child(if term { ui::small_icon("terminal", theme::frame_focused()).size(px(12.)) } else if icon_name == "agent:" { ui::small_icon("sparkle", theme::accent()).size(px(12.)) } else if let Some(m) = icon_name.strip_prefix("api:") {
+                            .child(if term { ui::small_icon("terminal", theme::frame_focused()).size(px(12.)) } else if let Some(m) = icon_name.strip_prefix("api:") {
                                 ui::icon("api", if m.is_empty() { theme::accent() } else { theme::c(crate::api::method_color(m)) }).size(px(13.))
                             } else { match icon_name.strip_prefix("db:") {
                                 Some(kind) => ui::icon(&format!("db-{kind}"), theme::c(crate::db::Kind::ALL.into_iter().find(|k| k.id() == kind).map(|k| k.color()).unwrap_or(0x888888))).size(px(12.)),
@@ -7109,9 +7032,6 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Diagrams are drawn as sharp as this display needs.
         preview::set_display_scale(window.scale_factor());
-        if let Some(ed) = self.active_editor() {
-            *self.agent_editor.borrow_mut() = Some(ed.downgrade());
-        }
         let bounds_cell = self.window_bounds.clone();
         self.measure_shell(window);
         let sidebar: AnyElement = match self.side {
@@ -7141,14 +7061,6 @@ impl Render for Workspace {
                     p.set_pr(pr, cx);
                 });
                 self.pr_panel.clone().into_any_element()
-            }
-            Side::Claude => {
-                // Shown without a click (a restored window or space): read it the first time.
-                if !self.claude_panel.read(cx).loaded() {
-                    let root = self.root(cx);
-                    self.claude_panel.update(cx, |p, cx| p.refresh(root, cx));
-                }
-                self.claude_panel.clone().into_any_element()
             }
             Side::Keys => div().flex().flex_col().size_full().child(self.render_settings_tabs(cx)).child(div().flex_1().min_h_0().child(self.keys.clone())).into_any_element(),
             Side::Settings => self.render_settings(cx).into_any_element(),
@@ -7338,9 +7250,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &FocusUp, w, cx| ws.focus_dir(0, -1, w, cx)))
             .on_action(cx.listener(|ws, _: &FocusDown, w, cx| ws.focus_dir(0, 1, w, cx)))
             .on_action(cx.listener(|ws, _: &NewTerminal, w, cx| ws.new_terminal(w, cx)))
-            .on_action(cx.listener(|ws, _: &OpenClaude, w, cx| ws.open_agent(false, None, None, w, cx)))
-            .on_action(cx.listener(|ws, _: &NewClaude, w, cx| ws.open_agent(true, None, None, w, cx)))
-            .on_action(cx.listener(|ws, _: &MentionInClaude, w, cx| ws.mention_in_claude(w, cx)))
             .on_action(cx.listener(|ws, _: &ToggleTerminal, w, cx| ws.toggle_terminal(w, cx)))
             .on_action(cx.listener(|ws, _: &PaneBuffers, w, cx| ws.open_cmd(CmdMode::Buffers, "", w, cx)))
             .on_action(cx.listener(|ws, _: &Buffer1, w, cx| ws.show_buffer(0, w, cx)))
