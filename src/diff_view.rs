@@ -80,7 +80,7 @@ struct Loaded {
 
 pub struct DiffView {
     focus: FocusHandle,
-    root: PathBuf,
+    pub root: PathBuf,
     pub spec: DiffSpec,
     data: Option<Arc<Loaded>>,
     error: Option<String>,
@@ -125,6 +125,8 @@ pub struct DiffView {
     /// The parts as git cuts them (what GitHub goes by), once read: they decide over `hunks`.
     pub git_hunks: Option<Vec<crate::git::gh::Hunk>>,
     _tasks: Vec<Task<()>>,
+    /// A hash of what was read last (both sides): the same again redraws nothing.
+    read: Option<u64>,
 }
 
 pub type Annotate = std::rc::Rc<dyn Fn(Option<usize>, Option<usize>, &mut Window, &mut App) -> Option<AnyElement>>;
@@ -171,6 +173,7 @@ impl DiffView {
             hunks: Default::default(),
             git_hunks: None,
             _tasks: Vec::new(),
+            read: None,
         };
         view.reload(cx);
         view
@@ -228,18 +231,38 @@ impl DiffView {
             let left_path = spec.old_path.clone().unwrap_or(spec.path.clone());
             let left = git::read_rev(&root, &spec.left, &left_path);
             let right = git::read_rev(&root, &spec.right, &spec.path);
-            match (left, right) {
+            let read = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (&left, &right).hash(&mut h);
+                h.finish()
+            };
+            (read, match (left, right) {
                 (Some(l), Some(r)) => Ok(prepare(&l, &r, &spec.path)),
                 _ => Err("Binary file or missing revision — nothing to show.".to_string()),
-            }
+            })
         });
         let task = cx.spawn(async move |this, cx| {
-            let result = load.await;
+            let (read, result) = load.await;
             this.update(cx, |view, cx| {
+                // The same as shown: nothing redraws, the place in it stays.
+                if view.read == Some(read) {
+                    return;
+                }
+                let again = view.read.is_some();
+                view.read = Some(read);
+                if again {
+                    view.load_blame(cx);
+                }
                 match result {
                     Ok(data) => {
                         let first_hunk = data.side.iter().position(|r| r.kind != Kind::Equal);
+                        let top = view.list.logical_scroll_top();
                         view.data = Some(Arc::new(data));
+                        if again {
+                            view.sync_list();
+                            view.list.scroll_to(top);
+                        }
                         view.error = None;
                         view.collect_hits();
                         if view.selected.is_none()
@@ -258,7 +281,10 @@ impl DiffView {
         });
         self._tasks = vec![task];
         // Always read: the selected line shows who wrote it even with the blame column off.
-        self.load_blame(cx);
+        // (A reload reads it once it knows the file changed.)
+        if self.read.is_none() {
+            self.load_blame(cx);
+        }
     }
 
     fn load_blame(&mut self, cx: &mut Context<Self>) {

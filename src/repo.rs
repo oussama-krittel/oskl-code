@@ -55,6 +55,9 @@ pub struct Repo {
     /// How to take back the last action done from the app (only the last one is kept).
     pub undo: Option<Undo>,
     status_task: Option<Task<()>>,
+    /// What the last status and history read looked like: the same again redraws nothing.
+    status_seen: u64,
+    log_seen: u64,
     log_task: Option<Task<()>>,
     files_task: Option<Task<()>>,
     op_task: Option<Task<()>>,
@@ -106,6 +109,8 @@ impl Repo {
             busy: None,
             undo: None,
             status_task: None,
+            status_seen: 0,
+            log_seen: 0,
             log_task: None,
             files_task: None,
             op_task: None,
@@ -139,22 +144,35 @@ impl Repo {
         }
         self.status_running = true;
         let root = self.root.clone();
-        let task = cx.background_executor().spawn(async move { git::status(&root) });
+        let task = cx.background_executor().spawn(async move {
+            let status = git::status(&root);
+            let seen = status.as_ref().map(crate::util::debug_hash).unwrap_or(0);
+            (status, seen)
+        });
         self.status_task = Some(cx.spawn(async move |this, cx| {
-            let status = task.await;
+            let (status, seen) = task.await;
             if std::env::var_os("OSKL_DEBUG").is_some() {
                 eprintln!("[oskl] status: {:?}", status.as_ref().map(|s| (s.branch.clone(), s.staged.len(), s.unstaged.len())));
             }
             this.update(cx, |repo, cx| {
                 repo.status_running = false;
+                // (git status itself rewrites .git/index, which reads the status again: the
+                // same answer stops there instead of redrawing everything that watches it.)
+                let same = status.is_ok() && seen == repo.status_seen;
                 match status {
-                    Ok(status) => repo.set_status(status),
+                    Ok(status) if !same => {
+                        repo.status_seen = seen;
+                        repo.set_status(status);
+                    }
+                    Ok(_) => {}
                     Err(e) => cx.emit(RepoEvent::Error(format!("git status failed: {e}"))),
                 }
                 if std::mem::take(&mut repo.status_again) {
                     repo.refresh_status(cx);
                 }
-                cx.notify();
+                if !same {
+                    cx.notify();
+                }
             })
             .ok();
         }));
@@ -212,15 +230,25 @@ impl Repo {
                 (None, None) => git::log(&root, limit, all, &only),
             };
             let rows = commits.as_ref().map(|c| graph::layout(c, theme::lane_colors().len())).unwrap_or_default();
-            (commits, rows, git::repo_refs(&root), names)
+            let refs = git::repo_refs(&root);
+            let seen = crate::util::debug_hash(&(commits.as_ref().ok(), &refs, &names, (&file, &search, all, limit)));
+            (commits, rows, refs, names, seen)
         });
         self.log_task = Some(cx.spawn(async move |this, cx| {
-            let (commits, rows, refs, names) = task.await;
+            let (commits, rows, refs, names, seen) = task.await;
             if std::env::var_os("OSKL_DEBUG").is_some() {
                 eprintln!("[oskl] log: {:?}", commits.as_ref().map(|c| c.len()));
             }
             this.update(cx, |repo, cx| {
                 repo.log_running = false;
+                // The same history as shown: nothing to redraw.
+                if commits.is_ok() && seen == repo.log_seen {
+                    if std::mem::take(&mut repo.log_again) {
+                        repo.refresh_log(cx);
+                    }
+                    return;
+                }
+                repo.log_seen = seen;
                 if *repo.refs != refs {
                     repo.refs = Arc::new(refs);
                 }

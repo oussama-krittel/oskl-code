@@ -106,3 +106,11 @@ mod tests {
         assert_eq!(parse_location("no location here"), None);
     }
 }
+
+/// A hash of what `x` prints with `{:?}`: to tell if something read again is the same as before.
+pub fn debug_hash(x: &impl std::fmt::Debug) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{x:?}").hash(&mut h);
+    h.finish()
+}

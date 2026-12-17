@@ -1650,7 +1650,10 @@ fn claude_drafts_the_commit_message_and_can_be_stopped(cx: &mut gpui::TestAppCon
     wait(&ws, cx, &|cx| flashed(&ws, cx).contains("Couldn't run Claude Code"));
 
     // The button stays inside a narrow sidebar.
-    ws.update(cx, |ws, _| ws.side_w = 180.);
+    ws.update(cx, |ws, cx| {
+        ws.side_w = 180.;
+        cx.notify();
+    });
     settle(&ws, cx);
     let draft = cx.debug_bounds("commit-draft").expect("the button");
     let edge = gpui::px((super::ACTIVITY_W + 180.) * crate::ui::scale());

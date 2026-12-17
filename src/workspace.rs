@@ -5337,9 +5337,12 @@ impl Workspace {
                     }
                 }
                 TabKind::Diff(d) => {
+                    // Only its own file (or the index, for staged sides) makes it read again.
                     let live = {
-                        let s = &d.read(cx).spec;
-                        matches!(s.left, Rev::Index | Rev::Working) || matches!(s.right, Rev::Index | Rev::Working)
+                        let (s, root) = (&d.read(cx).spec, &d.read(cx).root);
+                        let mine = changed_files.contains(&root.join(&s.path)) || s.old_path.as_ref().is_some_and(|o| changed_files.contains(&root.join(o)));
+                        let index = matches!(s.left, Rev::Index) || matches!(s.right, Rev::Index);
+                        (matches!(s.left, Rev::Index | Rev::Working) || matches!(s.right, Rev::Index | Rev::Working)) && (mine || (index && git_meta))
                     };
                     if live {
                         d.update(cx, |d, cx| d.reload(cx));

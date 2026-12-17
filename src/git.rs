@@ -17,8 +17,26 @@ pub mod undo;
 
 pub const UNCOMMITTED: &str = "0000000000000000000000000000000000000000";
 
+/// The `git` to run, by its full path. A bare name makes every call copy the whole app's process
+/// first (fork), and macOS's own /usr/bin/git looks for the real one each time: together many
+/// times slower than git itself.
+pub fn program() -> &'static Path {
+    // Before and after the shell's PATH is known: it may name another git (Homebrew's).
+    static FOUND: [std::sync::OnceLock<PathBuf>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    let shell = crate::tools::shell_path_ready();
+    FOUND[shell.is_some() as usize].get_or_init(|| {
+        let path = shell.cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+        let found = std::env::split_paths(&path).map(|d| d.join("git")).find(|p| p.is_file()).unwrap_or("git".into());
+        if found != Path::new("/usr/bin/git") {
+            return found;
+        }
+        let real = Command::new("/usr/bin/xcrun").args(["-f", "git"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok();
+        real.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).filter(|p| p.is_file()).unwrap_or(found)
+    })
+}
+
 fn git(root: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(program());
     cmd.current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1332,6 +1350,13 @@ pub fn list_files(root: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A bare "git" makes every call copy the app's process first.
+    #[test]
+    fn git_is_run_by_its_full_path() {
+        assert!(super::program().is_absolute() && super::program() != std::path::Path::new("/usr/bin/git"), "{:?}", super::program());
+        assert!(super::run(&std::env::temp_dir(), &["--version"]).unwrap().starts_with("git version"));
+    }
+
     #[test]
     fn filter_reads_local_and_remote_branches_of_a_repo() {
         let base = std::env::temp_dir().join(format!("oskl-branches-{}", std::process::id()));
