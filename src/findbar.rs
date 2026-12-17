@@ -10,7 +10,7 @@ use crate::ui::px;
 use std::ops::Range;
 use std::sync::Arc;
 
-actions!(findbar, [ReplaceAll, ToggleFindCase, ToggleFindWord, ToggleFindRegex]);
+actions!(findbar, [ReplaceAll, ToggleFindCase, ToggleFindWord, ToggleFindRegex, ToggleFindInSelection]);
 
 pub fn bind_keys() {
     let c = Some("FindBar");
@@ -19,6 +19,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("alt-cmd-c", ToggleFindCase, c),
         crate::keybindings::kb("alt-cmd-w", ToggleFindWord, c),
         crate::keybindings::kb("alt-cmd-r", ToggleFindRegex, c),
+        crate::keybindings::kb("alt-cmd-s", ToggleFindInSelection, c),
     ]);
 }
 
@@ -70,6 +71,12 @@ pub struct FindBar {
     error: Option<String>,
     /// Where the cursor was when the bar opened; typing searches from here.
     origin: usize,
+    /// "Find in selection": the lines that were selected when it was turned on (or the bar opened
+    /// on a multi-line selection), and the text as last seen, to move the range along with edits.
+    range: Option<Range<usize>>,
+    seen: Option<String>,
+    /// The multi-line selection the bar opened on, for turning "in selection" on later.
+    open_sel: Option<Range<usize>>,
     _subs: Vec<Subscription>,
     _target_sub: Option<Subscription>,
 }
@@ -115,6 +122,9 @@ impl FindBar {
             current: None,
             error: None,
             origin: 0,
+            range: None,
+            seen: None,
+            open_sel: None,
             _subs: subs,
             _target_sub: None,
         }
@@ -131,6 +141,15 @@ impl FindBar {
             (e.buf.slice(r.clone()), r.start)
         };
         self.origin = origin;
+        // A selection of several lines is what to search in, like VS Code; the bar already open on
+        // this editor keeps its range when ⌘F is pressed again.
+        let again = self.target().as_ref() == Some(&target);
+        let lines = sel_text.contains('\n').then(|| target.read(cx).buf.sel.range());
+        if lines.is_some() || !again {
+            self.range = lines.clone();
+            self.seen = lines.as_ref().map(|_| target.read(cx).buf.text());
+            self.open_sel = lines;
+        }
         self.show_replace |= replace;
         self._target_sub = Some(cx.subscribe(&target, |bar, _, ev: &EditorEvent, cx| {
             if let EditorEvent::Changed = ev {
@@ -170,13 +189,18 @@ impl FindBar {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(t) = self.target.as_ref().and_then(|t| t.upgrade()) {
-            t.update(cx, |e, cx| e.set_find_matches(Arc::default(), None, cx));
+            t.update(cx, |e, cx| {
+                e.set_find_matches(Arc::default(), None, cx);
+                e.set_find_scope(None, cx);
+            });
         }
         if let Some(d) = self.diff.take() {
             d.set_find(None, cx);
         }
         self.target = None;
         self._target_sub = None;
+        self.range = None;
+        self.seen = None;
     }
 
     fn target(&self) -> Option<Entity<Editor>> {
@@ -202,6 +226,12 @@ impl FindBar {
             return cx.notify();
         }
         let Some(target) = self.target() else { return };
+        if self.range.is_some() {
+            let now = target.read(cx).buf.text();
+            self.follow_edits(&now);
+            self.seen = Some(now);
+        }
+        let range = self.range.clone();
         let matches: Vec<Range<usize>> = if query.is_empty() {
             Vec::new()
         } else {
@@ -211,8 +241,9 @@ impl FindBar {
                     let text = e.buf.text();
                     re.find_iter(&text)
                         .filter(|m| m.start() < m.end())
-                        .take(20_000)
                         .map(|m| e.buf.rope.byte_to_char(m.start())..e.buf.rope.byte_to_char(m.end()))
+                        .filter(|m| range.as_ref().is_none_or(|r| m.start >= r.start && m.end <= r.end))
+                        .take(20_000)
                         .collect()
                 }
                 Err(e) => {
@@ -228,9 +259,32 @@ impl FindBar {
             let m = self.matches[i].clone();
             target.update(cx, |e, cx| e.select_range(m, cx));
         }
-        let (matches, current) = (self.matches.clone(), self.current);
-        target.update(cx, |e, cx| e.set_find_matches(matches, current, cx));
+        let (matches, current, range) = (self.matches.clone(), self.current, self.range.clone());
+        target.update(cx, |e, cx| {
+            e.set_find_matches(matches, current, cx);
+            e.set_find_scope(range, cx);
+        });
         cx.notify();
+    }
+
+    /// Moves the searched range along with an edit made since the text was last seen: one inside
+    /// it grows or shrinks it, one before it shifts it.
+    // shortcut: finds the edit as the first char that differs and assumes a single edit, upgrade to the buffer's own edit list if several can happen between two refreshes.
+    fn follow_edits(&mut self, now: &str) {
+        let (Some(r), Some(old)) = (self.range.clone(), self.seen.as_deref()) else { return };
+        if old == now {
+            return;
+        }
+        let at = old.chars().zip(now.chars()).take_while(|(a, b)| a == b).count();
+        let delta = now.chars().count() as isize - old.chars().count() as isize;
+        let shift = |p: usize| (p as isize + delta).max(0) as usize;
+        self.range = Some(if at < r.start {
+            shift(r.start).max(at)..shift(r.end).max(at)
+        } else if at <= r.end {
+            r.start..shift(r.end).max(r.start)
+        } else {
+            r
+        });
     }
 
     /// Next (or previous) match after the cursor, wrapping around.
@@ -312,10 +366,16 @@ impl FindBar {
         }
         let Ok(re) = SearchPanel::matcher(&query, self.opts) else { return };
         let rep = self.replace.read(cx).text();
-        let text = target.read(cx).buf.text();
         let count = self.matches.len();
-        let new = if self.opts.regex { re.replace_all(&text, rep.as_str()).into_owned() } else { re.replace_all(&text, regex::NoExpand(&rep)).into_owned() };
-        target.update(cx, |e, cx| e.apply_format(&new, cx));
+        let replaced = |text: &str| if self.opts.regex { re.replace_all(text, rep.as_str()).into_owned() } else { re.replace_all(text, regex::NoExpand(&rep)).into_owned() };
+        // In selection: only the searched lines change.
+        if let Some(r) = self.range.clone() {
+            let new = replaced(&target.read(cx).buf.slice(r.clone()));
+            target.update(cx, |e, cx| e.replace_range(r, &new, cx));
+        } else {
+            let new = replaced(&target.read(cx).buf.text());
+            target.update(cx, |e, cx| e.apply_format(&new, cx));
+        }
         self.refresh(false, cx);
         cx.emit(FindEvent::Message(format!("Replaced {count} occurrence{}", if count == 1 { "" } else { "s" })));
     }
@@ -324,7 +384,22 @@ impl FindBar {
         match which {
             0 => self.opts.case = !self.opts.case,
             1 => self.opts.word = !self.opts.word,
-            _ => self.opts.regex = !self.opts.regex,
+            2 => self.opts.regex = !self.opts.regex,
+            // Off, remembering the lines (as edits moved them) for turning it on again.
+            _ if self.range.is_some() => {
+                self.open_sel = self.range.take();
+                self.seen = None;
+            }
+            _ => {
+                // The lines the bar opened on, or the ones selected now.
+                let target = self.target();
+                let now = target.as_ref().map(|t| t.read(cx).buf.sel.range()).filter(|r| target.as_ref().is_some_and(|t| t.read(cx).buf.slice(r.clone()).contains('\n')));
+                let Some((range, target)) = self.open_sel.clone().or(now).zip(target) else {
+                    return cx.emit(FindEvent::Message("Select some lines to search in first".into()));
+                };
+                self.seen = Some(target.read(cx).buf.text());
+                self.range = Some(range);
+            }
         }
         self.refresh(true, cx);
     }
@@ -382,6 +457,7 @@ impl Render for FindBar {
             .on_action(cx.listener(|b, _: &ToggleFindCase, _, cx| b.toggle(0, cx)))
             .on_action(cx.listener(|b, _: &ToggleFindWord, _, cx| b.toggle(1, cx)))
             .on_action(cx.listener(|b, _: &ToggleFindRegex, _, cx| b.toggle(2, cx)))
+            .on_action(cx.listener(|b, _: &ToggleFindInSelection, _, cx| b.toggle(3, cx)))
             .occlude()
             .w(px(440.))
             .max_w_full()
@@ -427,7 +503,8 @@ impl Render for FindBar {
                                 self.field(&self.query, window, cx)
                                     .child(self.opt_button("find-case", "Aa", self.opts.case, 0, "Match case (⌥⌘C)", cx))
                                     .child(self.opt_button("find-word", "ab", self.opts.word, 1, "Whole word (⌥⌘W)", cx))
-                                    .child(self.opt_button("find-regex", ".*", self.opts.regex, 2, "Regex (⌥⌘R)", cx)),
+                                    .child(self.opt_button("find-regex", ".*", self.opts.regex, 2, "Regex (⌥⌘R)", cx))
+                                    .when(self.diff.is_none(), |d| d.child(self.opt_button("find-selection", "≡", self.range.is_some(), 3, "Find in selection (⌥⌘S)", cx))),
                             )
                             .child(div().w(px(62.)).flex_none().text_color(if self.error.is_some() || (self.matches.is_empty() && self.has_query(cx)) { theme::git_deleted() } else { theme::fg_dim() }).child(count))
                             .child(icon_btn("find-prev", "arrow-up", "Previous match (↑ · ⇧⌘G)").on_click(cx.listener(|b, _, _, cx| b.step(false, cx))))

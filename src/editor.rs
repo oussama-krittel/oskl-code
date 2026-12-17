@@ -393,6 +393,10 @@ pub struct Editor {
     pub read_only: bool,
     /// A password box: every character drawn as a dot, and nothing copied out.
     pub secret: bool,
+    /// A new file not saved anywhere yet (⌘N): its number, "Untitled-N".
+    pub untitled: Option<usize>,
+    /// The type picked for its text (`:type md`), an extension; None: its name's.
+    kind: Option<String>,
     /// Long lines wrap at the box's width, which grows with them (a commit message).
     pub wrap: bool,
     /// A multi-line box as tall as its container (scrolling inside), not its lines (up to 10).
@@ -415,6 +419,8 @@ pub struct Editor {
     /// Grow selection (⌃⇧⌘→): the selections before each step, and what the last step left
     /// (with the text it was made in), so shrinking only undoes steps that are still true.
     grow: Vec<(Sel, Vec<Sel>)>,
+    /// The lines "find in selection" searches in (shaded).
+    find_scope: Option<Range<usize>>,
     grow_after: (u64, Sel, Vec<Sel>),
     /// The suggestion list under the cursor (tags, attributes, words, import paths).
     pub completion: Option<Completion>,
@@ -504,6 +510,8 @@ impl Editor {
             root: None,
             placeholder: SharedString::default(),
             secret: false,
+            untitled: None,
+            kind: None,
             wrap: false,
             fill_height: false,
             max_rows: 10,
@@ -516,6 +524,7 @@ impl Editor {
             autoscroll: None,
             occurrence_origin: None,
             grow: Vec::new(),
+            find_scope: None,
             grow_after: Default::default(),
             completion: None,
             link: None,
@@ -625,6 +634,14 @@ impl Editor {
     }
 
     /// Matches highlighted by the find bar (char ranges), with the current one emphasized.
+    /// The lines "find in selection" looks in, shaded while the find bar is open.
+    pub fn set_find_scope(&mut self, scope: Option<Range<usize>>, cx: &mut Context<Self>) {
+        if self.find_scope != scope {
+            self.find_scope = scope;
+            cx.notify();
+        }
+    }
+
     pub fn set_find_matches(&mut self, matches: Arc<Vec<Range<usize>>>, current: Option<usize>, cx: &mut Context<Self>) {
         self.find_matches = matches;
         self.find_current = current;
@@ -712,6 +729,40 @@ impl Editor {
         self.buf.sel = Sel { anchor: range.start, head: range.end };
         self.autoscroll = Some(false);
         self.center_on_next_layout = true;
+        cx.notify();
+    }
+
+    /// The file types `:type` offers: name, and the extension that stands for it.
+    pub const KINDS: &'static [(&'static str, &'static str)] = &[
+        ("Plain Text", "txt"), ("Markdown", "md"), ("Rust", "rs"), ("TypeScript", "ts"), ("TSX", "tsx"), ("JavaScript", "js"),
+        ("JSON", "json"), ("YAML", "yaml"), ("TOML", "toml"), ("Python", "py"), ("Go", "go"), ("Java", "java"), ("C", "c"), ("C++", "cpp"),
+        ("HTML", "html"), ("CSS", "css"), ("Shell", "sh"), ("SQL", "sql"), ("Terraform", "tf"), ("CSV", "csv"), ("SVG", "svg"),
+    ];
+
+    /// This file's type as an extension: the one picked, else its name's, else "txt".
+    pub fn type_ext(&self) -> String {
+        self.kind.clone().or_else(|| self.path.as_ref().and_then(|p| p.extension()).map(|x| x.to_string_lossy().to_lowercase())).unwrap_or_else(|| "txt".into())
+    }
+
+    /// Treat the text as this type (highlighting, the name a new file is saved under).
+    pub fn set_kind(&mut self, ext: &str, cx: &mut Context<Self>) {
+        let from_name = self.path.as_ref().and_then(|p| p.extension()).map(|x| x.to_string_lossy().to_lowercase());
+        self.kind = (from_name.as_deref() != Some(ext)).then(|| ext.to_string());
+        self.set_language(if ext == "txt" { "" } else { ext }, cx);
+        cx.notify();
+    }
+
+    /// A new file just written to `path` (Save As): it's that file now, its text as typed,
+    /// highlighted for its type, nothing left to save.
+    pub fn load_keeping_text(&mut self, path: PathBuf, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.kind = None;
+        self.lang = highlight::detect(&path);
+        self.path = Some(path);
+        self.root = root;
+        self.buf.mark_saved();
+        self.refresh_git(cx);
+        self.schedule_highlight(Duration::ZERO, cx);
+        cx.emit(EditorEvent::Saved);
         cx.notify();
     }
 
@@ -2578,6 +2629,16 @@ impl Editor {
                 Bounds::new(point(px(left + blame_w), px(y_for(row))), size(px(width - blame_w), px(line_h * nsegs(row) as f32))),
                 theme::line_highlight(),
             ));
+        }
+
+        // The lines "find in selection" is limited to.
+        if let Some(scope) = &self.find_scope {
+            for (row, _, _) in &lines {
+                let rs = self.buf.line_start(*row);
+                if rs < scope.end && scope.start <= rs + self.buf.line_len(*row) {
+                    p.quads_under.push(fill(Bounds::new(point(px(text_left - text_pad / 2.), px(y_for(*row))), size(px(width - (text_left - left) + text_pad / 2.), px(line_h * nsegs(*row) as f32))), theme::hover().opacity(0.6)));
+                }
+            }
         }
 
         // Find bar matches (the current one stronger).

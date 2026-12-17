@@ -15,6 +15,13 @@ pub enum LayoutState {
 pub enum ItemState {
     File { path: PathBuf, row: usize, col: usize },
     Terminal { cwd: PathBuf },
+    /// A new file never saved (⌘N): its number and text, kept until it's saved or closed.
+    Untitled {
+        n: usize,
+        text: String,
+        row: usize,
+        col: usize,
+    },
     /// An agent chat, from before chats were taken out: still read so older saves load, and skipped.
     Agent {
         session: Option<String>,

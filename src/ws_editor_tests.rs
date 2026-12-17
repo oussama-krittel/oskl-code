@@ -2,7 +2,7 @@
 //! sticky scroll, find in selection, the outline, the TODO list and comparing.
 
 use super::ui_tests::setup_with;
-use super::{Side, Workspace};
+use super::{Side, TabKind, Workspace};
 use gpui::{TestAppContext, VisualTestContext};
 
 /// Runs the executor until `done`, sleeping between rounds (searches run on real threads).
@@ -114,4 +114,137 @@ fn todos_fill_the_search_sidebar_with_comments_only(cx: &mut TestAppContext) {
     wait_for(cx, "the results", |cx| search.read_with(cx, |s, _| s.result_paths()).is_some());
     assert_eq!(search.read_with(cx, |s, _| s.result_paths()).unwrap(), ["a.rs", "b.py"], "comments, grouped by file");
     assert!(ws.read_with(cx, |ws, _| ws.side == Side::Search));
+}
+
+#[gpui::test]
+fn find_in_selection_limits_find_and_replace_all(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| std::fs::write(dir.join("f.txt"), "foo\nfoo\nfoo\nfoo\n").unwrap());
+    let ed = open(&ws, "f.txt", cx);
+    // The two middle lines selected, then ⌘F: it searches only those.
+    ed.update(cx, |e, cx| e.select_range(4..12, cx));
+    cx.simulate_keystrokes("cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input("foo");
+    cx.run_until_parked();
+    let count = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.find.read(cx).match_count().0);
+    assert_eq!(count(cx), 2, "opened on several lines: in selection by itself");
+    cx.simulate_keystrokes("alt-cmd-s");
+    cx.run_until_parked();
+    assert_eq!(count(cx), 4, "turned off: the whole file");
+    cx.simulate_keystrokes("alt-cmd-s");
+    cx.run_until_parked();
+    assert_eq!(count(cx), 2, "and on again, for the same lines");
+    // Replace all stays inside, and the range follows the change.
+    cx.simulate_keystrokes("alt-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("alt-enter");
+    cx.run_until_parked();
+    assert_eq!(ed.read_with(cx, |e, _| e.buf.text()), "foo\nx\nx\nfoo\n");
+    assert_eq!(count(cx), 0, "nothing left to find in those lines");
+}
+
+#[gpui::test]
+fn compare_with_clipboard_from_the_menu_and_two_files_from_the_explorer(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "one\n2\n").unwrap();
+    });
+    let ed = open(&ws, "a.txt", cx);
+    let diff = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.active.and_then(|ix| match &ws.tabs[ix].kind {
+        TabKind::Diff(d) => Some(d.read(cx).spec.clone()),
+        _ => None,
+    }));
+    // The whole file against the clipboard.
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\nthree\n".into())));
+    ws.update_in(cx, |ws, window, cx| ws.run_command("compare-clipboard", window, cx));
+    cx.run_until_parked();
+    let spec = diff(cx).expect("the diff view opened");
+    let text = |rev: &crate::git::Rev| match rev {
+        crate::git::Rev::File(p) => std::fs::read_to_string(p).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((text(&spec.left), text(&spec.right)), ("one\nthree\n".to_string(), "one\ntwo\n".to_string()));
+    assert_eq!((spec.left.label(), spec.right.label()), ("Clipboard".to_string(), "a.txt".to_string()));
+    // Only what's selected.
+    ws.update_in(cx, |ws, window, cx| ws.open_file(ws.root(cx).join("a.txt"), None, false, window, cx));
+    ed.update(cx, |e, cx| e.select_range(0..3, cx));
+    ws.update_in(cx, |ws, window, cx| ws.compare_clipboard(window, cx));
+    cx.run_until_parked();
+    let spec = diff(cx).unwrap();
+    assert_eq!((text(&spec.right), spec.right.label()), ("one".to_string(), "Selection".to_string()));
+
+    // Two files: pick one in the explorer, then compare the other with it.
+    let (tree, root) = ws.read_with(cx, |ws, cx| (ws.tree.clone(), ws.root(cx)));
+    tree.update(cx, |t, cx| {
+        t.invalidate(&std::collections::HashSet::from([root.clone()]), cx);
+        t.reveal(&root.join("b.txt"), cx);
+    });
+    wait_for(cx, "the explorer rows", |cx| cx.debug_bounds("tree-row-b.txt").is_some());
+    let click_menu = |cx: &mut VisualTestContext, row: &'static str, item: &'static str| {
+        let at = cx.debug_bounds(row).expect(row).center();
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: at, modifiers: gpui::Modifiers::none(), click_count: 1, first_mouse: false });
+        cx.run_until_parked();
+        let at = cx.debug_bounds(item).unwrap_or_else(|| panic!("{item} in the menu")).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click_menu(cx, "tree-row-a.txt", "menu-Select for Compare");
+    click_menu(cx, "tree-row-b.txt", "menu-Compare with Selected");
+    let spec = diff(cx).expect("the two files in the diff view");
+    assert_eq!((text(&spec.left), text(&spec.right)), ("one\ntwo\n".to_string(), "one\n2\n".to_string()));
+    assert_eq!(spec.path, "b.txt");
+}
+
+#[gpui::test]
+fn a_new_file_stays_with_the_folder_until_saved_or_closed(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    cx.simulate_keystrokes("cmd-n");
+    cx.run_until_parked();
+    let title = |ws: &gpui::Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.active.map(|a| ws.tab_title(&ws.tabs[a], cx).0));
+    assert_eq!(title(&ws, cx).as_deref(), Some("Untitled-1"));
+    cx.simulate_input("notes for later");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-n");
+    cx.run_until_parked();
+    assert_eq!(title(&ws, cx).as_deref(), Some("Untitled-2"), "numbered");
+    ws.update(cx, |ws, cx| ws.save_session(cx));
+
+    // Quit and opened again: both are back, the text as it was.
+    let (ws2, cx2) = cx.add_window_view(|window, cx| Workspace::new(root.clone(), window, cx));
+    ws2.update_in(cx2, |ws, window, cx| ws.restore_session(window, cx));
+    cx2.run_until_parked();
+    let texts: Vec<(Option<usize>, String)> = ws2.read_with(cx2, |ws, cx| ws.tabs.iter().filter_map(|t| match &t.kind {
+        TabKind::Editor(e) => Some((e.read(cx).untitled, e.read(cx).buf.text())),
+        _ => None,
+    }).collect());
+    assert_eq!(texts, vec![(Some(1), "notes for later".to_string()), (Some(2), String::new())]);
+
+    // An empty one closes without asking; one with text asks first.
+    ws2.update_in(cx2, |ws, window, cx| {
+        let ix = ws.active.unwrap();
+        ws.close_tab(ix, false, window, cx);
+    });
+    cx2.run_until_parked();
+    assert!(ws2.read_with(cx2, |ws, _| ws.ask.is_none()), "nothing to lose");
+    ws2.update_in(cx2, |ws, window, cx| {
+        let ix = ws.active.unwrap();
+        ws.close_tab(ix, false, window, cx);
+    });
+    cx2.run_until_parked();
+    assert!(ws2.read_with(cx2, |ws, _| ws.ask.is_some()), "Save or Don't Save");
+}
+
+#[gpui::test]
+fn option_cmd_o_opens_the_file_in_its_default_app(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| std::fs::write(dir.join("notes.md"), "# Notes\n").unwrap());
+    open(&ws, "notes.md", cx);
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    crate::live_server::OPENED.with(|o| o.borrow_mut().clear());
+    cx.simulate_keystrokes("alt-cmd-o");
+    // `open` runs off the main thread.
+    wait_for(cx, "the file handed to macOS", |_| crate::live_server::OPENED.with(|o| !o.borrow().is_empty()));
+    let opened = crate::live_server::OPENED.with(|o| o.borrow().clone());
+    assert_eq!(opened, [root.join("notes.md").to_string_lossy().to_string()]);
 }

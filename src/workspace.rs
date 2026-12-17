@@ -12,7 +12,7 @@ use crate::terminal::{TerminalEvent, TerminalView};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use crate::editor::{Editor, EditorEvent, EditorMode};
-use crate::file_tree::FileTree;
+use crate::file_tree::{FileTree, OpenInDefaultApp};
 use crate::git::{self, Rev};
 use crate::git_panel::GitPanel;
 use crate::preview::{self, PreviewView};
@@ -44,6 +44,9 @@ mod ws_md_modes;
 // The Outline in the sidebar.
 #[path = "ws_outline.rs"]
 mod ws_outline;
+// Compare with the clipboard, and two files from the explorer.
+#[path = "ws_compare.rs"]
+mod ws_compare;
 
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
@@ -66,7 +69,7 @@ actions!(
         Space1, Space2, Space3, Space4, Space5, Space6, Space7, Space8, Space9,
         ToSpace1, ToSpace2, ToSpace3, ToSpace4, ToSpace5, ToSpace6, ToSpace7, ToSpace8, ToSpace9,
         LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, ToggleZen, ExitZen, GoToSymbol,
-        ToggleFocusMode, ExportHtml, ExportPdf,
+        ToggleFocusMode, ExportHtml, ExportPdf, NewUntitled,
     ]
 );
 
@@ -176,6 +179,8 @@ pub fn bind_keys() {
         crate::keybindings::kb("cmd-k cmd-s", ShowKeysPanel, None),
         crate::keybindings::kb("cmd-o", OpenFolder, None),
         crate::keybindings::kb("cmd-shift-v", TogglePreview, None),
+        crate::keybindings::kb("alt-cmd-o", OpenInDefaultApp, None),
+        crate::keybindings::kb("cmd-n", NewUntitled, None),
         crate::keybindings::kb("cmd-k v", PreviewToSide, None),
         crate::keybindings::kb("ctrl-cmd-v", PreviewToSide, None),
         crate::keybindings::kb("cmd-k f", CloseFolder, None),
@@ -280,6 +285,9 @@ enum TabKind {
 }
 
 /// What the find bar (⌘F) searches: a text editor, or a read-only diff.
+/// What runs once a question about saving is settled.
+type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
 #[derive(Clone)]
 enum FindOn {
     Editor(WeakEntity<Editor>),
@@ -569,6 +577,8 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("wrap", "Word wrap: wrap on | off (⌥Z)", true),
     ("minimap", "Minimap beside code files: minimap on | off", true),
     ("outline", "Show outline: this file's symbols, or a page's headings, in the sidebar", false),
+    ("type", "The file's type for colors and saving: type md | rs | ts | py | json | sql…", true),
+    ("compare-clipboard", "Compare with clipboard: this file, or its selection, against what you copied", false),
     ("todos", "Show TODOs: TODO, FIXME, HACK and XXX comments across the project, in Search", false),
     ("sticky", "Sticky scroll, the function or heading you're in pinned at the top: sticky on | off", true),
     ("formatonsave", "Format on ⌘S: formatonsave on | off (default on)", true),
@@ -1089,6 +1099,102 @@ impl Workspace {
 
     // ------------------------------------------------------------ live server
 
+    /// ⌘N: a new file, not saved anywhere yet ("Untitled-N"). It stays with this folder (in its
+    /// session, through quitting) until it's saved somewhere or closed.
+    fn new_untitled(&mut self, saved: Option<(usize, &str, usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
+        let n = saved.map(|(n, ..)| n).unwrap_or_else(|| {
+            1 + self.tabs.iter().filter_map(|t| match &t.kind {
+                TabKind::Editor(e) => e.read(cx).untitled,
+                _ => None,
+            }).max().unwrap_or(0)
+        });
+        let font_size = self.font_size;
+        let editor = cx.new(|cx| {
+            let mut ed = Editor::new(EditorMode::Full, cx);
+            ed.font_size = font_size;
+            ed.untitled = Some(n);
+            if let Some((_, text, row, col)) = saved {
+                ed.set_text(text, cx);
+                ed.go_to(row, col, cx);
+            }
+            ed
+        });
+        let sub = cx.subscribe_in(&editor, window, |ws, editor, ev: &EditorEvent, window, cx| match ev {
+            EditorEvent::Changed => {
+                if let Some(tab) = ws.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Editor(e) if e == editor)) {
+                    tab.preview = false;
+                }
+                cx.notify();
+            }
+            EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
+            EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
+            _ => {}
+        });
+        self.add_tab(TabKind::Editor(editor), sub, false, window, cx);
+        cx.notify();
+    }
+
+    /// ⌘S on a new file: asks where to save it, then it's that file (its type read from its name).
+    /// `then` runs once it's written (closing it, after "Save" when closing).
+    fn save_untitled_as(&mut self, editor: Entity<Editor>, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
+        let (n, ext) = (editor.read(cx).untitled.unwrap_or(1), editor.read(cx).type_ext());
+        let ask = cx.prompt_for_new_path(&self.root(cx), Some(&format!("Untitled-{n}.{ext}")));
+        cx.spawn_in(window, async move |ws, cx| {
+            let Ok(Ok(Some(path))) = ask.await else { return };
+            ws.update_in(cx, move |ws, window, cx| {
+                let text = editor.read(cx).buf.text_for_disk();
+                if let Err(e) = std::fs::write(&path, text) {
+                    return ws.flash(format!("Save failed: {e}"), true, cx);
+                }
+                let root = ws.repo_for(&path, cx).read(cx).root.clone();
+                editor.update(cx, |ed, cx| {
+                    ed.untitled = None;
+                    ed.load_keeping_text(path.clone(), Some(root), cx);
+                });
+                ws.flash(format!("Saved {}", ws.rel(&path, cx)), false, cx);
+                ws.repo_for(&path, cx).update(cx, |r, cx| r.refresh_status(cx));
+                ws.check_file(path, cx);
+                if let Some(then) = then {
+                    then(ws, window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// ⌥⌘O: the file in front in the app macOS uses for it.
+    fn open_in_default_app(&mut self, _: &OpenInDefaultApp, _: &mut Window, cx: &mut Context<Self>) {
+        let file = self.active.and_then(|a| self.tabs.get(a)).and_then(|t| match &t.kind {
+            TabKind::Editor(e) => e.read(cx).path.clone(),
+            TabKind::Preview(v) => Some(v.read(cx).path.clone()),
+            TabKind::Diff(d) => Some(d.read(cx).root.join(&d.read(cx).spec.path)),
+            _ => None,
+        });
+        match file {
+            Some(p) => self.open_default(p, cx),
+            None => self.flash("Open a file first".into(), true, cx),
+        }
+    }
+
+    fn open_default(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        // A web page's app is the browser.
+        if !path.is_file() || crate::live_server::is_html(&path) {
+            return self.open_in_browser(path, cx);
+        }
+        let opening = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { crate::live_server::open_default(&path) }
+        });
+        cx.spawn(async move |ws, cx| {
+            if let Err(e) = opening.await {
+                ws.update(cx, |ws, cx| ws.flash(format!("Couldn't open {}: {e}", ui::file_name(&path.to_string_lossy())), true, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     /// An HTML file in the default browser, from disk (no server).
     fn open_in_browser(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !path.is_file() {
@@ -1559,6 +1665,8 @@ impl Workspace {
             Request::Ask(ask) => self.open_ask(ask.clone(), window, cx),
             Request::CommitFailed(f) => self.commit_failed(f.clone(), window, cx),
             Request::OpenTerminal(dir) => self.open_terminal_in(dir.clone(), None, window, cx),
+            Request::OpenDefault(p) => self.open_default(p.clone(), cx),
+            Request::CompareFiles(a, b) => self.compare_files(a.clone(), b.clone(), window, cx),
             Request::SelectRepo(root) => self.select_repo(root, window, cx),
             Request::AddFolder => self.add_folder_prompt(window, cx),
             Request::OpenInBrowser(p) => self.open_in_browser(p.clone(), cx),
@@ -2170,7 +2278,11 @@ impl Workspace {
                         TabKind::Editor(e) => {
                             let e = e.read(cx);
                             let (row, col) = e.cursor_rc();
-                            e.path.clone().map(|path| ItemState::File { path, row, col })
+                            match (e.path.clone(), e.untitled) {
+                                (Some(path), _) => Some(ItemState::File { path, row, col }),
+                                (None, Some(n)) => Some(ItemState::Untitled { n, text: e.buf.text(), row, col }),
+                                (None, None) => None,
+                            }
                         }
                         TabKind::Terminal(t) => Some(ItemState::Terminal { cwd: t.read(cx).cwd.clone() }),
                         _ => None,
@@ -2338,6 +2450,10 @@ impl Workspace {
                     }
                     // Chats were taken out: an older save's chat isn't opened.
                     ItemState::Agent { .. } => {}
+                    ItemState::Untitled { n, text, row, col } => {
+                        self.new_untitled(Some((*n, text.as_str(), *row, *col)), window, cx);
+                        opened.push(self.active.map(|a| self.tabs[a].id));
+                    }
                     ItemState::Terminal { cwd } => {
                         let cwd = if cwd.is_dir() { cwd.clone() } else { self.root(cx) };
                         self.open_terminal_in(cwd, None, window, cx);
@@ -2424,6 +2540,7 @@ impl Workspace {
 
     fn tab_dirty(&self, ix: usize, cx: &App) -> bool {
         match &self.tabs[ix].kind {
+            TabKind::Editor(e) if e.read(cx).untitled.is_some() => !e.read(cx).buf.text().is_empty(),
             TabKind::Editor(e) => e.read(cx).buf.is_dirty(),
             TabKind::DiffEdit(d) => d.read(cx).right.read(cx).buf.is_dirty(),
             TabKind::Merge(m) => m.read(cx).result.read(cx).buf.is_dirty(),
@@ -3347,6 +3464,15 @@ impl Workspace {
                 window.defer(cx, move |window, cx| {
                 me.update(cx, |ws, cx| {
                     let Some(ix) = ws.tab_ix(id) else { return };
+                    // A new file asks where to go, then closes.
+                    if answer == 0 && let Some(ed) = editor.clone().filter(|e| e.read(cx).untitled.is_some()) {
+                        let close: Then = Box::new(move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                            if let Some(ix) = ws.tab_ix(id) {
+                                ws.close_tab(ix, true, window, cx);
+                            }
+                        });
+                        return ws.save_untitled_as(ed, Some(close), window, cx);
+                    }
                     if let (0, Some(ed)) = (answer, editor) {
                         // A deleted file's folder may be gone too.
                         if let Some(dir) = ed.read(cx).path.as_ref().and_then(|p| p.parent()) {
@@ -3369,7 +3495,11 @@ impl Workspace {
         match &tab.kind {
             TabKind::Editor(e) => {
                 let e = e.read(cx);
-                let name = e.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let name = match (&e.path, e.untitled) {
+                    (Some(p), _) => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                    (None, Some(n)) => format!("Untitled-{n}"),
+                    (None, None) => String::new(),
+                };
                 (name.clone(), name, e.buf.is_dirty())
             }
             TabKind::Diff(d) => {
@@ -3408,7 +3538,10 @@ impl Workspace {
 
     // ------------------------------------------------------------ actions
 
-    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ed) = self.active_editor().filter(|e| e.read(cx).untitled.is_some()) {
+            return self.save_untitled_as(ed, None, window, cx);
+        }
         let format = self.settings.format_on_save;
         self.save_active(format, cx);
     }
@@ -5129,6 +5262,15 @@ impl Workspace {
                 self.set_minimap(on, cx);
             }
             "outline" => self.show_outline(window, cx),
+            "compare-clipboard" => self.compare_clipboard(window, cx),
+            "type" => match (self.active_editor(), Editor::KINDS.iter().find(|(name, ext)| *ext == rest || name.eq_ignore_ascii_case(rest))) {
+                (Some(ed), Some((name, ext))) => {
+                    ed.update(cx, |e, cx| e.set_kind(ext, cx));
+                    self.flash(format!("Treated as {name}"), false, cx);
+                }
+                (None, _) => self.flash("Open a file first".into(), true, cx),
+                (_, None) => self.flash(format!("type: one of {}", Editor::KINDS.iter().map(|k| k.1).collect::<Vec<_>>().join(", ")), true, cx),
+            },
             "todos" => {
                 self.side = Side::Search;
                 self.side_visible = true;
@@ -7316,6 +7458,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::toggle_focus_mode))
+            .on_action(cx.listener(Self::open_in_default_app))
+            .on_action(cx.listener(|ws, _: &NewUntitled, window, cx| ws.new_untitled(None, window, cx)))
             .on_action(cx.listener(Self::export_html))
             .on_action(cx.listener(Self::export_pdf))
             .on_action(cx.listener(Self::preview_to_side))

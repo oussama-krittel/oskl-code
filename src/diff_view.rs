@@ -140,6 +140,8 @@ impl EventEmitter<CommentOn> for DiffView {}
 
 impl DiffView {
     pub fn new(root: PathBuf, spec: DiffSpec, user_email: Option<String>, show_blame: bool, font_size: f32, cx: &mut Context<Self>) -> Self {
+        // Files compared by hand (clipboard, two files) have no history.
+        let history = !matches!(spec.left, Rev::File(_)) && !matches!(spec.right, Rev::File(_));
         let mut view = Self {
             focus: cx.focus_handle(),
             root,
@@ -166,7 +168,7 @@ impl DiffView {
             sel_new: Default::default(),
             font_size,
             commentable: false,
-            history: true,
+            history,
             annotate: None,
             marked: None,
             comment_drag: None,
@@ -686,7 +688,7 @@ impl DiffView {
 
 fn blame_side(root: &std::path::Path, rev: &Rev, path: &str) -> Option<BlameLines> {
     let blame = match rev {
-        Rev::Empty | Rev::Stage(_) => return None,
+        Rev::Empty | Rev::Stage(_) | Rev::File(_) => return None,
         Rev::Commit(sha) => git::blame(root, path, Some(sha), None),
         Rev::Working => git::blame(root, path, None, None),
         Rev::Index => {

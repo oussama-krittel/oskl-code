@@ -18,7 +18,7 @@ actions!(
     file_tree,
     [
         Down, Up, Expand, Collapse, Open, Top, Bottom, NewFile, NewFolder, Rename, CollapseAll, Delete, CopyFile, CutFile, PasteFile,
-        Duplicate, CopyPath, CopyRelativePath, RevealInFinder,
+        Duplicate, CopyPath, CopyRelativePath, RevealInFinder, OpenInDefaultApp,
     ]
 );
 
@@ -109,6 +109,8 @@ pub struct FileTree {
     clip: Option<(Vec<PathBuf>, bool)>,
     /// Right-click menu: where, and for which entry (the root for empty space).
     menu: Option<(Point<Pixels>, PathBuf)>,
+    /// "Select for Compare": the file a second one is compared with.
+    compare: Option<PathBuf>,
     _observe: Subscription,
 }
 
@@ -133,6 +135,7 @@ impl FileTree {
             editing: None,
             clip: None,
             menu: None,
+            compare: None,
             _observe: observe,
         };
         tree.rebuild();
@@ -650,6 +653,15 @@ impl FileTree {
         cx.emit(Request::Message("Copied relative path".into()));
     }
 
+    /// The selected file in the app macOS uses for it, like a double-click in Finder.
+    fn open_in_default_app(&mut self, _: &OpenInDefaultApp, _: &mut Window, cx: &mut Context<Self>) {
+        let target = self.menu.take().map(|(_, p)| p).or_else(|| self.selected.clone());
+        if let Some(p) = target {
+            cx.emit(Request::OpenDefault(p));
+        }
+        cx.notify();
+    }
+
     fn reveal_in_finder(&mut self, _: &RevealInFinder, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let p = self.selected.clone().filter(|p| p.exists()).unwrap_or(self.root.clone());
@@ -688,6 +700,9 @@ impl FileTree {
             None,
             Some(("Reveal in Finder", "⌥⌘R", true, |t, w, cx| t.reveal_in_finder(&RevealInFinder, w, cx))),
         ];
+        if !path.is_dir() {
+            items.push(Some(("Open in Default App", "⌥⌘O", true, |t, w, cx| t.open_in_default_app(&OpenInDefaultApp, w, cx))));
+        }
         // Web pages: straight in the browser, or served with Live Server (reloading on changes).
         if crate::live_server::is_html(path) {
             items.push(Some(("Open in Browser", "", true, |t, _, cx| {
@@ -721,6 +736,18 @@ impl FileTree {
                 }
                 cx.notify();
             })));
+            items.push(Some(("Select for Compare", "", true, |t, _, cx| {
+                t.compare = t.menu.take().map(|(_, p)| p);
+                cx.notify();
+            })));
+            if self.compare.as_ref().is_some_and(|c| c != &path && c.is_file()) {
+                items.push(Some(("Compare with Selected", "", true, |t, _, cx| {
+                    if let (Some(a), Some((_, b))) = (t.compare.clone(), t.menu.take()) {
+                        cx.emit(Request::CompareFiles(a, b));
+                    }
+                    cx.notify();
+                })));
+            }
         }
         items.push(None);
         if !is_root {
@@ -786,6 +813,7 @@ impl FileTree {
                 None => div().my(px(4.)).h(px(1.)).bg(theme::border()).into_any_element(),
                 Some((label, keys, enabled, act)) => div()
                     .id(("tree-menu-item", ix))
+                    .debug_selector(move || format!("menu-{label}"))
                     .flex()
                     .items_center()
                     .h(px(22.))
@@ -963,6 +991,7 @@ impl Render for FileTree {
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::copy_relative_path))
             .on_action(cx.listener(Self::reveal_in_finder))
+            .on_action(cx.listener(Self::open_in_default_app))
             .size_full()
             .flex()
             .flex_col()

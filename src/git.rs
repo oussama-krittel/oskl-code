@@ -693,6 +693,8 @@ pub enum Rev {
     Empty,
     /// A merge stage: 2 = current (ours), 3 = incoming (theirs).
     Stage(u8),
+    /// A file on disk, in or out of the repository (Compare with clipboard, Compare with selected).
+    File(PathBuf),
 }
 
 impl Rev {
@@ -705,6 +707,7 @@ impl Rev {
             Rev::Stage(2) => "Current (ours)".into(),
             Rev::Stage(3) => "Incoming (theirs)".into(),
             Rev::Stage(n) => format!("Stage {n}"),
+            Rev::File(p) => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         }
     }
 }
@@ -713,6 +716,7 @@ pub fn read_rev(root: &Path, rev: &Rev, path: &str) -> Option<String> {
     let bytes = match rev {
         Rev::Empty => return Some(String::new()),
         Rev::Working => std::fs::read(root.join(path)).ok()?,
+        Rev::File(p) => std::fs::read(p).ok()?,
         Rev::Index => git(root).args(["show", &format!(":{path}")]).output().ok().filter(|o| o.status.success())?.stdout,
         Rev::Stage(n) => git(root).args(["show", &format!(":{n}:{path}")]).output().ok().filter(|o| o.status.success())?.stdout,
         Rev::Commit(sha) => git(root).args(["show", &format!("{sha}:{path}")]).output().ok().filter(|o| o.status.success())?.stdout,
@@ -730,6 +734,7 @@ pub fn rev_file(root: &Path, rev: &Rev, path: &str) -> Option<PathBuf> {
     let spec = match rev {
         Rev::Empty => return None,
         Rev::Working => return Some(root.join(path)).filter(|p| p.is_file()),
+        Rev::File(p) => return Some(p.clone()).filter(|p| p.is_file()),
         Rev::Index => format!(":{path}"),
         Rev::Stage(n) => format!(":{n}:{path}"),
         Rev::Commit(sha) => format!("{sha}:{path}"),

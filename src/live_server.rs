@@ -376,6 +376,24 @@ pub fn is_html(p: &Path) -> bool {
     matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("html" | "htm"))
 }
 
+/// Opens a file in the app macOS uses for its kind, or says why it can't (waits: not on the main thread).
+pub fn open_default(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        open_external(&path.to_string_lossy()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(test))]
+    {
+        let out = std::process::Command::new("open").arg(path).output().map_err(|e| e.to_string())?;
+        let said = String::from_utf8_lossy(&out.stderr);
+        match out.status.success() {
+            true => Ok(()),
+            false if said.contains("No application") => Err("no app is set to open this kind of file (Finder: Get Info, Open with)".into()),
+            false => Err(said.lines().next().unwrap_or("macOS refused").to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

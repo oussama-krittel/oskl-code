@@ -81,6 +81,10 @@ pub enum Request {
     CommitFailed(crate::git::CommitFailed),
     /// A terminal in this folder.
     OpenTerminal(PathBuf),
+    /// A file in the app macOS uses for it (an HTML page: the browser).
+    OpenDefault(PathBuf),
+    /// The explorer's "Compare with Selected": the file picked first, then this one.
+    CompareFiles(PathBuf, PathBuf),
     /// Show this repository in the Source Control panel.
     SelectRepo(PathBuf),
     /// Pick a folder to add to the workspace.
