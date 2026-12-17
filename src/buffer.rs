@@ -104,6 +104,123 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    /// The start of the part of a name before `from` (the mirror of `part_right_pos`).
+    pub fn part_left_pos(&self, from: usize) -> usize {
+        let at = |p: usize| part(self.rope.char(p));
+        let mut pos = from;
+        while pos > 0 && class(self.rope.char(pos - 1)) == CharClass::Space {
+            pos -= 1;
+        }
+        if pos > 0 && class(self.rope.char(pos - 1)) == CharClass::Newline {
+            return pos - 1;
+        }
+        if pos > 0 && at(pos - 1) != Part::Under {
+            let last = at(pos - 1);
+            while pos > 0 && at(pos - 1) == last {
+                pos -= 1;
+            }
+            if last == Part::Lower && pos > 0 && at(pos - 1) == Part::Upper {
+                pos -= 1;
+            }
+        }
+        while pos > 0 && at(pos - 1) == Part::Under {
+            pos -= 1;
+        }
+        pos
+    }
+
+    /// The end of the next part of a name: `camel|Case`, `snake|_case`, `HTML|Parser`, `v|2`.
+    pub fn part_right_pos(&self, from: usize) -> usize {
+        let len = self.len();
+        let at = |p: usize| part(self.rope.char(p));
+        let mut pos = from;
+        while pos < len && class(self.rope.char(pos)) == CharClass::Space {
+            pos += 1;
+        }
+        if pos < len && class(self.rope.char(pos)) == CharClass::Newline {
+            return pos + 1;
+        }
+        while pos < len && at(pos) == Part::Under {
+            pos += 1;
+        }
+        if pos >= len {
+            return pos;
+        }
+        let first = at(pos);
+        let start = pos;
+        while pos < len && at(pos) == first {
+            pos += 1;
+        }
+        if first == Part::Upper && pos < len && at(pos) == Part::Lower {
+            if pos - start > 1 {
+                // `HTMLParser`: the last capital starts the next part.
+                pos -= 1;
+            } else {
+                while pos < len && at(pos) == Part::Lower {
+                    pos += 1;
+                }
+            }
+        }
+        pos
+    }
+
+    /// ⌃⌥⌫: deletes the part of a name before the cursor.
+    pub fn delete_part(&mut self) {
+        if !self.sel.is_empty() {
+            return self.backspace();
+        }
+        let p = self.sel.head;
+        let start = self.part_left_pos(p);
+        if start < p {
+            self.replace(start..p, "", Some(Sel::at(start)), EditKind::Other);
+        }
+    }
+
+    pub fn move_part(&mut self, forward: bool, extend: bool) {
+        self.goal_col = None;
+        let pos = if forward { self.part_right_pos(self.sel.head) } else { self.part_left_pos(self.sel.head) };
+        self.move_to(pos, extend);
+    }
+
+    /// One cursor at the end of each line a selection covers (selections inside a line stay).
+    pub fn split_selection_into_lines(&mut self) {
+        let mut out = Vec::new();
+        for s in self.all_sels() {
+            let r = s.range();
+            let (a, _) = self.pos_to_rc(r.start);
+            let (mut z, zcol) = self.pos_to_rc(r.end);
+            if z > a && zcol == 0 {
+                z -= 1;
+            }
+            if a == z {
+                out.push(s);
+            } else {
+                out.extend((a..=z).map(|row| Sel::at(self.line_start(row) + self.line_len(row))));
+            }
+        }
+        self.sel = out.pop().unwrap_or(self.sel);
+        self.extra = out;
+        self.merge_cursors();
+        self.goal_col = None;
+    }
+
+    /// A cursor on the line above the top one, or below the bottom one, in the same column
+    /// (the one the cursor was moved with, across short lines); it becomes the main cursor.
+    pub fn add_cursor_vertical(&mut self, down: bool) {
+        let all = self.all_sels();
+        let edge = if down { all.last() } else { all.first() }.copied().unwrap_or(self.sel);
+        let (row, col) = self.pos_to_rc(edge.head);
+        let target = if down { row + 1 } else { row.wrapping_sub(1) };
+        if target >= self.line_count() {
+            return;
+        }
+        let goal = if edge == self.sel { self.goal_col } else { None }.unwrap_or_else(|| self.display_col(row, col));
+        self.extra.push(self.sel);
+        self.sel = Sel::at(self.rc_to_pos(target, self.col_for_display(target, goal)));
+        self.merge_cursors();
+        self.goal_col = Some(goal);
+    }
+
     /// A Markdown heading's section as a fold (`row+1..=end`): up to the next heading of the same or
     /// a higher level, trailing blank lines left out. A `#` line inside a fenced code block is
     /// code, not a heading. None when `row` isn't a heading or its section is empty.
@@ -1457,6 +1574,30 @@ pub struct MdStart {
     pub task: Option<(usize, bool)>,
 }
 
+/// What a char is for moving by the parts of a name (camelCase, snake_case).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Upper,
+    Lower,
+    Digit,
+    Under,
+    Other(CharClass),
+}
+
+fn part(c: char) -> Part {
+    if c == '_' || c == '$' {
+        Part::Under
+    } else if c.is_uppercase() {
+        Part::Upper
+    } else if c.is_lowercase() {
+        Part::Lower
+    } else if c.is_numeric() {
+        Part::Digit
+    } else {
+        Part::Other(class(c))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1666,5 +1807,49 @@ mod tests {
         let diff3 = Buffer::new("<<<<<<< HEAD\nx\n||||||| base\nb\n=======\ny\n>>>>>>> o");
         let c = diff3.conflicts();
         assert_eq!(diff3.conflict_sides(&c[0]), ("x\n".into(), "y\n".into()));
+    }
+
+    #[test]
+    fn parts_of_names() {
+        let b = Buffer::new("fooBar_baz HTMLParser v2 x");
+        let right: Vec<usize> = std::iter::successors(Some(0), |p| Some(b.part_right_pos(*p)).filter(|n| n != p)).collect();
+        // foo|Bar|_baz| HTML|Parser| v|2| x|
+        assert_eq!(right, [0, 3, 6, 10, 15, 21, 23, 24, 26]);
+        let left: Vec<usize> = std::iter::successors(Some(26), |p| Some(b.part_left_pos(*p)).filter(|n| n != p)).collect();
+        assert_eq!(left, [26, 25, 23, 22, 15, 11, 6, 3, 0]);
+        let mut b = Buffer::new("snake_case");
+        b.sel = Sel::at(10);
+        b.delete_part();
+        assert_eq!(b.text(), "snake");
+        b.delete_part();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn cursors_above_and_below_keep_their_column() {
+        let mut b = Buffer::new("abcdef\nab\nabcdef");
+        b.sel = Sel::at(5);
+        b.add_cursor_vertical(true);
+        b.add_cursor_vertical(true);
+        let at: Vec<_> = b.all_sels().iter().map(|s| b.pos_to_rc(s.head)).collect();
+        assert_eq!(at, [(0, 5), (1, 2), (2, 5)]);
+        b.add_cursor_vertical(true); // nothing below the last line
+        assert_eq!(b.all_sels().len(), 3);
+        b.add_cursor_vertical(false); // above the top one: none
+        assert_eq!(b.all_sels().len(), 3);
+        b.single_cursor();
+        b.goal_col = None;
+        b.sel = Sel::at(9); // end of "ab"
+        b.add_cursor_vertical(false);
+        assert_eq!((b.pos_to_rc(b.sel.head), b.all_sels().len()), ((0, 2), 2));
+    }
+
+    #[test]
+    fn selection_splits_into_one_cursor_per_line() {
+        let mut b = Buffer::new("one\ntwo\nthree\n");
+        b.sel = Sel { anchor: 1, head: 8 }; // "ne\ntwo\n"
+        b.split_selection_into_lines();
+        let at: Vec<_> = b.all_sels().iter().map(|s| b.pos_to_rc(s.head)).collect();
+        assert_eq!(at, [(0, 3), (1, 3)]);
     }
 }

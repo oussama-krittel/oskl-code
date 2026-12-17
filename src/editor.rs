@@ -26,6 +26,8 @@ pub use md_editor::{MdBold, MdItalic, toggle_focus};
 actions!(
     editor,
     [
+        MovePartLeft, MovePartRight, SelectPartLeft, SelectPartRight, DeletePartLeft,
+        AddCursorAbove, AddCursorBelow, SplitSelectionIntoLines, GrowSelection, ShrinkSelection,
         MoveLeft, MoveRight, MoveUp, MoveDown,
         SelectLeft, SelectRight, SelectUp, SelectDown,
         MoveWordLeft, MoveWordRight, SelectWordLeft, SelectWordRight,
@@ -62,6 +64,18 @@ pub fn bind_keys() {
         crate::keybindings::kb("alt-f", MoveWordRight, c),
         crate::keybindings::kb("alt-shift-left", SelectWordLeft, c),
         crate::keybindings::kb("alt-shift-right", SelectWordRight, c),
+        // The parts of a name (camelCase, snake_case); ⌃⌥ + a letter is an arrow, but not these arrow keys.
+        crate::keybindings::kb("ctrl-alt-left", MovePartLeft, c),
+        crate::keybindings::kb("ctrl-alt-right", MovePartRight, c),
+        crate::keybindings::kb("ctrl-alt-shift-left", SelectPartLeft, c),
+        crate::keybindings::kb("ctrl-alt-shift-right", SelectPartRight, c),
+        crate::keybindings::kb("ctrl-alt-backspace", DeletePartLeft, c),
+        // More cursors, one per line of a selection, and growing the selection by code structure.
+        crate::keybindings::kb("ctrl-shift-up", AddCursorAbove, c),
+        crate::keybindings::kb("ctrl-shift-down", AddCursorBelow, c),
+        crate::keybindings::kb("ctrl-shift-i", SplitSelectionIntoLines, c),
+        crate::keybindings::kb("ctrl-shift-cmd-right", GrowSelection, c),
+        crate::keybindings::kb("ctrl-shift-cmd-left", ShrinkSelection, c),
         crate::keybindings::kb("cmd-left", MoveLineStart, c),
         crate::keybindings::kb("cmd-right", MoveLineEnd, c),
         crate::keybindings::kb("home", MoveLineStart, c),
@@ -380,6 +394,10 @@ pub struct Editor {
     /// Where a ⌘D run started (the first selection and the scroll), to come back to once
     /// every occurrence is selected.
     occurrence_origin: Option<(Range<usize>, f32)>,
+    /// Grow selection (⌃⇧⌘→): the selections before each step, and what the last step left
+    /// (with the text it was made in), so shrinking only undoes steps that are still true.
+    grow: Vec<(Sel, Vec<Sel>)>,
+    grow_after: (u64, Sel, Vec<Sel>),
     /// The suggestion list under the cursor (tags, attributes, words, import paths).
     pub completion: Option<Completion>,
     /// The name or import path under the mouse while ⌘ is held (underlined, ⌘-click follows it).
@@ -479,6 +497,8 @@ impl Editor {
             scroll_y: 0.,
             autoscroll: None,
             occurrence_origin: None,
+            grow: Vec::new(),
+            grow_after: Default::default(),
             completion: None,
             link: None,
             link_memo: None,
@@ -1499,6 +1519,62 @@ impl Editor {
     }
 
     /// A cursor motion, applied to every cursor.
+    fn move_part_left(&mut self, _: &MovePartLeft, _: &mut Window, cx: &mut Context<Self>) { self.motion(cx, |b| b.move_part(false, false)) }
+    fn move_part_right(&mut self, _: &MovePartRight, _: &mut Window, cx: &mut Context<Self>) { self.motion(cx, |b| b.move_part(true, false)) }
+    fn select_part_left(&mut self, _: &SelectPartLeft, _: &mut Window, cx: &mut Context<Self>) { self.motion(cx, |b| b.move_part(false, true)) }
+    fn select_part_right(&mut self, _: &SelectPartRight, _: &mut Window, cx: &mut Context<Self>) { self.motion(cx, |b| b.move_part(true, true)) }
+    fn delete_part_left(&mut self, _: &DeletePartLeft, _: &mut Window, cx: &mut Context<Self>) { self.edit(cx, |b| b.delete_part()) }
+
+    fn add_cursor_above(&mut self, _: &AddCursorAbove, _: &mut Window, cx: &mut Context<Self>) {
+        self.buf.add_cursor_vertical(false);
+        self.after_move(cx);
+    }
+    fn add_cursor_below(&mut self, _: &AddCursorBelow, _: &mut Window, cx: &mut Context<Self>) {
+        self.buf.add_cursor_vertical(true);
+        self.after_move(cx);
+    }
+    fn split_selection_into_lines(&mut self, _: &SplitSelectionIntoLines, _: &mut Window, cx: &mut Context<Self>) {
+        self.buf.split_selection_into_lines();
+        self.after_move(cx);
+    }
+
+    fn grow_state(&self) -> (u64, Sel, Vec<Sel>) {
+        (self.buf.version(), self.buf.sel, self.buf.extra.clone())
+    }
+    fn grow_selection(&mut self, _: &GrowSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if self.grow_state() != self.grow_after {
+            self.grow.clear();
+        }
+        let before = (self.buf.sel, self.buf.extra.clone());
+        let lang = self.lang.or_else(|| self.path.as_deref().and_then(highlight::detect));
+        if crate::grow::grow(&mut self.buf, lang) {
+            self.grow.push(before);
+            self.grow_after = self.grow_state();
+            self.after_move(cx);
+        }
+    }
+    fn shrink_selection(&mut self, _: &ShrinkSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if self.grow_state() != self.grow_after {
+            self.grow.clear();
+        }
+        if let Some((sel, extra)) = self.grow.pop() {
+            (self.buf.sel, self.buf.extra) = (sel, extra);
+            self.grow_after = self.grow_state();
+            self.after_move(cx);
+        }
+    }
+
+    /// A text command (`:sort`, `:snake`…) on the lines or selections here.
+    pub fn text_command(&mut self, cmd: crate::textcmd::Cmd, cx: &mut Context<Self>) {
+        let version = self.buf.version();
+        if !self.read_only {
+            crate::textcmd::run(&mut self.buf, cmd);
+        }
+        if self.buf.version() != version {
+            self.after_edit(cx);
+        }
+    }
+
     fn motion(&mut self, cx: &mut Context<Self>, f: impl FnMut(&mut Buffer)) {
         self.buf.each_cursor(false, f);
         if !self.folds.is_empty() {
@@ -3969,6 +4045,16 @@ impl Render for Editor {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_action(cx.listener(Self::go_to_definition_action))
             .on_action(cx.listener(Self::show_hover))
+            .on_action(cx.listener(Self::move_part_left))
+            .on_action(cx.listener(Self::move_part_right))
+            .on_action(cx.listener(Self::select_part_left))
+            .on_action(cx.listener(Self::select_part_right))
+            .on_action(cx.listener(Self::delete_part_left))
+            .on_action(cx.listener(Self::add_cursor_above))
+            .on_action(cx.listener(Self::add_cursor_below))
+            .on_action(cx.listener(Self::split_selection_into_lines))
+            .on_action(cx.listener(Self::grow_selection))
+            .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::md_bold))
             .on_action(cx.listener(Self::md_italic))
             .on_action(cx.listener(Self::move_left))

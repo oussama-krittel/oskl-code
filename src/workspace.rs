@@ -574,6 +574,18 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("window-color", "Tint this window's title bar: window-color <#rrggbb or a name: blue, teal, green, amber, clay, rose, violet, gray> · off", true),
     ("zen", "Zen mode: hide everything but the editor (⌘K Z); again, or Esc, brings it back", false),
     ("focus", "Focus mode: dims all but the paragraph you write in, its line kept in the middle", false),
+    ("sort", "Sort lines (the selected ones, or the whole file)", false),
+    ("uniq", "Remove duplicate lines, keeping the first (selected lines, or the whole file)", false),
+    ("reverse", "Reverse lines (the selected ones, or the whole file)", false),
+    ("join", "Join lines into one (the selected ones, or the whole file)", false),
+    ("trim", "Trim trailing spaces (selected lines, or the whole file)", false),
+    ("upper", "UPPER CASE (each selection, or the word under each cursor)", false),
+    ("lower", "lower case (each selection, or the word under each cursor)", false),
+    ("title", "Title Case (each selection, or the word under each cursor)", false),
+    ("camel", "camelCase (each selection, or the word under each cursor)", false),
+    ("snake", "snake_case (each selection, or the word under each cursor)", false),
+    ("kebab", "kebab-case (each selection, or the word under each cursor)", false),
+    ("pascal", "PascalCase (each selection, or the word under each cursor)", false),
     ("export-html", "Export the Markdown page in front as one HTML file (styles, pictures and diagrams inside)", false),
     ("export-pdf", "Export the Markdown page in front as a PDF (A4)", false),
     ("buffers", "Files open in this pane (⌘E)", false),
@@ -5212,6 +5224,13 @@ impl Workspace {
                 "in" | "+" => self.zoom(1., cx),
                 "out" | "-" => self.zoom(-1., cx),
                 _ => self.zoom(0., cx),
+            },
+            c if crate::textcmd::parse(c).is_some() => match (self.active_editor(), crate::textcmd::parse(c)) {
+                (Some(ed), Some(cmd)) => {
+                    ed.update(cx, |ed, cx| ed.text_command(cmd, cx));
+                    window.focus(&ed.read(cx).focus_target(cx), cx);
+                }
+                _ => self.flash("Open a file to change its text".into(), true, cx),
             },
             "keys" | "help" => {
                 self.show_keys(cx);

@@ -582,6 +582,29 @@ fn inline(c: &[char], from: usize, m: &MdColors) -> Vec<(Range<usize>, u8)> {
     out
 }
 
+/// The tree-sitter grammar a language is read with (None: read by a lexer, or no grammar).
+pub fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
+    Some(match lang {
+        Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+        Lang::Json => tree_sitter_json::LANGUAGE.into(),
+        Lang::Css => tree_sitter_css::LANGUAGE.into(),
+        Lang::Html => tree_sitter_html::LANGUAGE.into(),
+        Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
+        Lang::Python => tree_sitter_python::LANGUAGE.into(),
+        Lang::Go => tree_sitter_go::LANGUAGE.into(),
+        Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
+        Lang::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+        Lang::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
+        Lang::Terraform => tree_sitter_hcl::LANGUAGE.into(),
+        Lang::Java => tree_sitter_java::LANGUAGE.into(),
+        Lang::C => tree_sitter_c::LANGUAGE.into(),
+        Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql | Lang::Markdown => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
