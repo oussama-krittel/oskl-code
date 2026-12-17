@@ -19,11 +19,52 @@ pub struct Settings {
     /// Diffs show both versions in one column instead of side by side.
     pub diff_inline: bool,
     pub recent_folders: Vec<PathBuf>,
+    /// How Markdown files open (a file's own choice, made with its switch, comes first).
+    pub md_open: MdMode,
+    /// With Markdown opening as Code, the eye (⇧⌘V) shows the page beside the text instead of in its place.
+    pub md_eye_beside: bool,
+}
+
+/// How a Markdown file shows: its text, rendered in its place, or rendered beside its text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MdMode {
+    #[default]
+    Code,
+    Preview,
+    Beside,
+}
+
+impl MdMode {
+    pub const ALL: [MdMode; 3] = [MdMode::Code, MdMode::Preview, MdMode::Beside];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            MdMode::Code => "code",
+            MdMode::Preview => "preview",
+            MdMode::Beside => "beside",
+        }
+    }
+
+    pub fn from_id(s: &str) -> MdMode {
+        match s {
+            "preview" => MdMode::Preview,
+            "beside" => MdMode::Beside,
+            _ => MdMode::Code,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MdMode::Code => "Code",
+            MdMode::Preview => "Preview",
+            MdMode::Beside => "Beside",
+        }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { sidebar_right: false, font_size: 12., blame_default: false, autosave: true, checks: true, format_on_save: true, word_wrap: false, minimap: true, diff_changes_only: false, diff_inline: false, recent_folders: Vec::new() }
+        Self { sidebar_right: false, font_size: 12., blame_default: false, autosave: true, checks: true, format_on_save: true, word_wrap: false, minimap: true, diff_changes_only: false, diff_inline: false, recent_folders: Vec::new(), md_open: MdMode::Code, md_eye_beside: false }
     }
 }
 
@@ -60,6 +101,8 @@ impl Settings {
                 "theme" => crate::theme::set(crate::theme::Theme::from_id(v)),
                 "ui_zoom" => crate::ui::set_scale(v.parse::<f32>().unwrap_or(1.).clamp(UI_ZOOM_MIN, UI_ZOOM_MAX)),
                 "recent" => s.recent_folders.push(PathBuf::from(v)),
+                "mdopen" => s.md_open = MdMode::from_id(v),
+                "mdeye" => s.md_eye_beside = v == "beside",
                 _ => {}
             }
         }
@@ -76,7 +119,7 @@ impl Settings {
             std::fs::create_dir_all(dir).ok();
         }
         let mut out = format!(
-            "v = 2\nsidebar = {}\nfont_size = {}\nblame = {}\nautosave = {}\nchecks = {}\nformatonsave = {}\nwrap = {}\nminimap = {}\nchangesonly = {}\ndiffinline = {}\ntheme = {}\nui_zoom = {:.2}\n",
+            "v = 2\nsidebar = {}\nfont_size = {}\nblame = {}\nautosave = {}\nchecks = {}\nformatonsave = {}\nwrap = {}\nminimap = {}\nchangesonly = {}\ndiffinline = {}\nmdopen = {}\nmdeye = {}\ntheme = {}\nui_zoom = {:.2}\n",
             if self.sidebar_right { "right" } else { "left" },
             self.font_size,
             if self.blame_default { "on" } else { "off" },
@@ -87,6 +130,8 @@ impl Settings {
             if self.minimap { "on" } else { "off" },
             if self.diff_changes_only { "on" } else { "off" },
             if self.diff_inline { "on" } else { "off" },
+            self.md_open.id(),
+            if self.md_eye_beside { "beside" } else { "place" },
             crate::theme::current().id(),
             crate::ui::scale(),
         );

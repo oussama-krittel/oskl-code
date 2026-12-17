@@ -38,6 +38,9 @@ mod code_nav;
 // Markdown pages: focus mode, export as HTML or PDF, pictures dropped on a page.
 #[path = "ws_markdown.rs"]
 mod ws_markdown;
+// How Markdown files show: text, rendered in place, or beside (Settings, and a switch per file).
+#[path = "ws_md_modes.rs"]
+mod ws_md_modes;
 
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
@@ -2855,7 +2858,8 @@ impl Workspace {
             self.add_tab(TabKind::Editor(editor.clone()), sub, preview, window, cx);
             self.push_diagnostics(cx);
             self.check_file(path.clone(), cx);
-            self.check_data_file(editor, Duration::ZERO, cx);
+            self.check_data_file(editor.clone(), Duration::ZERO, cx);
+            self.md_open_as(editor, window, cx);
         }
         if let (Some(line), Some(ed)) = (line, self.active_editor()) {
             ed.update(cx, |ed, cx| ed.go_to(line.saturating_sub(1), 0, cx));
@@ -2871,13 +2875,22 @@ impl Workspace {
                 let Some(path) = e.read(cx).path.clone().filter(|p| preview::has_preview(p)) else {
                     return self.flash("Preview is for Markdown and SVG files".into(), false, cx);
                 };
+                // Settings can make it beside the text (and close it again).
+                if self.md_eye_beside(&e, window, cx) {
+                    return;
+                }
                 self.open_preview(path, Some(e), false, false, window, cx);
             }
             TabKind::Preview(v) => {
+                // The text opens where the page was being read.
+                let line = (v.read(cx).kind == preview::Kind::Markdown).then(|| v.read(cx).top_line());
                 if let Some(src) = v.read(cx).source.clone()
                     && let Some(i) = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Editor(e) if *e == src))
                 {
                     self.activate(i, window, cx);
+                    if let Some(line) = line {
+                        src.update(cx, |ed, cx| ed.go_to(line, 0, cx));
+                    }
                 }
             }
             _ => {}
@@ -4083,6 +4096,8 @@ impl Workspace {
                     .child(side_choice("sidebar-right", "Right", right, cx)),
             )
             .child(div().px(px(14.)).pt(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child("⌘K ⌘B"))
+            .child(section("Markdown"))
+            .child(self.render_md_settings(cx))
             .child(section("Shortcuts"))
             .child(
                 div()

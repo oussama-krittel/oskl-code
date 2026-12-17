@@ -379,11 +379,6 @@ impl PreviewView {
         }
     }
 
-    /// The headings of the page's text (⌘⇧O).
-    pub fn symbols(&self, cx: &App) -> Arc<Vec<crate::symbols::Symbol>> {
-        Arc::new(crate::symbols::of(&self.path, &self.text(cx)))
-    }
-
     /// A click on a task's box: ticks or unticks it in the text, at the line it's on.
     fn toggle_task(&mut self, line: usize, done: bool, window: &mut Window, cx: &mut Context<Self>) {
         let said = |cx: &mut Context<Self>, req: Request| cx.emit(req);

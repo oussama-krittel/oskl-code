@@ -112,13 +112,6 @@ impl Selection {
         (a != h).then(|| if a <= h { (a, h) } else { (h, a) })
     }
 
-    /// The lines the selection covers, by the first number of each piece's place: the last one is
-    /// left out when the selection ends at its very start.
-    pub fn lines(&self) -> Option<Range<u64>> {
-        let (a, b) = Self::range(&self.0.borrow())?;
-        Some(a.0.0..if b.1 == 0 && b.0.0 > a.0.0 { b.0.0 } else { b.0.0 + 1 })
-    }
-
     /// A drag past the top or bottom of the rows (which then scroll): the selection follows to the
     /// nearest line in view.
     pub fn drag_to(&self, pos: Point<Pixels>, window: &mut Window) {

@@ -121,7 +121,10 @@ fn breadcrumb_shows_the_path_and_the_files_actions(cx: &mut TestAppContext) {
     assert!(!shown(cx, "crumb-changes-0") && shown(cx, "crumb-preview-0"));
     click(cx, "crumb-preview-0");
     assert!(ws.read_with(cx, |ws, _| matches!(ws.tabs[ws.active.unwrap()].kind, TabKind::Preview(_))));
-    assert!(!shown(cx, "crumb-0"), "a preview has no breadcrumb");
+    // A rendered Markdown page has its bar: the switch, whose Code goes back to the text.
+    assert!(shown(cx, "crumb-0") && shown(cx, "md-mode-code-0") && !shown(cx, "crumb-blame-0"));
+    click(cx, "md-mode-code-0");
+    assert!(ws.read_with(cx, |ws, _| matches!(ws.tabs[ws.active.unwrap()].kind, TabKind::Editor(_))));
 }
 
 #[gpui::test]

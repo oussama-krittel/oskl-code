@@ -548,7 +548,16 @@ impl Workspace {
     /// Under a file's tabs: where it is, and what can be done with it.
     pub(super) fn render_breadcrumb(&self, id: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ix = self.pane(id)?.active.and_then(|t| self.tab_ix(t))?;
+        // A rendered Markdown page: its name and the switch back to its text.
+        if let TabKind::Preview(v) = &self.tabs[ix].kind
+            && v.read(cx).kind == preview::Kind::Markdown
+            && v.read(cx).rev.is_none()
+        {
+            let path = v.read(cx).path.clone();
+            return Some(self.md_page_crumb(id, &path, cx));
+        }
         let TabKind::Editor(e) = &self.tabs[ix].kind else { return None };
+        let md_shown = e.read(cx).path.as_deref().is_some_and(preview::is_markdown).then(|| self.md_mode_shown(e, cx));
         let (path, blame, symbol) = {
             let e = e.read(cx);
             // The function or type the cursor is in (and what holds it).
@@ -571,7 +580,7 @@ impl Workspace {
 
         // shortcut: the room for the path is estimated by character count, not measured; upgrade if the cut shows.
         let pane_w = self.pane_bounds.borrow().get(&id).map(|b| b.size.width / gpui::px(1.) / ui::scale()).unwrap_or(f32::MAX);
-        let actions_w = 4. * 26. + if changed { 80. } else { 0. } + if can_preview { 26. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
+        let actions_w = 4. * 26. + if changed { 80. } else { 0. } + if can_preview { 26. } else { 0. } + if md_shown.is_some() { 150. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
         let fits = ((pane_w - actions_w - 30.) / 6.8).max(8.);
         let cost = |from: usize| segs[from..].iter().map(|s| s.chars().count() + 3).sum::<usize>() as f32;
         let mut from = 0;
@@ -683,11 +692,13 @@ impl Workspace {
                     )
                 })
                 .when(can_preview, |d| {
-                    d.child(action("crumb-preview", "eye", "Preview in place (⇧⌘V); ⌃⌘V opens it beside", false).on_click(cx.listener(move |ws, _, w, cx| {
+                    let tip = if md_shown.is_some() && self.settings.md_eye_beside { "Preview beside (⇧⌘V); again closes it" } else { "Preview in place (⇧⌘V); ⌃⌘V opens it beside" };
+                    d.child(action("crumb-preview", "eye", tip, false).on_click(cx.listener(move |ws, _, w, cx| {
                         ws.set_focused_pane(id);
                         ws.toggle_preview(&TogglePreview, w, cx);
                     })))
                 })
+                .when_some(md_shown, |d, shown| d.child(self.md_switch(id, &path, shown, cx)))
                 .child(action("crumb-history", "history", "This file's history", false).on_click(cx.listener(move |ws, _, w, cx| {
                     ws.handle_request(&Request::FileHistory(history_path.clone()), w, cx);
                 })))

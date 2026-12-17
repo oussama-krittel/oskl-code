@@ -260,16 +260,6 @@ impl PreviewView {
         cx.notify();
     }
 
-    /// How far down the page is, at its normal size.
-    pub fn page_y(&self) -> f32 {
-        -self.scroll.offset().y / gpui::px(1.) / self.zoom
-    }
-
-    /// Goes back to where it was read, once it's drawn.
-    pub fn restore_y(&mut self, y: f32) {
-        self.scroll.set_offset(point(gpui::px(0.), gpui::px(-y * self.zoom)));
-    }
-
     /// How far the page scrolls each way, and how far it can (tests).
     #[cfg(test)]
     pub fn page_scroll(&self) -> (Point<Pixels>, Point<Pixels>) {
