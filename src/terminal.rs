@@ -17,8 +17,10 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::prelude::*;
 use gpui::*;
 use std::borrow::Cow;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 #[derive(Clone)]
 struct Listener(UnboundedSender<TermEvent>);
@@ -70,9 +72,21 @@ pub struct TerminalView {
     pub cwd: PathBuf,
     pub exited: bool,
     pub font_size: f32,
+    /// The shell's process, to ask which folder it is in; and whether it set the title itself.
+    pid: u32,
+    named: bool,
+    cwd_task: Option<Task<()>>,
+    /// ⌘F: what's looked for, where it's found (a grid line, the columns) and the match shown.
+    find: Option<regex::Regex>,
+    hits: Vec<(i32, Range<usize>)>,
+    hit: Option<usize>,
     scroll_acc: f32,
     selecting: bool,
     geometry: Option<Geometry>,
+    /// ⌘ held and where the pointer is, and the link under it (display row, columns): underlined.
+    cmd_held: bool,
+    mouse: Option<Point<Pixels>>,
+    link: Option<(usize, Range<usize>)>,
     _events: Task<()>,
 }
 
@@ -84,6 +98,7 @@ pub struct Started {
     sender: EventLoopSender,
     events: futures::channel::mpsc::UnboundedReceiver<TermEvent>,
     size: Size,
+    pid: u32,
 }
 
 /// Starts the user's login shell in `cwd`.
@@ -102,15 +117,16 @@ pub fn start(cwd: &std::path::Path) -> anyhow::Result<Started> {
     };
     let window_size = WindowSize { num_lines: size.rows as u16, num_cols: size.cols as u16, cell_width: 8, cell_height: 16 };
     let pty = tty::new(&options, window_size, 0)?;
+    let pid = pty.child().id();
     let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
     let sender = event_loop.channel();
     let _io = event_loop.spawn();
-    Ok(Started { term, sender, events: rx, size })
+    Ok(Started { term, sender, events: rx, size, pid })
 }
 
 impl TerminalView {
     pub fn new(started: Started, cwd: PathBuf, font_size: f32, cx: &mut Context<Self>) -> Self {
-        let Started { term, sender, events: mut rx, size } = started;
+        let Started { term, sender, events: mut rx, size, pid } = started;
         let events = cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
                 // Coalesce bursts of output into one repaint.
@@ -142,9 +158,18 @@ impl TerminalView {
             cwd,
             exited: false,
             font_size,
+            pid,
+            named: false,
+            cwd_task: None,
+            find: None,
+            hits: Vec::new(),
+            hit: None,
             scroll_acc: 0.,
             selecting: false,
             geometry: None,
+            cmd_held: false,
+            mouse: None,
+            link: None,
             _events: events,
         }
     }
@@ -169,8 +194,10 @@ impl TerminalView {
         match ev {
             TermEvent::Title(t) => {
                 self.title = t;
+                self.named = true;
                 cx.emit(TerminalEvent::Title);
             }
+            TermEvent::Wakeup => self.watch_cwd(cx),
             TermEvent::ResetTitle => {}
             TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
             TermEvent::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
@@ -193,6 +220,91 @@ impl TerminalView {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The tab's name: what the shell titled itself, else the shell and the folder it's in.
+    pub fn label(&self) -> String {
+        match self.cwd.file_name() {
+            Some(dir) if !self.named => format!("{} · {}", self.title, dir.to_string_lossy()),
+            _ => self.title.clone(),
+        }
+    }
+
+    /// The shell may have gone to another folder (`cd`): its process is asked once its output has
+    /// stopped for a moment (an escape sequence for it, OSC 7, isn't passed on by the emulator).
+    fn watch_cwd(&mut self, cx: &mut Context<Self>) {
+        let pid = self.pid;
+        self.cwd_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let Some(now) = process_cwd(pid) else { return };
+            this.update(cx, |view, cx| {
+                if view.cwd != now {
+                    view.cwd = now;
+                    cx.emit(TerminalEvent::Title);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// ⌘F: marks what matches in the screen and its history, shows the last one. How many, and which.
+    pub fn set_find(&mut self, re: Option<regex::Regex>, cx: &mut Context<Self>) -> (usize, Option<usize>) {
+        self.find = re;
+        self.collect_hits();
+        self.hit = self.hits.len().checked_sub(1);
+        if let Some(h) = self.hit {
+            self.show_hit(h);
+        }
+        cx.notify();
+        (self.hits.len(), self.hit)
+    }
+
+    /// The next match down (the one above when not `forward`), wrapping around.
+    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) -> Option<usize> {
+        // New output may have come since.
+        self.collect_hits();
+        let n = self.hits.len();
+        if n == 0 {
+            return None;
+        }
+        let next = match self.hit.filter(|h| *h < n) {
+            Some(h) if forward => (h + 1) % n,
+            Some(h) => (h + n - 1) % n,
+            None => n - 1,
+        };
+        self.hit = Some(next);
+        self.show_hit(next);
+        cx.notify();
+        self.hit
+    }
+
+    fn collect_hits(&mut self) {
+        self.hits.clear();
+        let Some(re) = &self.find else { return };
+        let term = self.term.lock();
+        let grid = term.grid();
+        for line in grid.topmost_line().0..=grid.bottommost_line().0 {
+            // One char per cell, so a char's place in the text is its column.
+            let text: String = (0..grid.columns()).map(|c| if grid[Line(line)][Column(c)].c == '\0' { ' ' } else { grid[Line(line)][Column(c)].c }).collect();
+            for m in re.find_iter(&text).filter(|m| !m.is_empty()) {
+                self.hits.push((line, text[..m.start()].chars().count()..text[..m.end()].chars().count()));
+            }
+            if self.hits.len() >= 10_000 {
+                break;
+            }
+        }
+        self.hit = self.hit.filter(|h| *h < self.hits.len());
+    }
+
+    /// Scrolls so the match is on screen, in the middle when it wasn't.
+    fn show_hit(&mut self, hit: usize) {
+        let Some((line, _)) = self.hits.get(hit) else { return };
+        let mut term = self.term.lock();
+        let (offset, rows) = (term.grid().display_offset() as i32, self.size.rows as i32);
+        if !(0..rows).contains(&(line + offset)) {
+            term.scroll_display(Scroll::Delta((rows / 2 - line).max(0) - offset));
         }
     }
 
@@ -308,10 +420,20 @@ impl TerminalView {
         let Some((col, row)) = self.grid_point(ev.position) else { return };
         let mode = *self.term.lock().mode();
         if ev.modifiers.platform {
-            // ⌘-click opens file:line references printed in the terminal.
-            if let Some((path, line, _)) = self.location_at(col, row) {
-                let path = if PathBuf::from(&path).is_absolute() { PathBuf::from(path) } else { self.cwd.join(path) };
-                cx.emit(Request::OpenFile { path, line: Some(line), preview: false });
+            // ⌘-click opens web addresses and file:line references printed in the terminal.
+            match self.link_at(col, row).map(|(l, _)| l) {
+                Some(Link::Url(url)) => cx.open_url(&url),
+                Some(Link::File(path, line)) => {
+                    let path = if PathBuf::from(&path).is_absolute() { PathBuf::from(path) } else { self.cwd.join(path) };
+                    cx.emit(Request::OpenFile { path, line: Some(line), preview: false });
+                }
+                Some(Link::Commit(sha)) => {
+                    let known = std::process::Command::new(crate::git::program()).arg("-C").arg(&self.cwd).args(["cat-file", "-e", &format!("{sha}^{{commit}}")]).status().is_ok_and(|s| s.success());
+                    if known {
+                        cx.emit(Request::OpenCommit(sha));
+                    }
+                }
+                None => {}
             }
             return;
         }
@@ -330,7 +452,24 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Finds the link under the pointer while ⌘ is held (it's what a ⌘-click would open).
+    fn update_link(&mut self, cx: &mut Context<Self>) {
+        let link = self.mouse.filter(|_| self.cmd_held).and_then(|p| self.grid_point(p)).and_then(|(col, row)| self.link_at(col, row).map(|(_, cols)| (row, cols)));
+        if link != self.link {
+            self.link = link;
+            cx.notify();
+        }
+    }
+
+    fn modifiers_changed(&mut self, ev: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.cmd_held = ev.modifiers.platform;
+        self.update_link(cx);
+    }
+
     fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.mouse = Some(ev.position);
+        self.cmd_held = ev.modifiers.platform;
+        self.update_link(cx);
         if !ev.dragging() {
             self.selecting = false;
             return;
@@ -397,28 +536,88 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn location_at(&self, col: usize, row: usize) -> Option<(String, usize, usize)> {
+    /// The link under a cell and the columns it spans.
+    fn link_at(&self, col: usize, row: usize) -> Option<(Link, Range<usize>)> {
         let term = self.term.lock();
         let offset = term.grid().display_offset() as i32;
         let line = Line(row as i32 - offset);
         let text: String = (0..self.size.cols).map(|c| term.grid()[line][Column(c)].c).collect();
-        // Find the whitespace-separated token under the click and parse it.
-        let chars: Vec<char> = text.chars().collect();
-        let col = col.min(chars.len().saturating_sub(1));
-        let mut start = col;
-        while start > 0 && !chars[start - 1].is_whitespace() {
-            start -= 1;
-        }
-        let mut end = col;
-        while end < chars.len() && !chars[end].is_whitespace() {
-            end += 1;
-        }
-        let token: String = chars[start..end].iter().collect();
-        util::parse_location(&token).or_else(|| {
-            let t = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '.' && c != '_' && c != '-');
-            self.cwd.join(t).is_file().then(|| (t.to_string(), 1, 1))
-        })
+        link_in_line(&text, col, &self.cwd)
     }
+}
+
+/// The link at column `col` of a printed line, and the columns of the word it is in (the
+/// whitespace-separated token under the pointer). A bare existing file name counts, relative to `cwd`.
+fn link_in_line(text: &str, col: usize, cwd: &std::path::Path) -> Option<(Link, Range<usize>)> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.get(col).is_none_or(|c| c.is_whitespace()) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let mut end = col;
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    let token: String = chars[start..end].iter().collect();
+    link_in(&token)
+        .or_else(|| {
+            let t = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '.' && c != '_' && c != '-');
+            cwd.join(t).is_file().then(|| Link::File(t.to_string(), 1))
+        })
+        .map(|l| (l, start..end))
+}
+
+/// What a click on printed text opens.
+#[derive(Debug, PartialEq)]
+enum Link {
+    Url(String),
+    File(String, usize),
+    /// A word shaped like a commit hash (checked against the repository on click).
+    Commit(String),
+}
+
+/// What a word of terminal output points to: a web address (http or https only), or a file
+/// with the line it names (`src/a.rs:12:5`).
+fn link_in(token: &str) -> Option<Link> {
+    // Punctuation around a word isn't part of it: (https://x.dev/a), <https://x.dev>, "…".
+    let url = token.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | '"' | '\'' | ',' | ';' | '.' | ':' | '!' | '?'));
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return (url.len() > "https://".len()).then(|| Link::Url(url.to_string()));
+    }
+    util::parse_location(token).map(|(path, line, _)| Link::File(path, line)).or_else(|| {
+        let word = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        util::sha_like(word).then(|| Link::Commit(word.to_string()))
+    })
+}
+
+/// The folder a process is in now. Asked of macOS directly (`proc_pidinfo`), never `lsof`.
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+    }
+    // PROC_PIDVNODEPATHINFO fills a `proc_vnodepathinfo`: the current folder's vnode info (152
+    // bytes) and path (1024), then the root folder's.
+    const FLAVOR: i32 = 9;
+    const SIZE: usize = 2352;
+    const PATH_AT: usize = 152;
+    let mut buf = [0u8; SIZE];
+    let got = unsafe { proc_pidinfo(pid as i32, FLAVOR, 0, buf.as_mut_ptr().cast(), SIZE as i32) };
+    if got < (PATH_AT + 1) as i32 {
+        return None;
+    }
+    let path = &buf[PATH_AT..PATH_AT + 1024];
+    let end = path.iter().position(|b| *b == 0).filter(|e| *e > 0)?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&path[..end])))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_cwd(_: u32) -> Option<PathBuf> {
+    None
 }
 
 impl Drop for TerminalView {
@@ -694,7 +893,7 @@ impl Element for TerminalElement {
 impl TerminalView {
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> TermPaint {
         let font_size = px(self.font_size);
-        let mono = font(theme::MONO_FONT);
+        let mono = theme::mono();
         let probe = window.text_system().shape_line(
             "0".repeat(20).into(),
             font_size,
@@ -769,7 +968,7 @@ impl TerminalView {
             }
             let bold = cell.flags.contains(Flags::BOLD);
             let italic = cell.flags.contains(Flags::ITALIC);
-            let underline = cell.flags.intersects(Flags::ALL_UNDERLINES);
+            let underline = cell.flags.intersects(Flags::ALL_UNDERLINES) || self.link.as_ref().is_some_and(|(r, cols)| *r == row && cols.contains(&col));
             let runs = &mut rows_runs[row];
             match runs.last_mut() {
                 Some(r) if r.fg == fg && r.bold == bold && r.italic == italic && r.underline == underline && r.col + r.text.chars().count() == col && width == 1. => {
@@ -779,6 +978,15 @@ impl TerminalView {
             }
         }
 
+        // ⌘F matches (the one shown stronger).
+        for (i, (line, cols)) in self.hits.iter().enumerate() {
+            let row = line + offset;
+            if row < 0 || row as usize >= rows {
+                continue;
+            }
+            let b = Bounds::new(point(origin.x + px(cols.start as f32 * cell_w), origin.y + px(row as f32 * line_h)), size(px(cols.len() as f32 * cell_w), px(line_h)));
+            quads.push(if self.hit == Some(i) { fill(b, theme::warning().opacity(0.4)).border_widths(px(1.)).border_color(theme::warning()) } else { fill(b, theme::find_match()) });
+        }
         let mut cursor_quad = None;
         let cursor_row = cursor.point.line.0 + offset;
         if show_cursor && cursor_row >= 0 && (cursor_row as usize) < rows && cursor.shape != CursorShape::Hidden {
@@ -832,8 +1040,9 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .track_focus(&self.focus)
             .size_full()
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.link.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -845,8 +1054,49 @@ impl Render for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{TermMode, key_bytes};
+    use super::{Link, TermMode, key_bytes, link_in, link_in_line};
     use gpui::{Keystroke, Modifiers};
+
+    #[test]
+    fn printed_addresses_and_locations_are_links() {
+        let url = |s: &str| Some(Link::Url(s.to_string()));
+        assert_eq!(link_in("https://x.dev/a?b=1"), url("https://x.dev/a?b=1"));
+        assert_eq!(link_in("(http://localhost:3000/)."), url("http://localhost:3000/"));
+        assert_eq!(link_in("<https://x.dev>,"), url("https://x.dev"));
+        assert_eq!(link_in("ftp://x.dev"), None, "only http and https open");
+        assert_eq!(link_in("javascript:alert(1)"), None);
+        assert_eq!(link_in("https://"), None);
+        assert_eq!(link_in("src/main.rs:12:5"), Some(Link::File("src/main.rs".into(), 12)));
+        assert_eq!(link_in("(./a.ts:7)"), Some(Link::File("./a.ts".into(), 7)));
+        assert_eq!(link_in("a6f5d9f:"), Some(Link::Commit("a6f5d9f".into())));
+        assert_eq!(link_in("release"), None);
+        assert_eq!(link_in("plain"), None);
+    }
+
+    #[test]
+    fn the_link_under_a_column_is_found_with_the_columns_it_spans() {
+        let cwd = std::path::Path::new("/nonexistent");
+        let line = "see (https://x.dev/a) and src/main.rs:12:5 ok";
+        assert_eq!(link_in_line(line, 8, cwd), Some((Link::Url("https://x.dev/a".into()), 4..21)));
+        assert_eq!(link_in_line(line, 4, cwd).map(|(_, c)| c), Some(4..21), "the first column counts");
+        assert_eq!(link_in_line(line, 30, cwd), Some((Link::File("src/main.rs".into(), 12), 26..42)));
+        assert_eq!(link_in_line(line, 3, cwd), None, "a space is no link");
+        assert_eq!(link_in_line(line, 0, cwd), None, "a plain word");
+        assert_eq!(link_in_line(line, 500, cwd), None, "past the end of the line");
+        let dir = std::env::temp_dir().join(format!("oskl-term-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.md"), "").unwrap();
+        assert_eq!(link_in_line("open notes.md now", 7, &dir), Some((Link::File("notes.md".into(), 1), 5..13)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_shells_folder_is_read_from_its_process() {
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(super::process_cwd(std::process::id()).and_then(|p| p.canonicalize().ok()), Some(here));
+        assert_eq!(super::process_cwd(u32::MAX - 1), None);
+    }
 
     fn ks(key: &str, m: Modifiers, ch: Option<&str>) -> Keystroke {
         Keystroke { modifiers: m, key: key.into(), key_char: ch.map(String::from) }

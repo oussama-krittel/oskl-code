@@ -93,6 +93,15 @@ pub fn base64(bytes: &[u8]) -> String {
     crate::api::send::base64(bytes)
 }
 
+/// A word that could be a commit hash: 7–40 hex digits with both a digit and a letter
+/// (so "decade" and "1234567" don't count). Whether the repository has it is checked on use.
+pub fn sha_like(word: &str) -> bool {
+    (7..=40).contains(&word.len())
+        && word.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        && word.chars().any(|c| c.is_ascii_digit())
+        && word.chars().any(|c| c.is_ascii_alphabetic())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

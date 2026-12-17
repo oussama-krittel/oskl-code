@@ -309,3 +309,14 @@ fn closed_tabs_are_saved_with_the_session_for_reopening_after_a_restart(cx: &mut
     cx2.run_until_parked();
     assert!(ws2.read_with(cx2, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone()).is_some_and(|p| p.ends_with("a.txt"))));
 }
+
+#[gpui::test]
+fn cmd_f_in_a_terminal_searches_the_terminal(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    cx.simulate_keystrokes("cmd-t");
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| matches!(ws.active.map(|a| &ws.tabs[a].kind), Some(TabKind::Terminal(_)))), "a terminal in front");
+    cx.simulate_keystrokes("cmd-f");
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| matches!(ws.find_on, Some((_, super::FindOn::Terminal(_))))), "the find bar searches the terminal");
+}

@@ -36,6 +36,8 @@ pub enum ReadOnly {
     Diff(WeakEntity<crate::diff_view::DiffView>),
     /// A rendered Markdown page.
     Page(WeakEntity<crate::preview::PreviewView>),
+    /// A terminal's screen and history.
+    Terminal(WeakEntity<crate::terminal::TerminalView>),
 }
 
 impl ReadOnly {
@@ -44,6 +46,7 @@ impl ReadOnly {
         match self {
             ReadOnly::Diff(d) => d.update(cx, |d, cx| d.set_find(re, cx)),
             ReadOnly::Page(p) => p.update(cx, |p, cx| p.set_find(re, cx)),
+            ReadOnly::Terminal(t) => t.update(cx, |t, cx| t.set_find(re, cx)),
         }
         .unwrap_or_default()
     }
@@ -52,6 +55,7 @@ impl ReadOnly {
         match self {
             ReadOnly::Diff(d) => d.update(cx, |d, cx| d.find_step(forward, cx)),
             ReadOnly::Page(p) => p.update(cx, |p, cx| p.find_step(forward, cx)),
+            ReadOnly::Terminal(t) => t.update(cx, |t, cx| t.find_step(forward, cx)),
         }
         .ok()
         .flatten()

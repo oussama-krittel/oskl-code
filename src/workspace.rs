@@ -295,6 +295,7 @@ enum FindOn {
     Diff(WeakEntity<DiffView>),
     /// A rendered Markdown page.
     Page(WeakEntity<PreviewView>),
+    Terminal(WeakEntity<crate::terminal::TerminalView>),
 }
 
 impl FindOn {
@@ -303,6 +304,7 @@ impl FindOn {
             FindOn::Editor(e) => e.entity_id(),
             FindOn::Diff(d) => d.entity_id(),
             FindOn::Page(p) => p.entity_id(),
+            FindOn::Terminal(t) => t.entity_id(),
         }
     }
 }
@@ -3563,7 +3565,7 @@ impl Workspace {
             }
             TabKind::Terminal(t) => {
                 let t = t.read(cx);
-                (format!("$ {}", t.title), String::new(), false)
+                (format!("$ {}", t.label()), String::new(), false)
             }
             TabKind::Preview(v) => {
                 let v = v.read(cx);
@@ -4682,10 +4684,15 @@ impl Workspace {
             TabKind::Preview(p) if p.read(cx).kind == preview::Kind::Markdown => Some(p.downgrade()),
             _ => None,
         });
-        let target = match (page, diff, self.active_editor()) {
-            (Some(p), ..) => FindOn::Page(p),
-            (_, Some(d), _) => FindOn::Diff(d.downgrade()),
-            (_, None, Some(ed)) => FindOn::Editor(ed.downgrade()),
+        let term = self.active.and_then(|ix| match &self.tabs[ix].kind {
+            TabKind::Terminal(t) => Some(t.downgrade()),
+            _ => None,
+        });
+        let target = match (term, page, diff, self.active_editor()) {
+            (Some(t), ..) => FindOn::Terminal(t),
+            (_, Some(p), ..) => FindOn::Page(p),
+            (_, _, Some(d), _) => FindOn::Diff(d.downgrade()),
+            (_, _, None, Some(ed)) => FindOn::Editor(ed.downgrade()),
             _ => return self.flash("Open a file to search in it".into(), true, cx),
         };
         if self.cmd_mode.is_some() {
@@ -4707,6 +4714,7 @@ impl Workspace {
                 }
             }
             FindOn::Page(p) => self.find.update(cx, |f, cx| f.open_read_only(crate::findbar::ReadOnly::Page(p), window, cx)),
+            FindOn::Terminal(t) => self.find.update(cx, |f, cx| f.open_read_only(crate::findbar::ReadOnly::Terminal(t), window, cx)),
         }
         cx.notify();
     }
@@ -4730,6 +4738,11 @@ impl Workspace {
                     window.focus(&p.read(cx).focus_target(cx), cx);
                 }
             }
+            FindOn::Terminal(t) => {
+                if let Some(t) = t.upgrade() {
+                    window.focus(&t.read(cx).focus_target(cx), cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -4742,6 +4755,7 @@ impl Workspace {
         let ok = match (&self.tabs[active].kind, on) {
             (TabKind::Diff(d), FindOn::Diff(w)) => d.entity_id() == w.entity_id(),
             (TabKind::Preview(p), FindOn::Page(w)) => p.entity_id() == w.entity_id(),
+            (TabKind::Terminal(t), FindOn::Terminal(w)) => t.entity_id() == w.entity_id(),
             (TabKind::Editor(e), FindOn::Editor(w)) => e.entity_id() == w.entity_id(),
             (TabKind::DiffEdit(_), FindOn::Editor(w)) => self.diff_edit_right(active).is_some_and(|e| e.entity_id() == w.entity_id()),
             (TabKind::Merge(m), FindOn::Editor(w)) => self.merge_results.iter().any(|(v, e)| v == m && e.entity_id() == w.entity_id()),
