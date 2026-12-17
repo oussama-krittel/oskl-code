@@ -39,6 +39,8 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "pull-request" => r#"<circle cx="4" cy="3.2" r="1.8"/><circle cx="4" cy="12.8" r="1.8"/><circle cx="12" cy="12.8" r="1.8"/><path d="M4 5v6"/><path d="M12 11V6.2a2.2 2.2 0 0 0-2.2-2.2H6.8"/><path d="M8.8 2 6.8 4l2 2"/>"#,
         "git" => r#"<circle cx="4.5" cy="3.5" r="1.7"/><circle cx="4.5" cy="12.5" r="1.7"/><circle cx="11.5" cy="5.5" r="1.7"/><path d="M4.5 5.2v5.6"/><path d="M11.5 7.2c0 3-7 1.8-7 3.6"/>"#,
         "check" => r#"<path d="M3 8.5l3.2 3.2L13 4.8"/>"#,
+        // Two branches side by side, compared: arrows each way.
+        "compare" => r#"<path d="M4.5 13V3M2.5 5l2-2 2 2"/><path d="M11.5 3v10M9.5 11l2 2 2-2"/>"#,
         "refresh" => r#"<path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.3v3h-3"/>"#,
         "plus" => r#"<path d="M8 3v10M3 8h10"/>"#,
         "pencil" => r#"<path d="M10.8 2.6l2.6 2.6-7.6 7.6H3.2v-2.6z"/><path d="M9.2 4.2l2.6 2.6"/>"#,

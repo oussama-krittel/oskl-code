@@ -241,6 +241,7 @@ impl PrPanel {
                     .child("Pull requests")
                     .when_some(count.filter(|c| *c > 0), |d, c| d.child(div().text_color(theme::fg_muted()).font_weight(FontWeight::NORMAL).child(c.to_string())))
                     .child(div().flex_1())
+                    .child(ui::icon_button("pr-compare", "compare").debug_selector(|| "pr-compare".into()).tooltip(ui::tooltip("Compare branches: pick the base and the branch compared, like a pull request")).on_click(cx.listener(|_, _, _, cx| cx.emit(Request::CompareBranches))))
                     .child(ui::icon_button("pr-new", "plus").debug_selector(|| "pr-new".into()).tooltip(ui::tooltip("Open a pull request from the current branch")).on_click(cx.listener(|_, _, _, cx| cx.emit(Request::NewPr))))
                     .child(ui::icon_button("pr-refresh", "refresh").debug_selector(|| "pr-refresh".into()).tooltip(ui::tooltip("Read them again")).when(!loading, |b| b.on_click(cx.listener(|p, _, _, cx| p.reload(cx))))),
             )

@@ -83,6 +83,8 @@ pub enum Request {
     OpenTerminal(PathBuf),
     /// A file in the app macOS uses for it (an HTML page: the browser).
     OpenDefault(PathBuf),
+    /// Compare branches: the branch checked out against the default one, both changeable in the view.
+    CompareBranches,
     /// The explorer's "Compare with Selected": the file picked first, then this one.
     CompareFiles(PathBuf, PathBuf),
     /// Show this repository in the Source Control panel.

@@ -1777,3 +1777,22 @@ fn push_sets_the_upstream_when_the_branch_has_none_and_is_in_the_commit_menu(cx:
     assert_eq!(sh(&dir, "git rev-parse origin/topic").trim(), sh(&dir, "git rev-parse topic").trim(), "forced");
     assert!(cx.debug_bounds("force-push").is_none(), "done: the button goes");
 }
+
+#[gpui::test]
+fn compare_branches_from_the_pull_requests_panel(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && git add . && git commit -qm one && git switch -qc feature && echo b > b.txt && git add . && git commit -qm two");
+    });
+    settle(&ws, cx);
+    click(cx, "act-prs");
+    settle(&ws, cx);
+    click(cx, "pr-compare");
+    settle(&ws, cx);
+    let compare = ws.read_with(cx, |ws, cx| match &ws.tabs[ws.active.unwrap()].kind {
+        TabKind::Commit(c) => c.read(cx).compare.clone(),
+        _ => None,
+    });
+    assert_eq!(compare, Some(("main".to_string(), "feature".to_string())), "the branch checked out against the default one");
+    assert!(cx.debug_bounds("compare-base").is_some() && cx.debug_bounds("compare-other").is_some(), "both sides can be picked");
+}

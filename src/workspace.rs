@@ -1591,6 +1591,14 @@ impl Workspace {
             Request::OpenGitTab(root) => self.open_git_tab(root.clone(), window, cx),
             Request::OpenPr(root, n) => self.open_pr_tab(root.clone(), *n, window, cx),
             Request::NewPr => self.open_new_pr(window, cx),
+            Request::CompareBranches => {
+                // The branch checked out against the default one (as a pull request would be);
+                // both have pickers in the view.
+                let root = self.git_root(cx);
+                let base = git::gh::default_branch(&root);
+                let other = self.git.read(cx).status.branch.clone().unwrap_or_else(|| base.clone());
+                self.open_compare(base, other, window, cx);
+            }
             Request::OpenMergeEditor(path) => self.open_merge_editor(path.clone(), window, cx),
             Request::FileHistory(path) => {
                 let root = self.repo_for(path, cx).read(cx).root.clone();
