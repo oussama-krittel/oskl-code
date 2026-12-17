@@ -370,6 +370,7 @@ impl Workspace {
                 .child(ui::small_icon(icon, if on { theme::accent() } else { theme::fg_muted() }))
         };
         let divider = || div().flex_none().w(gpui::px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border());
+        let docked = self.bar_over_main() && !self.settings.sidebar_right;
         let find_label = shortcut("FindFile", "⌘P");
         div()
             .id("title-bar")
@@ -380,14 +381,14 @@ impl Workspace {
             .items_center()
             .gap(px(2.))
             .h(px(TITLE_H))
-            .pl(if window.is_fullscreen() { px(8.) } else { gpui::px(LIGHTS_W) })
+            // Beside the sidebar on the left, the window buttons and the sidebar's are on it.
+            .pl(if docked || window.is_fullscreen() { px(8.) } else { gpui::px(LIGHTS_W) })
             .pr(px(8.))
             .bg(self.chrome_bg())
             .border_b_1()
             .border_color(self.chrome_border())
             .text_size(px(12.))
-            .child(button("title-sidebar", "sidebar", "Show or hide the sidebar (⌘B)", self.side_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_sidebar(&ToggleSidebar, w, cx))))
-            .child(div().w(px(4.)))
+            .when(!docked, |d| d.child(button("title-sidebar", "sidebar", "Show or hide the sidebar (⌘B)", self.side_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_sidebar(&ToggleSidebar, w, cx)))).child(div().w(px(4.))))
             .child(tab("nav-code", "Code", Side::Files, "Files, Search and Outline (⇧⌘E · ⇧⌘F)", 0, self, cx))
             .child(tab("nav-git", "Git", Side::Git, "Source control (⌃⇧G)", changes, self, cx))
             .child(tab("nav-prs", "Pull requests", Side::Prs, "Pull requests: list and review them (GitHub, with gh)", 0, self, cx))
@@ -443,7 +444,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.border_color(theme::border_input()).text_color(theme::fg_dim()))
                     .child(ui::small_icon("search", theme::fg_muted()).size(px(12.)))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Find anything"))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Open file"))
                     .when(!compact, |d| d.child(kbd(find_label)))
                     .on_click(cx.listener(|ws, _, w, cx| ws.open_cmd(CmdMode::Files, "", w, cx))),
             )

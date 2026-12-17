@@ -364,6 +364,10 @@ fn the_views_can_sit_in_the_title_bar_and_the_spaces_in_three_places(cx: &mut Te
     // The views in the title bar: no icon bar, and its tabs open the same views.
     set(cx, true, SpacesAt::Inner);
     assert!(cx.debug_bounds("act-files").is_none() && cx.debug_bounds("nav-code").is_some());
+    // The bar is over the main area only; the sidebar goes up to the window's top.
+    let (bar, side) = (cx.debug_bounds("title-bar").unwrap(), cx.debug_bounds("side-panel").unwrap());
+    assert!(bar.left() >= side.right() - gpui::px(1.), "beside the sidebar: {bar:?} {side:?}");
+    assert!(side.top() < bar.bottom(), "the sidebar reaches the top");
     click_on(cx, "nav-data");
     assert!(ws.read_with(cx, |ws, _| ws.side == Side::Databases));
     click_on(cx, "nav-code");

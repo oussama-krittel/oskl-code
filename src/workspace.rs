@@ -6188,6 +6188,12 @@ impl Workspace {
             .child(item("act-settings", "settings", Side::Settings, "Settings: theme, zoom, sidebar, shortcuts (⌘,)", self, cx))
     }
 
+    /// The title bar over the main area only (the views in it, the sidebar shown beside the
+    /// editor): the sidebar goes up to the window's top.
+    fn bar_over_main(&self) -> bool {
+        self.settings.nav_top && self.side_visible && !self.shell.overlay && !self.shell.zen
+    }
+
     /// The icon bar's width: none when the views are tabs in the title bar.
     fn activity_w(&self) -> f32 {
         if self.settings.nav_top { 0. } else { ACTIVITY_W }
@@ -7974,8 +7980,38 @@ impl Render for Workspace {
                 .text_size(px(11.))
                 .bg(theme::bg_side())
                 .debug_selector(|| "side-panel".into());
-            let panel = if strip {
-                panel.flex().flex_col().child(div().flex().flex_col().flex_1().min_h_0().child(sidebar)).child(self.render_space_strip(cx))
+            // The bar over the main area only: the sidebar goes up to the window's top, the window
+            // buttons and the sidebar's button on its first strip.
+            let lights = (self.bar_over_main() && !right).then(|| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .h(px(crate::workspace::shell::TITLE_H))
+                    .child(
+                        div()
+                            .id("title-sidebar")
+                            .debug_selector(|| "title-sidebar".into())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::hover()))
+                            .tooltip(ui::tooltip("Show or hide the sidebar (⌘B)"))
+                            .on_click(cx.listener(|ws, _, w, cx| ws.toggle_sidebar(&ToggleSidebar, w, cx)))
+                            .child(ui::small_icon("sidebar", theme::accent())),
+                    )
+            });
+            let panel = if strip || lights.is_some() {
+                panel
+                    .flex()
+                    .flex_col()
+                    .children(lights)
+                    .child(div().flex().flex_col().flex_1().min_h_0().child(sidebar))
+                    .when(strip, |d| d.child(self.render_space_strip(cx)))
             } else {
                 panel.child(sidebar)
             };
@@ -8017,6 +8053,13 @@ impl Render for Workspace {
             .when(self.output_visible && !self.shell.zen, |d| d.child(self.render_output(cx)))
             .into_any_element();
         let activity = (!self.settings.nav_top).then(|| self.render_activity_bar(window, cx).into_any_element());
+        // The views in the title bar, beside the sidebar: the bar is over the main area only.
+        let over_main = self.bar_over_main();
+        let main = if over_main {
+            div().flex().flex_col().flex_1().min_w_0().h_full().children(self.render_title_bar(window, cx)).child(main).into_any_element()
+        } else {
+            main
+        };
         let outer = spaces_at == crate::settings::SpacesAt::Outer;
         let rail = (!strip).then(|| self.render_space_rail(right, outer, 0., cx));
         let (inner_rail, outer_rail) = if outer { (None, rail) } else { (rail, None) };
@@ -8240,7 +8283,7 @@ impl Render for Workspace {
             .font_family(theme::UI_FONT)
             .text_size(theme::ui_text())
             .child(canvas(move |b, _, _| bounds_cell.set(b), |_, _, _, _| {}).absolute().size_full())
-            .children(self.render_title_bar(window, cx))
+            .when(!over_main, |d| d.children(self.render_title_bar(window, cx)))
             .child(if self.shell.zen {
                 div().flex().flex_1().min_h_0().child(main)
             } else if right {
