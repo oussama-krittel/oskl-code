@@ -623,6 +623,8 @@ const COMMANDS: &[(&str, &str, bool)] = &[
 
 pub struct Workspace {
     focus: FocusHandle,
+    /// Which of Files, Search and Outline was shown last: the sidebar item brings it back.
+    code_tab: Cell<Side>,
     /// Files closed lately, the last one last, with where their view was (⌘⇧T); at most 30.
     closed_tabs: Vec<(PathBuf, Option<(usize, usize, f32)>)>,
     /// The Outline's list, and the item it last showed at the cursor.
@@ -801,6 +803,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             outline_scroll: UniformListScrollHandle::new(),
             closed_tabs: Vec::new(),
+            code_tab: Cell::new(Side::Files),
             outline_at: None,
             git: repo.clone(),
             folders: Vec::new(),
@@ -4049,6 +4052,56 @@ impl Workspace {
         self.show_output("Key bindings (also in the ⌨ sidebar tab)".into(), &keymap::as_text(), false, cx);
     }
 
+    /// Which of Files, Search and Outline the sidebar item opens: the one in use, else Files.
+    fn code_side(&self) -> Side {
+        if matches!(self.side, Side::Files | Side::Search | Side::Outline) {
+            self.code_tab.set(self.side);
+        }
+        self.code_tab.get()
+    }
+
+    /// Files | Search | Outline over the panel shown, in the same style as Settings' tabs.
+    fn with_code_tabs(&self, panel: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let tab = |id: &'static str, label: &'static str, side: Side, ws: &Self, cx: &mut Context<Self>| {
+            let on = ws.side == side;
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .px(px(10.))
+                .py(px(4.))
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if on { theme::accent() } else { gpui::transparent_black() })
+                .text_color(if on { theme::fg_bright() } else { theme::fg_dim() })
+                .hover(|s| s.text_color(theme::fg_bright()))
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.side = side;
+                    ws.focus_sidebar(window, cx);
+                }))
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .text_size(px(12.))
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(tab("side-tab-files", "Files", Side::Files, self, cx))
+                    .child(tab("side-tab-search", "Search", Side::Search, self, cx))
+                    .child(tab("side-tab-outline", "Outline", Side::Outline, self, cx)),
+            )
+            .child(div().flex_1().min_h_0().child(panel))
+            .into_any_element()
+    }
+
     fn select_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.shell.zen) && self.side_visible && self.side == side {
             return cx.notify();
@@ -5760,9 +5813,7 @@ impl Workspace {
             .when(!right && self.lights_pad > 0., |d| d.relative().child(div().absolute().right_0().top(px(24.) + gpui::px(2. + NOTCH_R)).bottom_0().w(gpui::px(1.)).bg(theme::border())))
             .when(right, |d| d.border_l_1())
             .border_color(theme::border())
-            .child(item("act-files", "files", Side::Files, "Explorer (⇧⌘E)", self, cx))
-            .child(item("act-search", "search", Side::Search, "Search (⇧⌘F)", self, cx))
-            .child(item("act-outline", "outline", Side::Outline, "Outline: this file's symbols, or a page's headings (:outline)", self, cx))
+            .child(item("act-files", "files", self.code_side(), "Files, Search and Outline (⇧⌘E · ⇧⌘F)", self, cx))
             .child(item("act-git", "git", Side::Git, "Source Control (⌃⇧G)", self, cx).when(changes > 0, |d| {
                 d.child(div().absolute().bottom(px(8.)).right(px(6.)).child(ui::badge(changes.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.))))
             }))
@@ -7373,7 +7424,7 @@ impl Render for Workspace {
         let bounds_cell = self.window_bounds.clone();
         self.measure_shell(window);
         let sidebar: AnyElement = match self.side {
-            Side::Files => self.tree.clone().into_any_element(),
+            Side::Files => self.with_code_tabs(self.tree.clone().into_any_element(), cx),
             Side::Git => self.git_panel.clone().into_any_element(),
             Side::Databases => {
                 let roots = self.db_roots(cx);
@@ -7385,8 +7436,11 @@ impl Render for Workspace {
                 self.api_panel.update(cx, |p, cx| p.set_roots(roots, cx));
                 self.api_panel.clone().into_any_element()
             }
-            Side::Search => self.search.clone().into_any_element(),
-            Side::Outline => self.render_outline(cx),
+            Side::Search => self.with_code_tabs(self.search.clone().into_any_element(), cx),
+            Side::Outline => {
+                let outline = self.render_outline(cx);
+                self.with_code_tabs(outline, cx)
+            }
             Side::Prs => {
                 let root = self.git.read(cx).root.clone();
                 let pr = self.active.and_then(|i| match &self.tabs.get(i)?.kind {

@@ -580,7 +580,7 @@ impl Workspace {
 
         // shortcut: the room for the path is estimated by character count, not measured; upgrade if the cut shows.
         let pane_w = self.pane_bounds.borrow().get(&id).map(|b| b.size.width / gpui::px(1.) / ui::scale()).unwrap_or(f32::MAX);
-        let actions_w = 4. * 26. + if changed { 80. } else { 0. } + if can_preview { 26. } else { 0. } + if md_shown.is_some() { 150. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
+        let actions_w = 4. * 26. + if changed { 80. } else { 0. } + if can_preview && md_shown.is_none() { 26. } else { 0. } + if md_shown.is_some() { 150. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
         let fits = ((pane_w - actions_w - 30.) / 6.8).max(8.);
         let cost = |from: usize| segs[from..].iter().map(|s| s.chars().count() + 3).sum::<usize>() as f32;
         let mut from = 0;
@@ -691,8 +691,9 @@ impl Workspace {
                             })),
                     )
                 })
-                .when(can_preview, |d| {
-                    let tip = if md_shown.is_some() && self.settings.md_eye_beside { "Preview beside (⇧⌘V); again closes it" } else { "Preview in place (⇧⌘V); ⌃⌘V opens it beside" };
+                // Markdown has its switch instead; SVG and tables keep the eye.
+                .when(can_preview && md_shown.is_none(), |d| {
+                    let tip = "Preview in place (⇧⌘V); ⌃⌘V opens it beside";
                     d.child(action("crumb-preview", "eye", tip, false).on_click(cx.listener(move |ws, _, w, cx| {
                         ws.set_focused_pane(id);
                         ws.toggle_preview(&TogglePreview, w, cx);

@@ -118,8 +118,9 @@ fn breadcrumb_shows_the_path_and_the_files_actions(cx: &mut TestAppContext) {
 
     // An unchanged Markdown file: no Changes, but a preview.
     open(&ws, cx, "notes.md");
-    assert!(!shown(cx, "crumb-changes-0") && shown(cx, "crumb-preview-0"));
-    click(cx, "crumb-preview-0");
+    // Its switch, not the eye: Preview shows the page in place.
+    assert!(!shown(cx, "crumb-changes-0") && !shown(cx, "crumb-preview-0") && shown(cx, "md-mode-preview-0"));
+    click(cx, "md-mode-preview-0");
     assert!(ws.read_with(cx, |ws, _| matches!(ws.tabs[ws.active.unwrap()].kind, TabKind::Preview(_))));
     // A rendered Markdown page has its bar: the switch, whose Code goes back to the text.
     assert!(shown(cx, "crumb-0") && shown(cx, "md-mode-code-0") && !shown(cx, "crumb-blame-0"));

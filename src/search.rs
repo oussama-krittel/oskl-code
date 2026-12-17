@@ -969,7 +969,7 @@ impl Render for SearchPanel {
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::fg_bright())
-                    .child(div().flex_1().child("Search"))
+                    .child(div().flex_1())
                     .child(
                         ui::icon_button("search-tree", if self.tree { "list-flat" } else { "list-tree" })
                             .tooltip(ui::tooltip(if self.tree { "View as List" } else { "View as Tree" }))

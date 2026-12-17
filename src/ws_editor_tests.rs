@@ -320,3 +320,21 @@ fn cmd_f_in_a_terminal_searches_the_terminal(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(ws.read_with(cx, |ws, _| matches!(ws.find_on, Some((_, super::FindOn::Terminal(_))))), "the find bar searches the terminal");
 }
+
+#[gpui::test]
+fn files_search_and_outline_are_tabs_of_one_sidebar_item(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    let side = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.side);
+    assert!(cx.debug_bounds("act-search").is_none() && cx.debug_bounds("act-outline").is_none(), "one sidebar item for the three");
+    click_on(cx, "side-tab-search");
+    assert!(side(cx) == Side::Search);
+    click_on(cx, "side-tab-outline");
+    assert!(side(cx) == Side::Outline);
+    // Away and back: the item brings back the tab last shown.
+    ws.update_in(cx, |ws, window, cx| ws.select_side(Side::Git, window, cx));
+    cx.run_until_parked();
+    click_on(cx, "act-files");
+    assert!(side(cx) == Side::Outline);
+    click_on(cx, "side-tab-files");
+    assert!(side(cx) == Side::Files);
+}
