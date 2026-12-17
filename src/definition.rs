@@ -21,7 +21,7 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-const CODE_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "rs", "py", "go", "css", "scss", "java"];
+const CODE_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "rs", "py", "go", "css", "scss", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx"];
 
 /// What ⌘ over `pos` points at: the import string, or the name.
 pub enum Hit {
@@ -57,9 +57,9 @@ pub fn hit_at(buf: &Buffer, pos: usize) -> Option<Hit> {
 /// The quoted module of an import/export/require on this line, when `col` is inside it.
 fn import_string(line: &[char], col: usize) -> Option<(String, Range<usize>)> {
     let text: String = line.iter().collect();
-    let re = re(r#"(?:\bfrom|\bimport|\brequire\(|\bimport\(|\bjest\.mock\()\s*['"]([^'"]+)['"]"#);
+    let re = re(r#"(?:\bfrom|\bimport|\brequire\(|\bimport\(|\bjest\.mock\()\s*['"]([^'"]+)['"]|^\s*#\s*include\s*[<"]([^>"]+)[>"]"#);
     for c in re.captures_iter(&text) {
-        let m = c.get(1)?;
+        let m = c.get(1).or(c.get(2))?;
         let a = text[..m.start()].chars().count();
         let b = a + m.as_str().chars().count();
         if col + 1 >= a && col <= b + 1 {
@@ -402,6 +402,10 @@ pub fn find(buf: &Buffer, pos: usize, file: Option<&Path>, root: Option<&Path>) 
     let Some(hit) = hit_at(buf, pos) else { return Found::Nothing };
     let text = buf.text();
     match hit {
+        Hit::Module(spec, _) if file.is_some_and(|f| crate::cfamily::lang(f).is_some()) => match file.and_then(|f| crate::cfamily::resolve_include(&spec, f, root)) {
+            Some(path) => Found::At(Target { path, row: 0, col: 0 }),
+            None => Found::Nothing,
+        },
         Hit::Module(spec, _) => match file.and_then(|f| resolve_module(&spec, f, root)) {
             Some(path) => Found::At(Target { path, row: 0, col: 0 }),
             None => Found::Nothing,
@@ -417,6 +421,10 @@ pub fn find(buf: &Buffer, pos: usize, file: Option<&Path>, root: Option<&Path>) 
                 let line = buf.line(buf.pos_to_rc(range.start).0);
                 let t = line.trim_start();
                 return if t.starts_with("import ") || t.starts_with("package ") { Found::Nothing } else { Found::Search(name) };
+            }
+            // C and C++: what the grammar declares, here and in the included headers.
+            if let Some(f) = file.filter(|f| crate::cfamily::lang(f).is_some()) {
+                return crate::cfamily::find(&text, &name, f, root).map_or(Found::Search(name), Found::At);
             }
             let rust = file.filter(|f| f.extension().is_some_and(|e| e == "rs"));
             // Rust paths (`use a::b`, `a::b::c`) and names their `use`s bring in.
@@ -516,6 +524,13 @@ pub fn search_project(root: &Path, name: &str, skip: Option<&Path>, exported_onl
             }
             let Ok(text) = std::fs::read_to_string(&p) else { continue };
             if !text.contains(name) {
+                continue;
+            }
+            // C and C++: a definition (a body), not a prototype or a use.
+            if crate::cfamily::lang(&p).is_some() {
+                if let Some((row, col)) = crate::cfamily::declared_in(&p, &text, name) {
+                    return Some(Target { path: p, row, col });
+                }
                 continue;
             }
             if let Some(m) = exported.captures(&text).and_then(|c| c.get(1).or(c.get(2)).or(c.get(3))) {

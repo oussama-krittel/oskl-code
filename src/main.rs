@@ -11,6 +11,7 @@ mod buffer;
 mod colors;
 mod commit_view;
 mod complete;
+mod cfamily;
 mod datafiles;
 mod db;
 mod db_panel;

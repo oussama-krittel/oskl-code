@@ -56,6 +56,8 @@ pub fn of(path: &Path, text: &str) -> Vec<Symbol> {
         Lang::Python => tree_sitter_python::LANGUAGE.into(),
         Lang::Go => tree_sitter_go::LANGUAGE.into(),
         Lang::Java => tree_sitter_java::LANGUAGE.into(),
+        Lang::C => tree_sitter_c::LANGUAGE.into(),
+        Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
         Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
         _ => return Vec::new(),
     };
@@ -151,9 +153,32 @@ fn declared<'a>(lang: Lang, n: Node<'a>, container: Option<&str>) -> Option<(&'s
         (Lang::Java, "enum_declaration") => ("enum", name()?),
         (Lang::Java, "method_declaration" | "constructor_declaration") => ("method", name()?),
 
+        // A function's name is inside its declarator (`*f(…)`, `ns::Class::f(…)`, `~T()`).
+        (Lang::C | Lang::Cpp, "function_definition") => (method_or("function"), c_name(field("declarator")?)?),
+        (Lang::C | Lang::Cpp, "struct_specifier" | "union_specifier") if field("body").is_some() => ("struct", name()?),
+        (Lang::C | Lang::Cpp, "enum_specifier") if field("body").is_some() => ("enum", name()?),
+        (Lang::C | Lang::Cpp, "type_definition") => ("type", c_name(field("declarator")?)?),
+        (Lang::C | Lang::Cpp, "preproc_function_def" | "preproc_def") => ("macro", name()?),
+        (Lang::Cpp, "class_specifier") if field("body").is_some() => ("class", name()?),
+        (Lang::Cpp, "namespace_definition") => ("namespace", name()?),
+        // A method declared in its class (constructors and destructors are plain declarations there).
+        (Lang::Cpp, "field_declaration" | "declaration") if in_type && field("declarator").is_some_and(|d| d.kind() == "function_declarator") => ("method", c_name(field("declarator")?)?),
+
         (Lang::Bash, "function_definition") => ("function", name()?),
         _ => return None,
     })
+}
+
+/// The name a C or C++ declarator declares: through pointers, references, arrays and the
+/// function's own parentheses, to the identifier (qualified, a destructor or an operator).
+fn c_name(mut d: Node) -> Option<Node> {
+    for _ in 0..8 {
+        match d.kind() {
+            "identifier" | "field_identifier" | "type_identifier" | "qualified_identifier" | "destructor_name" | "operator_name" => return Some(d),
+            _ => d = d.child_by_field_name("declarator").or_else(|| d.named_child(0))?,
+        }
+    }
+    None
 }
 
 /// Markdown has no grammar here: its headings (outside code fences) are its outline.

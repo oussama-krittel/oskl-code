@@ -37,6 +37,9 @@ pub fn lint_file(root: &Path, file: &Path) -> Option<Result<(String, Vec<Diag>),
     if file.extension().is_some_and(|e| e == "java") {
         return Some(crate::java::javac_check(root, file));
     }
+    if crate::cfamily::lang(file).is_some() {
+        return crate::cfamily::clang_check(root, file);
+    }
     if !is_web(file) || is_dependency(file) {
         return None;
     }

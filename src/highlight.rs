@@ -87,6 +87,9 @@ pub enum Lang {
     /// SQL Server's SQL: [bracketed names] too.
     Tsql,
     Java,
+    C,
+    /// C++, and headers (`.h` too: C++'s grammar reads C headers as well).
+    Cpp,
 }
 
 pub fn detect(path: &Path) -> Option<Lang> {
@@ -111,6 +114,8 @@ pub fn detect(path: &Path) -> Option<Lang> {
         "tsql" => Lang::Tsql,
         "tf" | "tfvars" | "hcl" | "tftest" => Lang::Terraform,
         "java" => Lang::Java,
+        "c" => Lang::C,
+        "h" | "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" | "inl" | "ino" => Lang::Cpp,
         _ if name == ".zshrc" || name == ".bashrc" || name.ends_with(".env") || name == ".envrc" => Lang::Bash,
         _ if name == "cargo.lock" => Lang::Toml,
         _ => return None,
@@ -144,6 +149,9 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
         // Colored by `columns`, not tree-sitter.
         Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql => return None,
         Lang::Java => (tree_sitter_java::LANGUAGE.into(), tree_sitter_java::HIGHLIGHTS_QUERY.into(), ""),
+        Lang::C => (tree_sitter_c::LANGUAGE.into(), tree_sitter_c::HIGHLIGHT_QUERY.into(), ""),
+        // C++'s own query adds to C's (as editors that use these grammars do).
+        Lang::Cpp => (tree_sitter_cpp::LANGUAGE.into(), format!("{}\n{}", tree_sitter_cpp::HIGHLIGHT_QUERY, tree_sitter_c::HIGHLIGHT_QUERY), ""),
     };
     let mut config = HighlightConfiguration::new(language, format!("{lang:?}"), &highlights, injections, "").ok()?;
     config.configure(NAMES);

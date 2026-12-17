@@ -193,7 +193,7 @@ pub fn format(root: &Path, path: &Path, text: &str) -> Result<(String, String), 
                 let name = if find_tool("terraform", dir, root).is_some() || find_tool("tofu", dir, root).is_none() { "terraform" } else { "tofu" };
                 (name, vec!["fmt".into(), "-no-color".into(), "-".into()])
             }
-            "c" | "h" | "cpp" | "hpp" | "cc" | "m" | "mm" => ("clang-format", vec![format!("--assume-filename={p}")]),
+            "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "hh" | "hxx" | "m" | "mm" => ("clang-format", vec![format!("--assume-filename={p}")]),
             _ => return Err(format!("No formatter configured for .{e} files")),
         };
         let Some(bin) = find_tool(name, dir, root) else {
