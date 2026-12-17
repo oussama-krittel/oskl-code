@@ -94,6 +94,8 @@ pub enum Request {
     /// Add a repository to the ones picked (Source Control and Pull requests show them all),
     /// or take it away (never the last one).
     ToggleRepo(PathBuf),
+    /// A section of Source Control (Changes, Repository, Graph) in a tab of its own.
+    OpenGitPart(crate::git_panel::GitPart),
     /// One of the picked repositories to the front: the commit box, Repository and Graph show it.
     FocusRepo(PathBuf),
     /// Pick a folder to add to the workspace.

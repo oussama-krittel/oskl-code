@@ -244,6 +244,12 @@ pub struct DraggedItem {
 
 /// A file being dragged from the explorer.
 #[derive(Clone)]
+/// A section of Source Control dragged to a split, to open there as a tab.
+pub struct DraggedGitPart {
+    pub part: crate::git_panel::GitPart,
+    pub label: String,
+}
+
 pub struct DraggedFile {
     pub path: std::path::PathBuf,
     pub label: String,

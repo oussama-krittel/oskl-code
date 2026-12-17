@@ -277,6 +277,8 @@ enum TabKind {
     Diff(Entity<DiffView>),
     DiffEdit(Entity<DiffEditView>),
     Commit(Entity<CommitView>),
+    /// A section of Source Control (Changes, Repository, Graph) in a tab of its own.
+    GitPart(Entity<GitPanel>),
     Terminal(Entity<TerminalView>),
     Merge(Entity<crate::merge_view::MergeView>),
     Preview(Entity<PreviewView>),
@@ -1028,10 +1030,14 @@ impl Workspace {
             self.picked.push(front);
         }
         let (repos, git, picked) = (self.repos.clone(), self.git.clone(), self.picked_repos(cx));
-        self.git_panel.update(cx, |p, cx| {
-            p.set_repos(repos.clone(), git, cx);
-            p.set_picked(picked, cx);
-        });
+        let parts: Vec<Entity<GitPanel>> = self.tabs.iter().filter_map(|t| if let TabKind::GitPart(v) = &t.kind { Some(v.clone()) } else { None }).collect();
+        for p in std::iter::once(self.git_panel.clone()).chain(parts) {
+            let (repos, git, picked) = (repos.clone(), git.clone(), picked.clone());
+            p.update(cx, |p, cx| {
+                p.set_repos(repos, git, cx);
+                p.set_picked(picked, cx);
+            });
+        }
         let extra: Vec<PathBuf> = self.folders.iter().map(|f| f.read(cx).root.clone()).collect();
         self.tree.update(cx, |t, cx| t.set_workspace(extra, repos, cx));
         cx.notify();
@@ -1747,6 +1753,7 @@ impl Workspace {
                 self.select_repo(root, window, cx);
             }
             Request::ToggleRepo(root) => self.toggle_repo(root, window, cx),
+            Request::OpenGitPart(part) => self.open_git_part(*part, None, window, cx),
             Request::FocusRepo(root) => {
                 if !self.picked.contains(root) {
                     self.picked.push(root.clone());
@@ -2883,6 +2890,56 @@ impl Workspace {
         self.open_file(path, None, false, window, cx);
     }
 
+    /// A section of Source Control in a tab (`at`: dropped on a split, maybe at its edge), the
+    /// one already open moved there instead. It shows the repositories picked, as the sidebar.
+    fn open_git_part(&mut self, part: crate::git_panel::GitPart, at: Option<(usize, DropZone)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_hint = None;
+        let open = self.tabs.iter().find(|t| matches!(&t.kind, TabKind::GitPart(v) if v.read(cx).solo == Some(part))).map(|t| t.id);
+        if let Some(tid) = open {
+            return match at {
+                Some((pane, zone)) if !(self.pane_of_tab(tid) == Some(pane) && zone == DropZone::Center) => self.move_tab(tid, pane, zone, window, cx),
+                _ => {
+                    if let Some(ix) = self.tab_ix(tid) {
+                        self.activate(ix, window, cx);
+                    }
+                }
+            };
+        }
+        if let Some((pane, zone)) = at {
+            let dest = if zone == DropZone::Center {
+                pane
+            } else {
+                if !self.can_split(pane) {
+                    return self.split_limit_message(cx);
+                }
+                let new = self.next_id;
+                self.next_id += 1;
+                self.panes.push(Pane { id: new, items: Vec::new(), active: None, back: Vec::new(), fwd: Vec::new() });
+                let vertical = matches!(zone, DropZone::Left | DropZone::Right);
+                let before = matches!(zone, DropZone::Left | DropZone::Top);
+                let (a, b) = if before { (Layout::Pane(new), Layout::Pane(pane)) } else { (Layout::Pane(pane), Layout::Pane(new)) };
+                self.layout.replace_pane(pane, Layout::Split { vertical, ratio: 0.5, a: Box::new(a), b: Box::new(b) });
+                new
+            };
+            self.zoomed = false;
+            self.set_focused_pane(dest);
+        }
+        let (repos, git, picked) = (self.repos.clone(), self.git.clone(), self.picked_repos(cx));
+        let view = cx.new(|cx| {
+            let mut p = GitPanel::new(git.clone(), window, cx);
+            p.set_repos(repos, git, cx);
+            p.set_picked(picked, cx);
+            p.set_solo(part, cx);
+            p
+        });
+        let refs = view.read(cx).refs.clone();
+        let sub = Subscription::join(
+            cx.subscribe_in(&view, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
+            cx.subscribe_in(&refs, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
+        );
+        self.add_tab(TabKind::GitPart(view), sub, false, window, cx);
+    }
+
     /// Files dropped from outside the app: the first opens as `drop_file` says (in the pane,
     /// or a new one beside it), the rest in the same place; folders join the workspace.
     fn drop_paths(&mut self, paths: Vec<PathBuf>, pane: usize, zone: DropZone, window: &mut Window, cx: &mut Context<Self>) {
@@ -2994,6 +3051,7 @@ impl Workspace {
             TabKind::DiffEdit(d) => window.focus(&d.read(cx).focus_target(cx), cx),
             TabKind::Commit(c) => window.focus(&c.read(cx).focus_target(cx), cx),
             TabKind::Git(v) => window.focus(&v.read(cx).focus_target(cx), cx),
+            TabKind::GitPart(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Pr(v) => window.focus(&v.focus_handle(cx), cx),
             TabKind::Terminal(t) => window.focus(&t.read(cx).focus_target(cx), cx),
             TabKind::Merge(m) => window.focus(&m.read(cx).focus_target(cx), cx),
@@ -3657,6 +3715,10 @@ impl Workspace {
             }
             TabKind::Commit(c) => (c.read(cx).title(), String::new(), false),
             TabKind::Git(v) => (v.read(cx).title(cx), String::new(), false),
+            TabKind::GitPart(v) => {
+                let v = v.read(cx);
+                (format!("{}: {}", v.solo.map(|p| p.label()).unwrap_or("Source control"), v.repo_label(cx)), String::new(), false)
+            }
             TabKind::Pr(v) => (format!("PR #{}", v.read(cx).number), String::new(), false),
             TabKind::Merge(m) => {
                 let m = m.read(cx);
@@ -4010,7 +4072,7 @@ impl Workspace {
                 d.update(cx, |d, cx| d.set_blame(on, cx));
                 self.blame_default = on;
             }
-            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::Pr(_) => {}
+            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
         }
         self.settings.blame_default = self.blame_default;
         self.settings.save();
@@ -5974,7 +6036,7 @@ impl Workspace {
                         v.update(cx, |v, cx| v.mark_stale(cx));
                     }
                 }
-                TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::Pr(_) => {}
+                TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
             }
         }
         for r in &meta_repos {
@@ -6579,6 +6641,7 @@ impl Workspace {
             Some(TabKind::Db(v)) => v.clone().into_any_element(),
             Some(TabKind::Api(v)) => v.clone().into_any_element(),
             Some(TabKind::Git(v)) => v.clone().into_any_element(),
+            Some(TabKind::GitPart(v)) => v.clone().into_any_element(),
             Some(TabKind::Pr(v)) => v.clone().into_any_element(),
             None if self.panes.len() == 1 => self.render_welcome(cx),
             None => self.render_start(id, cx),
@@ -6911,6 +6974,12 @@ impl Workspace {
                     .on_drop(cx.listener(move |ws, d: &ui::DraggedFile, w, cx| {
                         let zone = ws.drop_hint.filter(|(p, _)| *p == id).map(|(_, z)| z).unwrap_or(DropZone::Center);
                         ws.drop_file(d.path.clone(), id, zone, w, cx);
+                    }))
+                    // A Source Control section dragged from the sidebar.
+                    .on_drag_move(cx.listener(move |ws, ev: &DragMoveEvent<ui::DraggedGitPart>, _, cx| ws.update_drop_hint(id, ev.bounds, ev.event.position, cx)))
+                    .on_drop(cx.listener(move |ws, d: &ui::DraggedGitPart, w, cx| {
+                        let zone = ws.drop_hint.filter(|(p, _)| *p == id).map(|(_, z)| z).unwrap_or(DropZone::Center);
+                        ws.open_git_part(d.part, Some((id, zone)), w, cx);
                     }))
                     // From Finder (or anywhere): files open where they're dropped, inside the
                     // workspace or not; a folder is added to the workspace.

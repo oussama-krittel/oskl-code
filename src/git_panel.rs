@@ -221,6 +221,32 @@ const GRAPH_ROW_H: f32 = 20.;
 /// The repository picker under the title (only with more than one repository).
 const REPO_H: f32 = 30.;
 
+/// A section of Source Control, which can also be a tab of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GitPart {
+    Changes,
+    Repository,
+    Graph,
+}
+
+impl GitPart {
+    pub fn label(self) -> &'static str {
+        match self {
+            GitPart::Changes => "Changes",
+            GitPart::Repository => "Repository",
+            GitPart::Graph => "Graph",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            GitPart::Changes => "changes",
+            GitPart::Repository => "refs",
+            GitPart::Graph => "graph",
+        }
+    }
+}
+
 pub struct GitPanel {
     focus: FocusHandle,
     repo: Entity<Repo>,
@@ -269,6 +295,8 @@ pub struct GitPanel {
     picked: Vec<Entity<Repo>>,
     _picked_subs: Vec<Subscription>,
     pub(crate) repo_menu: bool,
+    /// In a tab of its own: only this section, filling it.
+    pub solo: Option<GitPart>,
     /// Repository's or Graph's list of the picked repositories, open.
     section_menu: Option<&'static str>,
     /// Unsent commit messages of the repositories not shown.
@@ -335,6 +363,7 @@ impl GitPanel {
             picked: vec![repo.clone()],
             _picked_subs: Vec::new(),
             section_menu: None,
+            solo: None,
             repo,
             commit_input,
             changes_open: true,
@@ -437,6 +466,43 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// Only this section, filling the panel (a tab of its own).
+    pub fn set_solo(&mut self, part: GitPart, cx: &mut Context<Self>) {
+        self.solo = Some(part);
+        self.changes_open = part == GitPart::Changes;
+        self.graph_open = part == GitPart::Graph;
+        if (part == GitPart::Repository) != self.refs_open {
+            self.toggle_refs(cx);
+        }
+        cx.notify();
+    }
+
+    /// In a section's header (not in its own tab): a button opening it in a tab.
+    fn tab_button(&self, part: GitPart, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.solo.is_some() {
+            return None;
+        }
+        let id = format!("{}-tab", part.id());
+        Some(
+            ui::icon_button(SharedString::from(id.clone()), "open")
+                .debug_selector(move || id)
+                .tooltip(ui::tooltip("Open in a tab, for more room (or drag the header to a split)"))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(Request::OpenGitPart(part));
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// The header dragged to a split opens the section there.
+    fn draggable(&self, header: Stateful<Div>, part: GitPart) -> Stateful<Div> {
+        if self.solo.is_some() {
+            return header;
+        }
+        header.on_drag(ui::DraggedGitPart { part, label: part.label().into() }, |d: &ui::DraggedGitPart, _, _, cx| cx.new(|_| ui::DragChip(d.label.clone())))
+    }
+
     /// The repositories picked; the others than the one in front redraw the panel when they change.
     pub fn set_picked(&mut self, picked: Vec<Entity<Repo>>, cx: &mut Context<Self>) {
         if picked != self.picked {
@@ -444,6 +510,15 @@ impl GitPanel {
             self.picked = picked;
             self.section_menu = None;
             cx.notify();
+        }
+    }
+
+    /// The repository shown, for a tab's title (several picked: how many).
+    pub fn repo_label(&self, cx: &App) -> String {
+        if self.solo == Some(GitPart::Changes) && self.picked.len() > 1 {
+            format!("{} repositories", self.picked.len())
+        } else {
+            self.repo.read(cx).name()
         }
     }
 
@@ -1256,12 +1331,19 @@ impl GitPanel {
     /// draws the graph's menus and dialogs).
     fn render_refs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let pick = self.render_section_pick("refs", cx);
-        let header = ui::section_header("refs-header", "Repository", self.refs_open, cx.listener(|p, _, _, cx| p.toggle_refs(cx))).child(
+        let tab = self.tab_button(GitPart::Repository, cx);
+        let header = ui::section_header("refs-header", "Repository", self.refs_open, cx.listener(|p, _, _, cx| {
+            if p.solo.is_none() {
+                p.toggle_refs(cx);
+            }
+        }));
+        let header = self.draggable(header, GitPart::Repository).child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(1.))
                 .children(pick)
+                .children(tab)
                 .child(ui::icon_button("refs-open-tab", "maximize").debug_selector(|| "refs-open-tab".into()).tooltip(ui::tooltip("Open the Git tab: history, branches and changes side by side")).on_click(cx.listener(|p, _, _, cx| {
                     cx.stop_propagation();
                     cx.emit(Request::OpenGitTab(p.repo.read(cx).root.clone()));
@@ -1271,7 +1353,8 @@ impl GitPanel {
                     p.repo.update(cx, |r, cx| r.run_git(vec!["fetch".into(), "--all".into(), "--prune".into()], cx));
                 }))),
         );
-        div().flex().flex_col().flex_none().child(header).child(self.refs.clone())
+        let solo = self.solo.is_some();
+        div().flex().flex_col().when(!solo, |d| d.flex_none()).when(solo, |d| d.flex_1().min_h_0().overflow_hidden()).child(header).child(div().flex().flex_col().when(solo, |d| d.flex_1().min_h_0()).child(self.refs.clone()))
     }
 
     /// A text box of the panel has the keyboard: letters type instead of acting on the list.
@@ -2171,10 +2254,20 @@ impl Render for GitPanel {
         let graph_only_empty = repo.graph_only.is_empty();
         let bounds_cell = self.panel_bounds.clone();
 
+        let solo = self.solo;
+        let (show_changes, show_refs, show_graph) = match solo {
+            Some(part) => (part == GitPart::Changes, part == GitPart::Repository, part == GitPart::Graph),
+            None => (true, true, true),
+        };
+        let changes_tab = self.tab_button(GitPart::Changes, cx);
+        let graph_tab = self.tab_button(GitPart::Graph, cx);
         let changes_header = ui::section_header("changes-header", "Changes", self.changes_open, cx.listener(|p, _, _, cx| {
-                p.changes_open = !p.changes_open;
+                if p.solo.is_none() {
+                    p.changes_open = !p.changes_open;
+                }
                 cx.notify();
-            }))
+            }));
+        let changes_header = self.draggable(changes_header, GitPart::Changes)
             .group("changes-header")
             .child(
                 div()
@@ -2195,14 +2288,18 @@ impl Render for GitPanel {
                     .child(ui::icon_button("hdr-refresh", "refresh").on_click(cx.listener(|p, _, _, cx| {
                         cx.stop_propagation();
                         p.repo.update(cx, |r, cx| r.refresh_all(cx));
-                    }))),
+                    })))
+                    .children(changes_tab),
             );
 
         let graph_pick = self.render_section_pick("graph", cx);
         let graph_header = ui::section_header("graph-header", "Graph", self.graph_open, cx.listener(|p, _, _, cx| {
-                p.graph_open = !p.graph_open;
+                if p.solo.is_none() {
+                    p.graph_open = !p.graph_open;
+                }
                 cx.notify();
-            }))
+            }));
+        let graph_header = self.draggable(graph_header, GitPart::Graph)
             .child(
                 div()
                     .flex()
@@ -2264,7 +2361,8 @@ impl Render for GitPanel {
                     .child(ui::icon_button("graph-refresh", "refresh").on_click(cx.listener(|p, _, _, cx| {
                         cx.stop_propagation();
                         p.repo.update(cx, |r, cx| r.refresh_log(cx));
-                    }))),
+                    })))
+                    .children(graph_tab),
             );
 
         let both_open = self.changes_open && self.graph_open;
@@ -2308,7 +2406,7 @@ impl Render for GitPanel {
             .child(canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {}).absolute().size_full())
             .when(self.menu_open, |d| d.child(deferred(self.render_menu(cx)).with_priority(1)))
             .when(self.scope_open, |d| d.child(deferred(self.render_scope(cx)).with_priority(1)))
-            .child(
+            .when(solo.is_none(), |d| d.child(
                 div()
                     .flex()
                     .flex_none()
@@ -2323,9 +2421,9 @@ impl Render for GitPanel {
                         p.menu_open = !p.menu_open;
                         cx.notify();
                     }))),
-            )
-            .when(self.repos.len() > 1, |d| d.child(self.render_repo_picker(cx)))
-            .child(
+            ))
+            .when(self.repos.len() > 1 && solo.is_none(), |d| d.child(self.render_repo_picker(cx)))
+            .when(show_changes, |d| d.child(
                 div()
                     .flex()
                     .flex_col()
@@ -2338,7 +2436,7 @@ impl Render for GitPanel {
                     .when(!self.changes_open, |d| d.flex_none())
                     .child(changes_header)
                     .when(self.changes_open, |d| d.child(div().flex().flex_col().flex_1().min_h_0().child(self.render_changes(focused, window, cx)))),
-            )
+            ))
             .when(both_open, |d| {
                 d.child(
                     div()
@@ -2355,10 +2453,10 @@ impl Render for GitPanel {
                         })),
                 )
             })
-            .when(!both_open, |d| d.child(div().flex_none().h(px(1.)).bg(theme::border())))
+            .when(!both_open && solo.is_none(), |d| d.child(div().flex_none().h(px(1.)).bg(theme::border())))
             // Under the split, so dragging it still follows the mouse.
-            .when(self.repo.read(cx).is_git, |d| d.child(self.render_refs(cx)).child(div().flex_none().h(px(1.)).bg(theme::border())))
-            .child(
+            .when(self.repo.read(cx).is_git && show_refs, |d| d.child(self.render_refs(cx)).child(div().flex_none().h(px(1.)).bg(theme::border())))
+            .when(show_graph, |d| d.child(
                 div()
                     .flex()
                     .flex_col()
@@ -2435,7 +2533,7 @@ impl Render for GitPanel {
                             .flex_1(),
                         )
                     }),
-            )
+            ))
     }
 }
 

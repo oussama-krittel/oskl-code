@@ -1831,3 +1831,40 @@ fn a_pull_requests_text_boxes_follow_the_interface_zoom_not_the_code_size(cx: &m
     settle(&ws, cx);
     assert_eq!(size(cx), 12., "the code text size leaves it alone");
 }
+
+#[gpui::test]
+fn source_control_sections_open_in_tabs_of_their_own(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && git add . && git commit -qm one && echo b > a.txt");
+    });
+    settle(&ws, cx);
+    ws.update_in(cx, |ws, window, cx| ws.select_side(super::Side::Git, window, cx));
+    settle(&ws, cx);
+    let parts = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| ws.tabs.iter().filter_map(|t| if let TabKind::GitPart(v) = &t.kind { v.read(cx).solo } else { None }).collect::<Vec<_>>())
+    };
+    let title = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.tab_title(&ws.tabs[ws.active.unwrap()], cx).0);
+    click(cx, "graph-tab");
+    settle(&ws, cx);
+    assert_eq!(parts(cx), vec![crate::git_panel::GitPart::Graph]);
+    assert!(title(cx).starts_with("Graph: "), "{}", title(cx));
+    // Only its section, filling the tab: no Changes in it.
+    let _ = at(cx, "section-graph");
+    click(cx, "changes-tab");
+    settle(&ws, cx);
+    click(cx, "graph-tab");
+    settle(&ws, cx);
+    assert_eq!(parts(cx).len(), 2, "the open one comes to the front, not a second one");
+    assert!(title(cx).starts_with("Graph: "));
+    // Dropped at a split's edge: a new split beside it.
+    let panes = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.panes.len());
+    let before = panes(cx);
+    ws.update_in(cx, |ws, window, cx| {
+        let pane = ws.focused_pane;
+        ws.open_git_part(crate::git_panel::GitPart::Repository, Some((pane, super::DropZone::Right)), window, cx);
+    });
+    settle(&ws, cx);
+    assert_eq!(panes(cx), before + 1);
+    assert!(title(cx).starts_with("Repository: "));
+}
