@@ -104,6 +104,61 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    /// A Markdown heading's section as a fold (`row+1..=end`): up to the next heading of the same or
+    /// a higher level, trailing blank lines left out. A `#` line inside a fenced code block is
+    /// code, not a heading. None when `row` isn't a heading or its section is empty.
+    pub fn heading_fold(&self, row: usize) -> Option<(usize, usize)> {
+        let level = md_heading(&self.line(row))?;
+        let (mut open, mut end) = (None, None);
+        for (r, line) in self.rope.lines().enumerate() {
+            let line = line.to_string();
+            let fenced = md_in_fence(&line, &mut open);
+            if r < row {
+                continue;
+            }
+            if r == row {
+                if fenced {
+                    return None;
+                }
+                continue;
+            }
+            if !fenced && md_heading(&line).is_some_and(|l| l <= level) {
+                break;
+            }
+            if !line.trim().is_empty() {
+                end = Some(r);
+            }
+        }
+        end.map(|e| (row, e))
+    }
+
+    /// Enter in a Markdown list, checklist, numbered list or quote: the next line starts the same
+    /// way (numbers count up, a checkbox is unticked). On an empty item it ends the list instead.
+    /// False (nothing done) when the cursor isn't after such a mark, or is in a code fence.
+    pub fn newline_markdown(&mut self) -> bool {
+        if !self.sel.is_empty() {
+            return false;
+        }
+        let (row, col) = self.pos_to_rc(self.sel.head);
+        let line = self.line(row);
+        let Some(MdStart { next, len, .. }) = md_start(&line) else { return false };
+        if col < len {
+            return false;
+        }
+        let mut open = None;
+        if self.rope.lines().take(row + 1).fold(false, |_, l| md_in_fence(&l.to_string(), &mut open)) {
+            return false;
+        }
+        if line.chars().skip(len).all(char::is_whitespace) {
+            let start = self.line_start(row);
+            self.replace(start..start + self.line_len(row), "", Some(Sel::at(start)), EditKind::Other);
+        } else {
+            let at = self.sel.head;
+            self.replace(at..at, &format!("\n{next}"), None, EditKind::Other);
+        }
+        true
+    }
+
     pub fn new(text: &str) -> Self {
         let crlf = text.contains("\r\n");
         let text = if crlf { text.replace("\r\n", "\n") } else { text.to_string() };
@@ -1326,6 +1381,80 @@ fn detect_indent(text: &str) -> String {
     } else {
         "    ".into()
     }
+}
+
+/// A Markdown heading line's level (`## Title` is 2): `#`s, then a space or the line's end.
+pub fn md_heading(line: &str) -> Option<usize> {
+    let t = line.trim_end_matches(['\r', '\n']);
+    let lead = t.len() - t.trim_start_matches(' ').len();
+    let hashes = t[lead..].chars().take_while(|c| *c == '#').count();
+    (lead < 4 && (1..=6).contains(&hashes) && t[lead + hashes..].chars().next().is_none_or(|c| c == ' ')).then_some(hashes)
+}
+
+pub fn md_start(line: &str) -> Option<MdStart> {
+    let c: Vec<char> = line.chars().collect();
+    let spaces = |from: usize| c[from.min(c.len())..].iter().take_while(|x| **x == ' ').count();
+    let mut i = c.iter().take_while(|x| matches!(x, ' ' | '\t')).count();
+    let quoted = c.get(i) == Some(&'>');
+    while c.get(i) == Some(&'>') {
+        i += 1;
+        i += spaces(i);
+    }
+    let mut next: String = c[..i].iter().collect();
+    let digits = c[i.min(c.len())..].iter().take_while(|x| x.is_ascii_digit()).count();
+    let mark_end = if matches!(c.get(i), Some('-' | '*' | '+')) && c.get(i + 1) == Some(&' ') {
+        next.push(c[i]);
+        i + 1
+    } else if (1..10).contains(&digits) && matches!(c.get(i + digits), Some('.' | ')')) && c.get(i + digits + 1) == Some(&' ') {
+        let n: u64 = c[i..i + digits].iter().collect::<String>().parse().ok()?;
+        next.push_str(&format!("{}{}", n + 1, c[i + digits]));
+        i + digits + 1
+    } else {
+        return quoted.then_some(MdStart { next, len: i, task: None });
+    };
+    let gap = spaces(mark_end);
+    next.extend(&c[mark_end..mark_end + gap]);
+    let mut len = mark_end + gap;
+    let mut task = None;
+    if c.get(len) == Some(&'[') && matches!(c.get(len + 1), Some(' ' | 'x' | 'X')) && c.get(len + 2) == Some(&']') && c.get(len + 3).is_none_or(|x| *x == ' ') {
+        let gap = spaces(len + 3);
+        task = Some((len + 1, c[len + 1] != ' '));
+        next.push_str("[ ]");
+        next.extend(&c[len + 3..len + 3 + gap]);
+        len += 3 + gap;
+    }
+    Some(MdStart { next, len, task })
+}
+
+/// Feed a Markdown file's lines in order: whether this one is part of a fenced code block (its
+/// opening and closing lines too). `open` is the fence being inside of, between calls.
+pub fn md_in_fence(line: &str, open: &mut Option<(char, usize)>) -> bool {
+    let t = line.trim();
+    let mark = t.chars().next().filter(|c| matches!(c, '`' | '~')).map(|c| (c, t.chars().take_while(|x| *x == c).count())).filter(|(_, n)| *n >= 3);
+    match (*open, mark) {
+        // Closing: the same mark, at least as long, and nothing else on the line.
+        (Some((c, n)), Some((m, run))) if m == c && run >= n && t.chars().all(|x| x == c) => {
+            *open = None;
+            true
+        }
+        (Some(_), _) => true,
+        // A backtick fence's info string has no backtick, else it's `code` in a line.
+        (None, Some((c, run))) if c == '~' || !t[run..].contains('`') => {
+            *open = Some((c, run));
+            true
+        }
+        (None, _) => false,
+    }
+}
+
+/// How a Markdown line starts, if it's a list item, checklist item, numbered item or quote.
+pub struct MdStart {
+    /// What the next line starts with (numbers count up, a checkbox is unticked).
+    pub next: String,
+    /// How many chars this line's own start takes (marks and the spaces after them).
+    pub len: usize,
+    /// A checklist item's box: the column of the char inside `[ ]`, and whether it's ticked.
+    pub task: Option<(usize, bool)>,
 }
 
 #[cfg(test)]

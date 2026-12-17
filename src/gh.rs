@@ -657,6 +657,19 @@ pub fn merge_methods(root: &Path) -> Vec<&'static str> {
     if allowed.is_empty() { vec!["merge", "squash", "rebase"] } else { allowed }
 }
 
+/// The token `gh` is signed in with (github.com), asked once: pictures attached to a private
+/// repository's pull requests only load with it. Kept in memory only.
+pub fn auth_token() -> Option<String> {
+    static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TOKEN
+        .get_or_init(|| {
+            let out = crate::tools::command(&gh_bin()).args(["auth", "token", "--hostname", "github.com"]).env("GH_PROMPT_DISABLED", "1").stdin(Stdio::null()).output().ok()?;
+            let t = String::from_utf8(out.stdout).ok()?.trim().to_string();
+            (out.status.success() && !t.is_empty()).then_some(t)
+        })
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

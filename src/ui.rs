@@ -327,3 +327,52 @@ mod ref_label_tests {
         assert_eq!(shown, [("main", true), ("origin/dev", false), ("v1", false)]);
     }
 }
+
+/// What's folded (a section of a page, a card), by key: kept while the app runs.
+fn folds() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static FOLDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    FOLDS.get_or_init(Default::default)
+}
+
+pub fn toggle_fold(key: &str) {
+    if let Ok(mut f) = folds().lock() {
+        if !f.remove(key) {
+            f.insert(key.to_string());
+        }
+    }
+}
+
+/// The kit's scrollbar for a scroll area that keeps its own handle (a list, a page that scrolls to a
+/// place). It draws over the area wherever it sits, so it goes in the area or beside it.
+pub fn scrollbar(handle: &(impl gpui_kit::component::scroll::ScrollbarHandle + Clone)) -> gpui_kit::component::scroll::Scrollbar {
+    gpui_kit::component::scroll::Scrollbar::new(handle)
+}
+
+/// A tab of a view's own tab row (Conversation / Commits / Files changed): the open one is
+/// brighter, with a line under it.
+pub fn tab(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .h(theme::h_bar())
+        .px(px(8.))
+        .whitespace_nowrap()
+        .text_size(theme::text_md())
+        .border_b_2()
+        .border_color(if active { theme::accent() } else { gpui::transparent_black() })
+        .text_color(if active { theme::fg_bright() } else { theme::fg_dim() })
+        .when(!active, |d| d.hover(|s| s.text_color(theme::fg())))
+        .child(label.into())
+}
+
+pub fn is_folded(key: &str) -> bool {
+    folds().lock().map(|f| f.contains(key)).unwrap_or(false)
+}
+
+/// A card on the editor's background (a comment, a tool call, a form group).
+pub fn card() -> Div {
+    div().flex().flex_col().rounded(theme::r_lg()).border_1().border_color(theme::border()).bg(theme::bg_card()).overflow_hidden()
+}

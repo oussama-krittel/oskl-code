@@ -90,6 +90,8 @@ pub enum Lang {
     C,
     /// C++, and headers (`.h` too: C++'s grammar reads C headers as well).
     Cpp,
+    /// Markdown: colored by a line reader, no grammar.
+    Markdown,
 }
 
 pub fn detect(path: &Path) -> Option<Lang> {
@@ -115,6 +117,7 @@ pub fn detect(path: &Path) -> Option<Lang> {
         "tf" | "tfvars" | "hcl" | "tftest" => Lang::Terraform,
         "java" => Lang::Java,
         "c" => Lang::C,
+        "md" | "markdown" | "mdx" => Lang::Markdown,
         "h" | "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" | "inl" | "ino" => Lang::Cpp,
         _ if name == ".zshrc" || name == ".bashrc" || name.ends_with(".env") || name == ".envrc" => Lang::Bash,
         _ if name == "cargo.lock" => Lang::Toml,
@@ -147,7 +150,7 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
         Lang::Toml => (tree_sitter_toml_ng::LANGUAGE.into(), tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), ""),
         Lang::Terraform => (tree_sitter_hcl::LANGUAGE.into(), include_str!("hcl_highlights.scm").into(), ""),
         // Colored by `columns`, not tree-sitter.
-        Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql => return None,
+        Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql | Lang::Markdown => return None,
         Lang::Java => (tree_sitter_java::LANGUAGE.into(), tree_sitter_java::HIGHLIGHTS_QUERY.into(), ""),
         Lang::C => (tree_sitter_c::LANGUAGE.into(), tree_sitter_c::HIGHLIGHT_QUERY.into(), ""),
         // C++'s own query adds to C's (as editors that use these grammars do).
@@ -173,6 +176,7 @@ pub fn highlight(lang: Lang, text: &str) -> Option<LineSpans> {
         Lang::Tsv => return Some(columns(text, b'\t')),
         Lang::Sql => return Some(sql(text, false)),
         Lang::Tsql => return Some(sql(text, true)),
+        Lang::Markdown => return Some(markdown(text)),
         _ => {}
     }
     let config = config(lang)?;
@@ -376,6 +380,204 @@ fn columns(text: &str, sep: u8) -> LineSpans {
             col = 0;
         }
         out.push(row);
+    }
+    out
+}
+
+/// What each mark of Markdown is colored as (indexes into `NAMES`).
+struct MdColors {
+    head: u8,
+    bold: u8,
+    italic: u8,
+    code: u8,
+    link: u8,
+    url: u8,
+    mark: u8,
+    quote: u8,
+    task: u8,
+    fence: u8,
+}
+
+/// Colors Markdown line by line: headings, `code`, **bold**, *italic*, [links](url), list and quote
+/// marks, fenced code (nothing inside it is read as Markdown) and front matter. No grammar: it
+/// stays quick on big files, and a mark that isn't closed just isn't colored.
+fn markdown(text: &str) -> LineSpans {
+    // Past this a line's inline marks aren't read (a minified paste costs nothing).
+    const MAX_INLINE: usize = 2000;
+    let idx = |n: &str| NAMES.iter().position(|x| *x == n).unwrap_or(0) as u8;
+    let m = MdColors {
+        head: idx("keyword"),
+        bold: idx("type"),
+        italic: idx("constant.builtin"),
+        code: idx("string"),
+        link: idx("function"),
+        url: idx("attribute"),
+        mark: idx("punctuation.special"),
+        quote: idx("comment"),
+        task: idx("number"),
+        fence: idx("punctuation.delimiter"),
+    };
+    let mut out: LineSpans = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    // Front matter needs its closing line; without one a leading `---` is a rule.
+    let has_front = text.starts_with("---") && text.lines().skip(1).any(|l| matches!(l.trim_end(), "---" | "..."));
+    let mut front = false;
+    for (n, line) in text.split('\n').enumerate() {
+        let c: Vec<char> = line.chars().collect();
+        let len = c.len();
+        let whole = |h: u8| if len == 0 { Vec::new() } else { vec![(0..len, h)] };
+        let t = c.iter().position(|ch| !matches!(ch, ' ' | '\t')).unwrap_or(len);
+        let rest = line.trim();
+        if (n == 0 && has_front && rest == "---") || front {
+            front = n == 0 || !matches!(rest, "---" | "...");
+            out.push(whole(m.quote));
+            continue;
+        }
+        if let Some((ch, run)) = fence {
+            let closes = t < len && c[t..].iter().take_while(|x| **x == ch).count() >= run && c[t..].iter().all(|x| *x == ch || *x == ' ');
+            if closes {
+                fence = None;
+            }
+            out.push(whole(if closes { m.fence } else { m.code }));
+            continue;
+        }
+        if t < len && matches!(c[t], '`' | '~') {
+            let run = c[t..].iter().take_while(|x| **x == c[t]).count();
+            // A backtick fence's info string has no backtick (else it's `code` in a line).
+            if run >= 3 && (c[t] == '~' || !c[t + run..].contains(&'`')) {
+                fence = Some((c[t], run));
+                out.push(whole(m.fence));
+                continue;
+            }
+        }
+        let hashes = c[t..].iter().take_while(|x| **x == '#').count();
+        if t < 4 && (1..=6).contains(&hashes) && c.get(t + hashes).is_none_or(|x| *x == ' ') {
+            out.push(whole(m.head));
+            continue;
+        }
+        let bare: Vec<char> = rest.chars().filter(|x| *x != ' ').collect();
+        if bare.len() >= 3 && matches!(bare[0], '-' | '*' | '_') && bare.iter().all(|x| *x == bare[0]) {
+            out.push(whole(m.mark));
+            continue;
+        }
+        let mut row = Vec::new();
+        // `> ` marks (nested ones too), then a list mark and its checkbox.
+        let mut at = t;
+        while c.get(at) == Some(&'>') {
+            row.push((at..at + 1, m.mark));
+            at += 1;
+            while c.get(at) == Some(&' ') {
+                at += 1;
+            }
+        }
+        let quoted = at > t;
+        let digits = c[at.min(len)..].iter().take_while(|x| x.is_ascii_digit()).count();
+        let bullet = c.get(at).is_some_and(|x| matches!(x, '-' | '*' | '+')) && c.get(at + 1) == Some(&' ');
+        let numbered = digits > 0 && digits < 10 && matches!(c.get(at + digits), Some('.' | ')')) && c.get(at + digits + 1) == Some(&' ');
+        if bullet || numbered {
+            let end = at + if bullet { 1 } else { digits + 1 };
+            row.push((at..end, m.mark));
+            at = end;
+            while c.get(at) == Some(&' ') {
+                at += 1;
+            }
+            if bullet && c.get(at) == Some(&'[') && matches!(c.get(at + 1), Some(' ' | 'x' | 'X')) && c.get(at + 2) == Some(&']') && c.get(at + 3).is_none_or(|x| *x == ' ') {
+                row.push((at..at + 3, m.task));
+                at += 3;
+            }
+        }
+        let found = if len <= MAX_INLINE { inline(&c, at, &m) } else { Vec::new() };
+        // Quoted text reads as a comment where nothing else colors it.
+        if quoted {
+            let mut end = at;
+            for (r, h) in found {
+                if r.start > end {
+                    row.push((end..r.start, m.quote));
+                }
+                end = r.end;
+                row.push((r, h));
+            }
+            if end < len {
+                row.push((end..len, m.quote));
+            }
+        } else {
+            row.extend(found);
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// The inline marks of a line from `from`, in order and never overlapping.
+fn inline(c: &[char], from: usize, m: &MdColors) -> Vec<(Range<usize>, u8)> {
+    let len = c.len();
+    // The first `pat` at or after `i` that isn't escaped.
+    let find = |pat: &[char], i: usize| (i..(len + 1).saturating_sub(pat.len())).find(|&j| c[j..].starts_with(pat) && (j == 0 || c[j - 1] != '\\'));
+    let word = |i: usize| c.get(i).is_some_and(|x| x.is_alphanumeric());
+    let mut out = Vec::new();
+    let mut i = from;
+    while i < len {
+        let ch = c[i];
+        let mut hit: Vec<(Range<usize>, u8)> = Vec::new();
+        match ch {
+            '\\' => {
+                i += 2;
+                continue;
+            }
+            '`' => {
+                let run = c[i..].iter().take_while(|x| **x == '`').count();
+                match find(&vec!['`'; run], i + run) {
+                    Some(j) => hit.push((i..j + run, m.code)),
+                    None => {
+                        i += run;
+                        continue;
+                    }
+                }
+            }
+            '*' | '_' => {
+                let double = c.get(i + 1) == Some(&ch);
+                let mark = if double { vec![ch; 2] } else { vec![ch] };
+                // `snake_case` and `2 * 3` aren't emphasis: it opens before a word and closes after one.
+                let opens = c.get(i + mark.len()).is_some_and(|x| !x.is_whitespace()) && !(ch == '_' && i > from && word(i - 1));
+                let close = (i + mark.len() + 1..len).find(|&j| c[j..].starts_with(&mark) && !c[j - 1].is_whitespace() && c[j - 1] != '\\' && !(ch == '_' && word(j + mark.len())) && (double || c.get(j + 1) != Some(&ch)));
+                match close.filter(|_| opens) {
+                    Some(j) => hit.push((i..j + mark.len(), if double { m.bold } else { m.italic })),
+                    None => {
+                        i += mark.len();
+                        continue;
+                    }
+                }
+            }
+            '[' | '!' => {
+                let open = if ch == '!' { i + 1 } else { i };
+                if c.get(open) == Some(&'[')
+                    && let Some(j) = find(&[']'], open + 1)
+                    && c.get(j + 1) == Some(&'(')
+                    && let Some(k) = find(&[')'], j + 2)
+                {
+                    hit = vec![(i..j + 1, m.link), (j + 1..k + 1, m.url)];
+                } else {
+                    i += 1;
+                    continue;
+                }
+            }
+            'h' if !(i > 0 && word(i - 1)) && (c[i..].starts_with(&['h', 't', 't', 'p', ':', '/', '/']) || c[i..].starts_with(&['h', 't', 't', 'p', 's', ':', '/', '/'])) => {
+                let mut j = i;
+                while j < len && !c[j].is_whitespace() && !matches!(c[j], '<' | '>' | ')') {
+                    j += 1;
+                }
+                while j > i && matches!(c[j - 1], '.' | ',' | ';' | ':' | '!' | '?') {
+                    j -= 1;
+                }
+                hit.push((i..j, m.url));
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        }
+        i = hit.last().map_or(i + 1, |(r, _)| r.end);
+        out.extend(hit);
     }
     out
 }

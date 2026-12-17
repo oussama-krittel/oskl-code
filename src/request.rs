@@ -36,6 +36,11 @@ pub enum Request {
     OpenFile { path: PathBuf, line: Option<usize>, preview: bool },
     /// Show a file as a preview but leave the keyboard where it is (explorer single click).
     ShowFile(PathBuf),
+    /// Show a Markdown or SVG file rendered, in place (a link followed from a rendered page),
+    /// scrolled to a heading when the link names one (`plan.md#section`).
+    ShowRendered(PathBuf, Option<String>),
+    /// Open one Mermaid diagram (its text) of a Markdown page in a tab of its own.
+    OpenDiagram(PathBuf, String),
     /// Open a file and select char columns `cols` on `line` (0-based).
     OpenAt { path: PathBuf, line: usize, cols: std::ops::Range<usize> },
     OpenDiff { spec: DiffSpec, preview: bool },

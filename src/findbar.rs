@@ -29,14 +29,42 @@ pub enum FindEvent {
 
 impl EventEmitter<FindEvent> for FindBar {}
 
+/// What's searched without being editable: it marks and shows its own matches.
+#[derive(Clone)]
+pub enum ReadOnly {
+    Diff(WeakEntity<crate::diff_view::DiffView>),
+    /// A rendered Markdown page.
+    Page(WeakEntity<crate::preview::PreviewView>),
+}
+
+impl ReadOnly {
+    /// How many matches there are, and the one shown.
+    fn set_find(&self, re: Option<regex::Regex>, cx: &mut App) -> (usize, Option<usize>) {
+        match self {
+            ReadOnly::Diff(d) => d.update(cx, |d, cx| d.set_find(re, cx)),
+            ReadOnly::Page(p) => p.update(cx, |p, cx| p.set_find(re, cx)),
+        }
+        .unwrap_or_default()
+    }
+
+    fn find_step(&self, forward: bool, cx: &mut App) -> Option<usize> {
+        match self {
+            ReadOnly::Diff(d) => d.update(cx, |d, cx| d.find_step(forward, cx)),
+            ReadOnly::Page(p) => p.update(cx, |p, cx| p.find_step(forward, cx)),
+        }
+        .ok()
+        .flatten()
+    }
+}
+
 pub struct FindBar {
     pub query: Entity<Editor>,
     replace: Entity<Editor>,
     pub show_replace: bool,
     opts: Options,
     target: Option<WeakEntity<Editor>>,
-    /// Searching a read-only diff instead of an editor (no replace there).
-    diff: Option<WeakEntity<crate::diff_view::DiffView>>,
+    /// Searching a read-only diff or page instead of an editor (no replace there).
+    diff: Option<ReadOnly>,
     matches: Arc<Vec<Range<usize>>>,
     current: Option<usize>,
     error: Option<String>,
@@ -94,8 +122,8 @@ impl FindBar {
 
     /// Opens on `target`, starting from its selection (used as the query when it's one line).
     pub fn open(&mut self, target: Entity<Editor>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.diff.take().and_then(|d| d.upgrade()) {
-            d.update(cx, |d, cx| d.set_find(None, cx));
+        if let Some(d) = self.diff.take() {
+            d.set_find(None, cx);
         }
         let (sel_text, origin) = {
             let e = target.read(cx);
@@ -124,9 +152,14 @@ impl FindBar {
 
     /// Opens on a read-only diff: the same search, matches highlighted in its rows.
     pub fn open_diff(&mut self, target: Entity<crate::diff_view::DiffView>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_read_only(ReadOnly::Diff(target.downgrade()), window, cx);
+    }
+
+    /// Opens on something searched without being edited (a diff, a rendered page).
+    pub fn open_read_only(&mut self, target: ReadOnly, window: &mut Window, cx: &mut Context<Self>) {
         self.close(cx);
         self.show_replace = false;
-        self.diff = Some(target.downgrade());
+        self.diff = Some(target);
         self.query.update(cx, |q, cx| {
             q.buf.select_all();
             cx.notify();
@@ -139,8 +172,8 @@ impl FindBar {
         if let Some(t) = self.target.as_ref().and_then(|t| t.upgrade()) {
             t.update(cx, |e, cx| e.set_find_matches(Arc::default(), None, cx));
         }
-        if let Some(d) = self.diff.take().and_then(|d| d.upgrade()) {
-            d.update(cx, |d, cx| d.set_find(None, cx));
+        if let Some(d) = self.diff.take() {
+            d.set_find(None, cx);
         }
         self.target = None;
         self._target_sub = None;
@@ -154,7 +187,7 @@ impl FindBar {
     fn refresh(&mut self, jump: bool, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text();
         self.error = None;
-        if let Some(diff) = self.diff.as_ref().and_then(|d| d.upgrade()) {
+        if let Some(diff) = self.diff.clone() {
             let re = match SearchPanel::matcher(&query, self.opts) {
                 Ok(re) if !query.is_empty() => Some(re),
                 Ok(_) => None,
@@ -163,7 +196,7 @@ impl FindBar {
                     None
                 }
             };
-            let (n, current) = diff.update(cx, |d, cx| d.set_find(re, cx));
+            let (n, current) = diff.set_find(re, cx);
             self.matches = Arc::new(vec![0..0; n]);
             self.current = current;
             return cx.notify();
@@ -202,8 +235,8 @@ impl FindBar {
 
     /// Next (or previous) match after the cursor, wrapping around.
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if let Some(diff) = self.diff.as_ref().and_then(|d| d.upgrade()) {
-            self.current = diff.update(cx, |d, cx| d.find_step(forward, cx));
+        if let Some(diff) = self.diff.clone() {
+            self.current = diff.find_step(forward, cx);
             return cx.notify();
         }
         let Some(target) = self.target() else { return };

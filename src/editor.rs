@@ -18,6 +18,10 @@ use std::time::Duration;
 // The change peek: the card a click on a gutter change mark opens.
 #[path = "peek.rs"]
 mod peek;
+// Markdown: ⌘B / ⌘I, tables, pictures, [[wikilinks]], focus mode.
+#[path = "md_editor.rs"]
+mod md_editor;
+pub use md_editor::{MdBold, MdItalic, toggle_focus};
 
 actions!(
     editor,
@@ -449,6 +453,7 @@ pub struct Editor {
     hover_wait: Option<Range<usize>>,
     /// `.env` values to hide, per row, for this buffer version.
     env_masks: Option<(u64, Arc<Vec<Option<Range<usize>>>>)>,
+    md: md_editor::State,
 }
 
 /// Lines per press for the scroll-view shortcuts.
@@ -532,6 +537,7 @@ impl Editor {
             hover_info: None,
             hover_wait: None,
             env_masks: None,
+            md: Default::default(),
         }
     }
 
@@ -882,7 +888,17 @@ impl Editor {
     }
 
     /// Cheap check for the gutter: the next line with text is indented deeper.
+    /// What folds at `row`: in Markdown a heading's section, else (and for anything else there)
+    /// the lines indented deeper.
+    fn fold_range(&self, row: usize) -> Option<(usize, usize)> {
+        let heading = (self.lang == Some(Lang::Markdown)).then(|| self.buf.heading_fold(row)).flatten();
+        heading.or_else(|| self.buf.fold_range(row))
+    }
+
     fn foldable_quick(&self, row: usize) -> bool {
+        if self.lang == Some(Lang::Markdown) && crate::buffer::md_heading(&self.buf.line(row)).is_some() {
+            return true;
+        }
         let Some(base) = self.buf.indent_width(row) else { return false };
         (row + 1..(row + 50).min(self.buf.line_count())).find_map(|r| self.buf.indent_width(r)).is_some_and(|w| w > base)
     }
@@ -899,7 +915,7 @@ impl Editor {
     pub fn toggle_fold(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(i) = self.folds.iter().position(|(s, _)| *s == row) {
             self.folds.remove(i);
-        } else if let Some(f) = self.buf.fold_range(row) {
+        } else if let Some(f) = self.fold_range(row) {
             self.folds.push(f);
         }
         self.rebuild_folds();
@@ -936,7 +952,7 @@ impl Editor {
     fn fold(&mut self, _: &Fold, _: &mut Window, cx: &mut Context<Self>) {
         let (row, _) = self.cursor_rc();
         // The innermost region containing the cursor.
-        let target = (0..=row).rev().filter_map(|r| self.buf.fold_range(r)).find(|(s, e)| *s == row || (row > *s && row <= *e));
+        let target = (0..=row).rev().filter_map(|r| self.fold_range(r)).find(|(s, e)| *s == row || (row > *s && row <= *e));
         if let Some(f) = target
             && !self.folds.contains(&f)
         {
@@ -963,7 +979,7 @@ impl Editor {
         let mut r = 0;
         self.folds.clear();
         while r < self.buf.line_count() {
-            match self.buf.fold_range(r) {
+            match self.fold_range(r) {
                 Some(f) => {
                     self.folds.push(f);
                     r = f.1 + 1;
@@ -1156,6 +1172,9 @@ impl Editor {
 
     pub(crate) fn link_for_pos(&mut self, pos: usize, cx: &mut Context<Self>) -> Option<(Range<usize>, Hsla)> {
         use crate::definition::{Found, Hit};
+        if let Some((range, target)) = self.md_wiki_range(pos) {
+            return target.map(|_| (range, theme::accent_text()));
+        }
         let hit = crate::definition::hit_at(&self.buf, pos)?;
         let (range, module) = match &hit {
             Hit::Module(_, r) => (r.clone(), true),
@@ -1275,6 +1294,9 @@ impl Editor {
     pub fn go_to_definition(&mut self, pos: usize, cx: &mut Context<Self>) {
         use crate::definition::Found;
         self.completion = None;
+        if self.md_wiki_go(pos, cx) {
+            return;
+        }
         match crate::definition::find(&self.buf, pos, self.path.as_deref(), self.root.as_deref()) {
             Found::At(t) => self.land(t, cx),
             Found::Nothing => {}
@@ -1297,6 +1319,9 @@ impl Editor {
 
     /// After a character typed at a single cursor: close tags, then update the suggestions.
     fn after_type(&mut self, text: &str) {
+        if self.md_after_type() {
+            return;
+        }
         if self.suggest.is_some() {
             return self.refresh_completion(true);
         }
@@ -1375,6 +1400,7 @@ impl Editor {
         let link = self.tag_link();
         self.buf.replace(start..head, &text, Some(Sel::at(cursor)), crate::buffer::EditKind::Other);
         self.sync_tag(link);
+        self.md_after_accept();
         self.after_edit(cx);
         // Into a folder: keep listing what's inside.
         if item.kind == Kind::Folder {
@@ -1692,7 +1718,14 @@ impl Editor {
         match self.mode {
             EditorMode::SingleLine => cx.emit(EditorEvent::Submit),
             EditorMode::MultiLine if self.chat && !window.modifiers().shift => cx.emit(EditorEvent::Submit),
-            _ => self.edit(cx, |b| b.newline()),
+            _ => {
+                let markdown = self.lang == Some(Lang::Markdown);
+                self.edit(cx, |b| {
+                    if !(markdown && b.newline_markdown()) {
+                        b.newline()
+                    }
+                })
+            }
         }
     }
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -1713,12 +1746,18 @@ impl Editor {
         if self.completion.is_some() {
             return self.accept_completion(cx);
         }
+        if self.md_table_tab(false, cx) {
+            return;
+        }
         match self.mode {
             EditorMode::SingleLine => cx.emit(EditorEvent::Tab),
             _ => self.edit_rows(cx, |b| b.indent_lines(false)),
         }
     }
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.md_table_tab(true, cx) {
+            return;
+        }
         if self.mode != EditorMode::SingleLine {
             self.edit_rows(cx, |b| b.indent_lines(true))
         }
@@ -1774,6 +1813,9 @@ impl Editor {
         }
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if self.md_paste_picture(cx) {
+            return;
+        }
         let clip = cx.read_from_clipboard();
         let image = clip.as_ref().and_then(|c| c.entries().iter().find_map(|e| if let ClipboardEntry::Image(i) = e { Some(i.clone()) } else { None }));
         if self.chat
@@ -2134,13 +2176,16 @@ impl Editor {
 
     fn shape_highlighted(&self, window: &mut Window, row: usize, display: String, map: &[usize]) -> ShapedLine {
         let spans = self.spans.as_ref().and_then(|s| s.get(row)).filter(|s| !s.is_empty());
+        // Focus mode dims the rows outside the cursor's paragraph.
+        let dim = self.md_dimmed(row);
+        let tone = |c: Hsla| if dim { c.opacity(0.3) } else { c };
         let Some(spans) = spans.filter(|_| !display.is_empty()) else {
-            return self.shape(window, display, theme::fg());
+            return self.shape(window, display, tone(theme::fg()));
         };
         let mono = self.mono();
         let mut italic = mono.clone();
         italic.style = FontStyle::Italic;
-        let run = |len: usize, color: Hsla, f: &Font| TextRun { len, font: f.clone(), color, background_color: None, underline: None, strikethrough: None };
+        let run = |len: usize, color: Hsla, f: &Font| TextRun { len, font: f.clone(), color: tone(color), background_color: None, underline: None, strikethrough: None };
         let last = map.len() - 1;
         let mut runs = Vec::new();
         let mut pos = 0;
@@ -2189,6 +2234,7 @@ impl Editor {
         let top = bounds.top() / px(1.);
         let width = bounds.size.width / px(1.);
         let height = bounds.size.height / px(1.);
+        self.md_focus_frame(height);
         let line_count = self.buf.line_count();
 
         // Gutter geometry.
@@ -2235,6 +2281,9 @@ impl Editor {
         }
         if std::mem::take(&mut self.center_on_next_layout) {
             self.scroll_y = cursor_disp as f32 * line_h - height / 3.;
+            if self.md_typewriter() {
+                self.scroll_y = cursor_disp as f32 * line_h + (line_h - height) / 2.;
+            }
             self.autoscroll = None;
         }
         if let Some(tight) = self.autoscroll.take() {
@@ -2245,6 +2294,10 @@ impl Editor {
             }
             if y + line_h > self.scroll_y + height - margin {
                 self.scroll_y = y + line_h - height + margin;
+            }
+            // Focus mode: the cursor's line stays in the middle.
+            if self.md_typewriter() {
+                self.scroll_y = y + (line_h - height) / 2.;
             }
             let x = self.buf.display_col(row, col) as f32 * char_w;
             if !wrap_on && x < self.scroll_x {
@@ -3929,12 +3982,14 @@ impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .key_context("Editor")
+            .key_context(if self.lang == Some(Lang::Markdown) { "Editor markdown" } else { "Editor" })
             .track_focus(&self.focus)
             .cursor(if self.link.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_action(cx.listener(Self::go_to_definition_action))
             .on_action(cx.listener(Self::show_hover))
+            .on_action(cx.listener(Self::md_bold))
+            .on_action(cx.listener(Self::md_italic))
             .on_action(cx.listener(Self::move_left))
             .on_action(cx.listener(Self::move_right))
             .on_action(cx.listener(Self::move_up))

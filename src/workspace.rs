@@ -35,6 +35,9 @@ use std::time::Duration;
 // Go to symbol, the problems panel and the change peek's diff: new code kept out of this file.
 #[path = "code_nav.rs"]
 mod code_nav;
+// Markdown pages: focus mode, export as HTML or PDF, pictures dropped on a page.
+#[path = "ws_markdown.rs"]
+mod ws_markdown;
 
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
@@ -57,6 +60,7 @@ actions!(
         Space1, Space2, Space3, Space4, Space5, Space6, Space7, Space8, Space9,
         ToSpace1, ToSpace2, ToSpace3, ToSpace4, ToSpace5, ToSpace6, ToSpace7, ToSpace8, ToSpace9,
         LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, ToggleZen, ExitZen, GoToSymbol,
+        ToggleFocusMode, ExportHtml, ExportPdf,
     ]
 );
 
@@ -278,6 +282,8 @@ enum TabKind {
 enum FindOn {
     Editor(WeakEntity<Editor>),
     Diff(WeakEntity<DiffView>),
+    /// A rendered Markdown page.
+    Page(WeakEntity<PreviewView>),
 }
 
 impl FindOn {
@@ -285,6 +291,7 @@ impl FindOn {
         match self {
             FindOn::Editor(e) => e.entity_id(),
             FindOn::Diff(d) => d.entity_id(),
+            FindOn::Page(p) => p.entity_id(),
         }
     }
 }
@@ -572,6 +579,9 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("max", "Maximize / restore this pane (⌘⌥Enter)", false),
     ("window-color", "Tint this window's title bar: window-color <#rrggbb or a name: blue, teal, green, amber, clay, rose, violet, gray> · off", true),
     ("zen", "Zen mode: hide everything but the editor (⌘K Z); again, or Esc, brings it back", false),
+    ("focus", "Focus mode: dims all but the paragraph you write in, its line kept in the middle", false),
+    ("export-html", "Export the Markdown page in front as one HTML file (styles, pictures and diagrams inside)", false),
+    ("export-pdf", "Export the Markdown page in front as a PDF (A4)", false),
     ("buffers", "Files open in this pane (⌘E)", false),
     ("git", "Run any git command: git <args>", true),
     ("!", "Run a shell command: !<command>", true),
@@ -1465,6 +1475,17 @@ impl Workspace {
                 self.open_file(path.clone(), None, true, window, cx);
                 self.keep_focus = false;
             }
+            Request::ShowRendered(path, anchor) => {
+                self.open_preview(path.clone(), None, false, false, window, cx);
+                let page = match self.active.and_then(|a| self.tabs.get(a)).map(|t| &t.kind) {
+                    Some(TabKind::Preview(v)) => Some(v.clone()),
+                    _ => None,
+                };
+                if let (Some(anchor), Some(v)) = (anchor, page) {
+                    v.update(cx, |v, cx| v.jump_to(anchor, cx));
+                }
+            }
+            Request::OpenDiagram(path, src) => self.open_diagram(path.clone(), src.clone(), window, cx),
             Request::OpenAt { path, line, cols } => {
                 self.open_file(path.clone(), None, true, window, cx);
                 if let Some(ed) = self.active_editor() {
@@ -2635,6 +2656,7 @@ impl Workspace {
     /// or a new one beside it), the rest in the same place; folders join the workspace.
     fn drop_paths(&mut self, paths: Vec<PathBuf>, pane: usize, zone: DropZone, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_hint = None;
+        let paths = self.drop_pictures_on_page(paths, pane, zone, cx);
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.is_dir());
         let mut target = (pane, zone);
         for f in files {
@@ -2862,6 +2884,17 @@ impl Workspace {
         }
     }
 
+    /// One Mermaid diagram of a page in a tab of its own (zoomed and moved like a picture).
+    fn open_diagram(&mut self, path: PathBuf, src: String, window: &mut Window, cx: &mut Context<Self>) {
+        let open = |t: &Tab| matches!(&t.kind, TabKind::Preview(v) if v.read(cx).kind == preview::Kind::Diagram && v.read(cx).path == path && v.read(cx).diagram == src);
+        if let Some(ix) = self.tabs.iter().position(open) {
+            return self.activate(ix, window, cx);
+        }
+        let view = cx.new(|cx| PreviewView::diagram(path, src, window, cx));
+        let sub = cx.subscribe_in(&view, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx));
+        self.add_tab(TabKind::Preview(view), sub, false, window, cx);
+    }
+
     /// ⌃⌘V (or ⌘K V): the preview in the split to the right (made if there's none); typing stays here.
     fn preview_to_side(&mut self, _: &PreviewToSide, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active else { return };
@@ -2910,6 +2943,7 @@ impl Workspace {
             }
         }
         let view = cx.new(|cx| PreviewView::new(path, source, window, cx));
+        view.update(cx, |v, cx| v.set_font_size(self.font_size, cx));
         let sub = cx.subscribe_in(&view, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx));
         self.add_tab(TabKind::Preview(view), sub, preview_tab, window, cx);
         if side {
@@ -3726,6 +3760,11 @@ impl Workspace {
                     });
                     vec![]
                 }
+                // A rendered page's text follows the code text size.
+                TabKind::Preview(v) => {
+                    v.update(cx, |v, cx| v.set_font_size(size, cx));
+                    vec![]
+                }
                 _ => vec![],
             };
             for e in eds {
@@ -4397,9 +4436,14 @@ impl Workspace {
             TabKind::Diff(d) => Some(d.clone()),
             _ => None,
         });
-        let target = match (diff, self.active_editor()) {
-            (Some(d), _) => FindOn::Diff(d.downgrade()),
-            (None, Some(ed)) => FindOn::Editor(ed.downgrade()),
+        let page = self.active.and_then(|ix| match &self.tabs[ix].kind {
+            TabKind::Preview(p) if p.read(cx).kind == preview::Kind::Markdown => Some(p.downgrade()),
+            _ => None,
+        });
+        let target = match (page, diff, self.active_editor()) {
+            (Some(p), ..) => FindOn::Page(p),
+            (_, Some(d), _) => FindOn::Diff(d.downgrade()),
+            (_, None, Some(ed)) => FindOn::Editor(ed.downgrade()),
             _ => return self.flash("Open a file to search in it".into(), true, cx),
         };
         if self.cmd_mode.is_some() {
@@ -4420,6 +4464,7 @@ impl Workspace {
                     self.find.update(cx, |f, cx| f.open_diff(d, window, cx));
                 }
             }
+            FindOn::Page(p) => self.find.update(cx, |f, cx| f.open_read_only(crate::findbar::ReadOnly::Page(p), window, cx)),
         }
         cx.notify();
     }
@@ -4438,6 +4483,11 @@ impl Workspace {
                     window.focus(&d.read(cx).focus_target(cx), cx);
                 }
             }
+            FindOn::Page(p) => {
+                if let Some(p) = p.upgrade() {
+                    window.focus(&p.read(cx).focus_target(cx), cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -4449,6 +4499,7 @@ impl Workspace {
         let active = self.pane(*pane)?.active.and_then(|t| self.tab_ix(t))?;
         let ok = match (&self.tabs[active].kind, on) {
             (TabKind::Diff(d), FindOn::Diff(w)) => d.entity_id() == w.entity_id(),
+            (TabKind::Preview(p), FindOn::Page(w)) => p.entity_id() == w.entity_id(),
             (TabKind::Editor(e), FindOn::Editor(w)) => e.entity_id() == w.entity_id(),
             (TabKind::DiffEdit(_), FindOn::Editor(w)) => self.diff_edit_right(active).is_some_and(|e| e.entity_id() == w.entity_id()),
             (TabKind::Merge(m), FindOn::Editor(w)) => self.merge_results.iter().any(|(v, e)| v == m && e.entity_id() == w.entity_id()),
@@ -5213,6 +5264,9 @@ impl Workspace {
             "scm" | "sc" => self.show_git(&ShowGit, window, cx),
             "output" => self.toggle_output(&ToggleOutput, window, cx),
             "zen" => self.toggle_zen(window, cx),
+            "focus" => self.toggle_focus_mode(&ToggleFocusMode, window, cx),
+            "export-html" => self.export_html(&ExportHtml, window, cx),
+            "export-pdf" => self.export_pdf(&ExportPdf, window, cx),
             "window-color" => self.set_window_color_from(rest, cx),
             "zoom" => match rest {
                 "in" | "+" => self.zoom(1., cx),
@@ -7038,6 +7092,8 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Diagrams are drawn as sharp as this display needs.
+        preview::set_display_scale(window.scale_factor());
         if let Some(ed) = self.active_editor() {
             *self.agent_editor.borrow_mut() = Some(ed.downgrade());
         }
@@ -7243,6 +7299,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::toggle_preview))
+            .on_action(cx.listener(Self::toggle_focus_mode))
+            .on_action(cx.listener(Self::export_html))
+            .on_action(cx.listener(Self::export_pdf))
             .on_action(cx.listener(Self::preview_to_side))
             .on_action(cx.listener(Self::open_folder_new_window))
             .on_action(cx.listener(Self::next_window))
@@ -7471,6 +7530,14 @@ fn root_is_project(root: &Path) -> bool {
 #[cfg(test)]
 #[path = "git_tests.rs"]
 mod git_tests;
+
+#[cfg(test)]
+#[path = "ws_md_tests.rs"]
+mod md_tests;
+
+#[cfg(test)]
+#[path = "ws_preview_tests.rs"]
+mod preview_tests;
 
 #[cfg(test)]
 mod ui_tests {
@@ -8935,7 +9002,7 @@ mod ui_tests {
             cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(900.)));
             cx.run_until_parked();
             let table: f32 = (0..3).map(|c| width(cx, c) / gpui::px(1.)).sum();
-            let page = cx.debug_bounds("preview-page").unwrap().size.width / gpui::px(1.) - 64.;
+            let page = cx.debug_bounds("preview-page").unwrap().size.width / gpui::px(1.) - 80.;
             assert!(table > page - 6., "at {w}px the table spans the page ({table} of {page}px), not its narrowest");
             let last = b(cx, "md-cell-1-3-0".into());
             let page = cx.debug_bounds("preview-markdown").unwrap();
@@ -8966,10 +9033,12 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         while w <= 2300. {
             cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(1000.)));
             cx.run_until_parked();
-            let page = b(cx, "preview-page".into()).expect("the preview").size.width / gpui::px(1.) - 64.;
+            let page = b(cx, "preview-page".into()).expect("the preview").size.width / gpui::px(1.) - 80.;
             for (table, cols, rows) in [(1, 4, 5), (2, 3, 4)] {
                 let width: f32 = (0..cols).map(|c| b(cx, format!("md-cell-{table}-0-{c}")).unwrap_or_else(|| panic!("table {table}")).size.width / gpui::px(1.)).sum();
-                assert!(width > page - 6. || width >= cols as f32 * 90. && page < cols as f32 * 90., "window {w}: table {table} is {width}px on a {page}px page");
+                // As wide as the page, or as its own text needs when that is less.
+            let needs = if table == 1 { 520. } else { page };
+            assert!(width > page.min(needs) - 6. || width >= cols as f32 * 90. && page < cols as f32 * 90., "window {w}: table {table} is {width}px on a {page}px page");
                 let last = b(cx, format!("md-cell-{table}-{}-0", rows - 1)).unwrap();
                 let text = b(cx, format!("md-cell-text-{table}-{}-0", rows - 1)).unwrap();
                 assert!(text.bottom() <= last.bottom() + gpui::px(0.5), "window {w}: table {table}'s last row isn't cut off");

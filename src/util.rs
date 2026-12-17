@@ -88,6 +88,11 @@ pub fn parse_location(line: &str) -> Option<(String, usize, usize)> {
     None
 }
 
+/// Standard base64 with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    crate::api::send::base64(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

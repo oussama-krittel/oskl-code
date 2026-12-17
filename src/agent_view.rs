@@ -1323,7 +1323,7 @@ impl AgentView {
         if let Some(Item::Text(text)) = self.log.items.get(ix)
             && self.md.get(&ix).is_none_or(|(len, _)| *len != text.len())
         {
-            self.md.insert(ix, (text.len(), Rc::new(Markdown::parse(text, &self.root))));
+            self.md.insert(ix, (text.len(), Rc::new(Markdown::parse_doc(text))));
         }
         self.draw_item(ix, cx)
     }
@@ -1377,7 +1377,7 @@ impl AgentView {
                     .into_any_element()
             }
             Item::Text(text) => {
-                let md = self.md.get(&ix).map(|(_, md)| md.clone()).unwrap_or_else(|| Rc::new(Markdown::parse(text, root)));
+                let md = self.md.get(&ix).map(|(_, md)| md.clone()).unwrap_or_else(|| Rc::new(Markdown::parse_doc(text)));
                 let open = self.opener(cx);
                 let text = text.clone();
                 div()

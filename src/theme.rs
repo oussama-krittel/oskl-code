@@ -315,6 +315,27 @@ pub fn blame_age(age_days: f64) -> Hsla {
     Hsla { h: 0.08, s: 0.75, l: 0.25 + 0.35 * t, a: 0.35 + 0.65 * t }
 }
 
+// Sizes, corners and colors the Markdown preview draws with (from the reworked theme of PR #16,
+// here on the current theme's colors).
+pub fn text_sm() -> Pixels { px(11.) }
+pub fn text_md() -> Pixels { px(12.) }
+pub fn r_sm() -> Pixels { px(6.) }
+pub fn r_lg() -> Pixels { px(10.) }
+/// A tab row's height.
+pub fn h_bar() -> Pixels { px(32.) }
+
+/// The accent as text or an icon (links, what is on).
+pub fn accent_text() -> Hsla { accent() }
+pub fn warning() -> Hsla { git_modified() }
+pub fn success() -> Hsla { git_added() }
+pub fn danger() -> Hsla { git_deleted() }
+/// Hover on any surface: the text color, faint, so it needs no value per theme or background.
+pub fn ghost_hover() -> Hsla { fg().opacity(0.07) }
+
+/// The code font's name, and the font for shaping code.
+pub fn mono_font() -> &'static str { MONO_FONT }
+pub fn mono() -> gpui::Font { gpui::font(MONO_FONT) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
