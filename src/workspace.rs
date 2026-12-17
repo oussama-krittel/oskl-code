@@ -69,7 +69,7 @@ actions!(
         Space1, Space2, Space3, Space4, Space5, Space6, Space7, Space8, Space9,
         ToSpace1, ToSpace2, ToSpace3, ToSpace4, ToSpace5, ToSpace6, ToSpace7, ToSpace8, ToSpace9,
         LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, ToggleZen, ExitZen, GoToSymbol,
-        ToggleFocusMode, ExportHtml, ExportPdf, NewUntitled,
+        ToggleFocusMode, ExportHtml, ExportPdf, NewUntitled, ReopenClosedTab,
     ]
 );
 
@@ -181,6 +181,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("cmd-shift-v", TogglePreview, None),
         crate::keybindings::kb("alt-cmd-o", OpenInDefaultApp, None),
         crate::keybindings::kb("cmd-n", NewUntitled, None),
+        crate::keybindings::kb("cmd-shift-t", ReopenClosedTab, None),
         crate::keybindings::kb("cmd-k v", PreviewToSide, None),
         crate::keybindings::kb("ctrl-cmd-v", PreviewToSide, None),
         crate::keybindings::kb("cmd-k f", CloseFolder, None),
@@ -620,6 +621,8 @@ const COMMANDS: &[(&str, &str, bool)] = &[
 
 pub struct Workspace {
     focus: FocusHandle,
+    /// Files closed lately, the last one last, with where their view was (⌘⇧T); at most 30.
+    closed_tabs: Vec<(PathBuf, Option<(usize, usize, f32)>)>,
     /// The Outline's list, and the item it last showed at the cursor.
     outline_scroll: UniformListScrollHandle,
     outline_at: Option<usize>,
@@ -737,6 +740,8 @@ pub struct Workspace {
     keep_focus: bool,
     /// The open confirmation dialog.
     ask: Option<AskState>,
+    /// A question asked from where the window isn't at hand (a save after formatting): shown next frame.
+    pending_ask: Option<crate::dialog::Ask>,
     session_saved: String,
     _session_tasks: Vec<Task<()>>,
     _quit_sub: Option<Subscription>,
@@ -793,6 +798,7 @@ impl Workspace {
         let mut ws = Self {
             focus: cx.focus_handle(),
             outline_scroll: UniformListScrollHandle::new(),
+            closed_tabs: Vec::new(),
             outline_at: None,
             git: repo.clone(),
             folders: Vec::new(),
@@ -889,6 +895,7 @@ impl Workspace {
             navigating: false,
             keep_focus: false,
             ask: None,
+            pending_ask: None,
             session_saved: String::new(),
             _session_tasks: Vec::new(),
             _quit_sub: None,
@@ -2335,6 +2342,7 @@ impl Workspace {
             space: self.space,
             first_space_name: Some(self.spaces[0].name.clone()),
             window_color: self.shell.color,
+            closed: self.closed_tabs.clone(),
             side_w: self.side_w,
             folders: self.folders.iter().map(|f| f.read(cx).root.clone()).collect(),
             window: self.place.clone(),
@@ -2374,6 +2382,7 @@ impl Workspace {
         }
         let Some(saved) = crate::session::load(&self.root(cx)) else { return };
         self.shell.color = saved.window_color;
+        self.closed_tabs = saved.closed.iter().rev().take(30).rev().cloned().collect();
         self.graph_scopes = saved.graph.clone();
         self.apply_graph_scopes(cx);
         for dir in saved.folders.iter().filter(|d| d.is_dir()) {
@@ -3413,6 +3422,17 @@ impl Workspace {
         }
         let id = self.tabs[ix].id;
         let pane = self.pane_of_tab(id);
+        // Kept for ⌘⇧T: the file and where it was being read.
+        let closed = match &self.tabs[ix].kind {
+            TabKind::Editor(e) => e.read(cx).path.clone().map(|p| (p, Some(e.read(cx).view_state()))),
+            TabKind::Preview(v) => Some((v.read(cx).path.clone(), None)),
+            _ => None,
+        };
+        if let Some((path, view)) = closed {
+            self.closed_tabs.retain(|(p, _)| *p != path);
+            self.closed_tabs.push((path, view));
+            self.closed_tabs.drain(..self.closed_tabs.len().saturating_sub(30));
+        }
         if let TabKind::Preview(v) = &self.tabs[ix].kind {
             v.clone().update(cx, |v, cx| v.release(window, cx));
         }
@@ -3431,6 +3451,21 @@ impl Workspace {
             window.focus(&self.focus, cx);
         }
         cx.notify();
+    }
+
+    /// ⌘⇧T: the file closed last, at its cursor and scroll; again for the one before.
+    fn reopen_closed_tab(&mut self, _: &ReopenClosedTab, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some((path, view)) = self.closed_tabs.pop() {
+            if !path.is_file() {
+                continue;
+            }
+            self.open_file(path, None, false, window, cx);
+            if let (Some(view), Some(ed)) = (view, self.active_editor()) {
+                ed.update(cx, |ed, cx| ed.restore_view(view, cx));
+            }
+            return;
+        }
+        self.flash("No closed tab to reopen".into(), false, cx);
     }
 
     /// Closing a tab with unsaved changes: Save (a file deleted meanwhile is written back) or
@@ -3477,6 +3512,15 @@ impl Workspace {
                         // A deleted file's folder may be gone too.
                         if let Some(dir) = ed.read(cx).path.as_ref().and_then(|p| p.parent()) {
                             let _ = std::fs::create_dir_all(dir);
+                        }
+                        // Changed by another program meanwhile: which version stays, then close.
+                        if ed.read(cx).changed_on_disk() {
+                            let close: Then = Box::new(move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                                if let Some(ix) = ws.tab_ix(id) {
+                                    ws.close_tab(ix, true, window, cx);
+                                }
+                            });
+                            return ws.ask_overwrite(ed, Some(close), cx);
                         }
                         if let Err(e) = ed.update(cx, |ed, cx| ed.save(cx)) {
                             return ws.flash(format!("Save failed: {e}"), true, cx);
@@ -3574,6 +3618,9 @@ impl Workspace {
     }
 
     fn finish_save(&mut self, ed: Entity<Editor>, cx: &mut Context<Self>) {
+        if ed.read(cx).changed_on_disk() {
+            return self.ask_overwrite(ed, None, cx);
+        }
         match ed.update(cx, |ed, cx| ed.save(cx)) {
             Ok(()) => {
                 let name = ed.read(cx).path.as_ref().map(|p| self.rel(p, cx)).unwrap_or_default();
@@ -3584,6 +3631,43 @@ impl Workspace {
             }
             Err(e) => self.flash(format!("Save failed: {e}"), true, cx),
         }
+    }
+
+    /// Another program wrote the file since it was read here: whose version stays. `then` runs
+    /// once it's settled (closing the tab, after "Save" when closing).
+    fn ask_overwrite(&mut self, ed: Entity<Editor>, then: Option<Then>, cx: &mut Context<Self>) {
+        let name = ed.read(cx).path.as_ref().map(|p| self.rel(p, cx)).unwrap_or_default();
+        let me = cx.entity().downgrade();
+        let then = Rc::new(RefCell::new(then));
+        let ask = crate::dialog::Ask {
+            title: format!("{name} was changed by another program"),
+            detail: "Keep Mine replaces it with your text here. Use Theirs loads what is in the file now; ⌘Z then brings your text back.".into(),
+            buttons: vec!["Use Theirs".into(), "Keep Mine".into()],
+            danger: false,
+            cancel_default: true,
+            cancel_label: None,
+            output: None,
+            on_answer: Rc::new(move |answer, window, cx| {
+                let (ed, me, then) = (ed.clone(), me.clone(), then.clone());
+                window.defer(cx, move |window, cx| {
+                    me.update(cx, |ws, cx| {
+                        if answer == 0 {
+                            ed.update(cx, |e, cx| e.reload(cx));
+                        } else if let Err(e) = ed.update(cx, |e, cx| e.save_over(cx)) {
+                            return ws.flash(format!("Save failed: {e}"), true, cx);
+                        } else {
+                            ws.flash(format!("Saved {}", ed.read(cx).path.as_ref().map(|p| ws.rel(p, cx)).unwrap_or_default()), false, cx);
+                        }
+                        if let Some(then) = then.borrow_mut().take() {
+                            then(ws, window, cx);
+                        }
+                    })
+                    .ok();
+                });
+            }),
+        };
+        self.pending_ask = Some(ask);
+        cx.notify();
     }
 
     fn close_active(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -4366,6 +4450,13 @@ impl Workspace {
             this.update(cx, |ws, cx| {
                 ws.autosave_tasks.remove(&id);
                 if !ws.settings.autosave || !editor.read(cx).buf.is_dirty() {
+                    return;
+                }
+                // Another program changed it: asks once which version stays, instead of writing over it.
+                if editor.read(cx).changed_on_disk() {
+                    if ws.ask.is_none() && ws.pending_ask.is_none() {
+                        ws.ask_overwrite(editor.clone(), None, cx);
+                    }
                     return;
                 }
                 match editor.update(cx, |e, cx| e.save(cx)) {
@@ -7260,6 +7351,9 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.ask.is_none() && let Some(ask) = self.pending_ask.take() {
+            self.open_ask(ask, window, cx);
+        }
         // Diagrams are drawn as sharp as this display needs.
         preview::set_display_scale(window.scale_factor());
         let bounds_cell = self.window_bounds.clone();
@@ -7459,6 +7553,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::open_in_default_app))
+            .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(|ws, _: &NewUntitled, window, cx| ws.new_untitled(None, window, cx)))
             .on_action(cx.listener(Self::export_html))
             .on_action(cx.listener(Self::export_pdf))

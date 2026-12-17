@@ -64,6 +64,9 @@ pub struct Session {
     /// The title bar's tint (0xRRGGBB), to tell this project's window apart.
     #[serde(default)]
     pub window_color: Option<u32>,
+    /// Files closed lately, the last one last, with cursor row, column and scroll (⌘⇧T); at most 30.
+    #[serde(default)]
+    pub closed: Vec<(PathBuf, Option<(usize, usize, f32)>)>,
 }
 
 /// A space besides the first: its name and color, its splits and their items, its sidebar.
@@ -191,6 +194,7 @@ mod tests {
             space: 1,
             first_space_name: Some("Code".into()),
             window_color: Some(0x3f8f8a),
+            closed: vec![("/p/gone.ts".into(), Some((4, 2, 80.))), ("/p/plan.md".into(), None)],
         };
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Session>(&text).unwrap(), s);

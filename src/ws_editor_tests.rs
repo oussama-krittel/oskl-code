@@ -19,6 +19,12 @@ fn wait_for(cx: &mut VisualTestContext, what: &str, done: impl Fn(&mut VisualTes
     panic!("timed out waiting for {what}");
 }
 
+fn click_on(cx: &mut VisualTestContext, sel: &'static str) {
+    let at = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel} on screen")).center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
 fn open(ws: &gpui::Entity<Workspace>, name: &str, cx: &mut VisualTestContext) -> gpui::Entity<crate::editor::Editor> {
     let path = ws.read_with(cx, |ws, cx| ws.root(cx)).join(name);
     ws.update_in(cx, |ws, window, cx| ws.open_file(path, None, false, window, cx));
@@ -247,4 +253,59 @@ fn option_cmd_o_opens_the_file_in_its_default_app(cx: &mut TestAppContext) {
     wait_for(cx, "the file handed to macOS", |_| crate::live_server::OPENED.with(|o| !o.borrow().is_empty()));
     let opened = crate::live_server::OPENED.with(|o| o.borrow().clone());
     assert_eq!(opened, [root.join("notes.md").to_string_lossy().to_string()]);
+}
+
+#[gpui::test]
+fn saving_asks_when_another_program_changed_the_file(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    let file = ws.read_with(cx, |ws, cx| ws.root(cx)).join("a.txt");
+    std::fs::write(&file, "one\n").unwrap();
+    ws.update_in(cx, |ws, window, cx| ws.open_file(file.clone(), None, false, window, cx));
+    cx.run_until_parked();
+    let ed = ws.read_with(cx, |ws, _| ws.active_editor()).unwrap();
+    ed.update(cx, |e, cx| e.apply_format("mine\n", cx));
+    std::fs::write(&file, "theirs\n").unwrap();
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n", "nothing written before the answer");
+    cx.update(|window, _| window.refresh());
+    click_on(cx, "dialog-button-Keep Mine");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+    ed.update(cx, |e, cx| e.apply_format("mine again\n", cx));
+    std::fs::write(&file, "theirs again\n").unwrap();
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    click_on(cx, "dialog-button-Use Theirs");
+    cx.run_until_parked();
+    assert_eq!((ed.read_with(cx, |e, _| e.text()), std::fs::read_to_string(&file).unwrap()), ("theirs again\n".into(), "theirs again\n".into()));
+}
+
+#[gpui::test]
+fn closed_tabs_are_saved_with_the_session_for_reopening_after_a_restart(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        std::fs::write(dir.join("a.txt"), "1\n2\n3\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    });
+    cx.run_until_parked();
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    for f in ["a.txt", "b.txt"] {
+        ws.update_in(cx, |ws, window, cx| ws.open_file(root.join(f), None, false, window, cx));
+        cx.run_until_parked();
+    }
+    ws.update_in(cx, |ws, window, cx| {
+        let ix = ws.tabs.iter().position(|t| matches!(&t.kind, TabKind::Editor(e) if e.read(cx).path.as_ref().is_some_and(|p| p.ends_with("a.txt")))).unwrap();
+        ws.close_tab(ix, true, window, cx);
+        ws.save_session(cx);
+    });
+    assert_eq!(crate::session::load(&root).unwrap().closed.len(), 1, "saved with the session");
+
+    // A new window (a restart): ⌘⇧T brings it back.
+    let (ws2, cx2) = cx.add_window_view(|window, cx| Workspace::new(root.clone(), window, cx));
+    ws2.update_in(cx2, |ws, window, cx| ws.restore_session(window, cx));
+    cx2.run_until_parked();
+    ws2.update_in(cx2, |ws, window, cx| ws.reopen_closed_tab(&super::ReopenClosedTab, window, cx));
+    cx2.run_until_parked();
+    assert!(ws2.read_with(cx2, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone()).is_some_and(|p| p.ends_with("a.txt"))));
 }

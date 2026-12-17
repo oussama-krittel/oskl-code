@@ -20,6 +20,13 @@ thread_local! {
     static STICKY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
 pub fn sticky_scroll() -> bool {
     STICKY.with(|m| m.get())
 }
@@ -395,6 +402,8 @@ pub struct Editor {
     pub secret: bool,
     /// A new file not saved anywhere yet (⌘N): its number, "Untitled-N".
     pub untitled: Option<usize>,
+    /// A hash of the file as it was last read or written here: another program's change differs.
+    disk: Option<u64>,
     /// The type picked for its text (`:type md`), an extension; None: its name's.
     kind: Option<String>,
     /// Long lines wrap at the box's width, which grows with them (a commit message).
@@ -511,6 +520,7 @@ impl Editor {
             placeholder: SharedString::default(),
             secret: false,
             untitled: None,
+            disk: None,
             kind: None,
             wrap: false,
             fill_height: false,
@@ -590,6 +600,7 @@ impl Editor {
 
     pub fn load(&mut self, path: PathBuf, root: Option<PathBuf>, cx: &mut Context<Self>) {
         let bytes = std::fs::read(&path).unwrap_or_default();
+        self.disk = Some(hash_of(&bytes));
         self.buf = self.buf.replaced(&String::from_utf8_lossy(&bytes));
         self.lang = highlight::detect(&path);
         self.path = Some(path);
@@ -757,6 +768,7 @@ impl Editor {
     pub fn load_keeping_text(&mut self, path: PathBuf, root: Option<PathBuf>, cx: &mut Context<Self>) {
         self.kind = None;
         self.lang = highlight::detect(&path);
+        self.disk = Some(hash_of(self.buf.text_for_disk().as_bytes()));
         self.path = Some(path);
         self.root = root;
         self.buf.mark_saved();
@@ -767,8 +779,25 @@ impl Editor {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        if self.changed_on_disk() {
+            anyhow::bail!("it was changed by another program. Press ⌘S in its tab to choose which version to keep");
+        }
+        self.save_over(cx)
+    }
+
+    /// Something else wrote the file since it was read or saved here, and not what's typed here.
+    /// A file deleted meanwhile is not: saving puts it back.
+    pub fn changed_on_disk(&self) -> bool {
+        let (Some(path), Some(seen)) = (&self.path, self.disk) else { return false };
+        std::fs::read(path).is_ok_and(|now| hash_of(&now) != seen && now != self.buf.text_for_disk().as_bytes())
+    }
+
+    /// Writes the file whatever is in it now.
+    pub fn save_over(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let Some(path) = self.path.clone() else { anyhow::bail!("no path") };
-        std::fs::write(&path, self.buf.text_for_disk())?;
+        let text = self.buf.text_for_disk();
+        std::fs::write(&path, &text)?;
+        self.disk = Some(hash_of(text.as_bytes()));
         self.buf.mark_saved();
         self.refresh_git(cx);
         cx.emit(EditorEvent::Saved);
@@ -781,8 +810,14 @@ impl Editor {
         if self.buf.is_dirty() {
             return;
         }
+        self.reload(cx);
+    }
+
+    /// The file as it is on disk (one step back with ⌘Z).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(path) = &self.path else { return };
         let Ok(bytes) = std::fs::read(path) else { return };
+        self.disk = Some(hash_of(&bytes));
         let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
         if text != self.buf.text() {
             self.buf.set_text(&text, true);
