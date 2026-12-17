@@ -474,6 +474,9 @@ pub struct Editor {
     find_current: Option<usize>,
     pub user_email: Option<String>,
     pub font_size: f32,
+    /// Set for a text box in the interface (a comment, a pull request's description): its size at
+    /// 100%, which then follows the interface zoom (`ui::scale`) rather than the code text size.
+    pub ui_size: Option<f32>,
     char_w: Option<(f32, f32)>,
     line_copy: Option<String>,
     center_on_next_layout: bool,
@@ -569,6 +572,7 @@ impl Editor {
             find_current: None,
             user_email: None,
             font_size: 12.,
+            ui_size: None,
             char_w: None,
             line_copy: None,
             center_on_next_layout: false,
@@ -4219,6 +4223,9 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(size) = self.ui_size {
+            self.font_size = size * crate::ui::scale();
+        }
         div()
             .size_full()
             .key_context(if self.lang == Some(Lang::Markdown) { "Editor markdown" } else { "Editor" })

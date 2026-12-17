@@ -112,7 +112,7 @@ pub struct PrView {
     /// Finish your review: comment, approve or request-changes.
     pub review_kind: &'static str,
     /// The conversation's box at the bottom, beside its preview.
-    comment_input: Entity<Editor>,
+    pub comment_input: Entity<Editor>,
     comment_preview: Entity<MdPreview>,
     /// The tree beside the diff: its width (drag its edge), its filter.
     tree_w: f32,
@@ -174,7 +174,7 @@ impl PrView {
             let placeholder = placeholder.to_string();
             cx.new(move |cx| {
                 let mut ed = Editor::new(if single { EditorMode::SingleLine } else { EditorMode::MultiLine }, cx);
-                ed.font_size = 12.;
+                ed.ui_size = Some(12.);
                 ed.placeholder = placeholder.into();
                 ed.wrap = !single;
                 ed

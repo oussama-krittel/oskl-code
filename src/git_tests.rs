@@ -1796,3 +1796,38 @@ fn compare_branches_from_the_pull_requests_panel(cx: &mut gpui::TestAppContext) 
     assert_eq!(compare, Some(("main".to_string(), "feature".to_string())), "the branch checked out against the default one");
     assert!(cx.debug_bounds("compare-base").is_some() && cx.debug_bounds("compare-other").is_some(), "both sides can be picked");
 }
+
+#[gpui::test]
+fn a_pull_requests_text_boxes_follow_the_interface_zoom_not_the_code_size(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
+        sh(dir, "git switch -qc login && printf 'login\\n' > login.txt && git add . && git commit -qm 'Login page' && git push -q origin login:refs/pull/7/head && git switch -q main && git branch -qD login");
+        fake_gh();
+    });
+    settle(&ws, cx);
+    click(cx, "act-prs");
+    settle(&ws, cx);
+    click(cx, "pr-row-7");
+    settle(&ws, cx);
+    let size = |cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| match &ws.tabs[ws.active.unwrap()].kind {
+            TabKind::Pr(v) => v.read(cx).comment_input.read(cx).font_size,
+            _ => panic!("the pull request is open"),
+        })
+    };
+    let _ = at(cx, "pr-comment-input");
+    assert_eq!(size(cx), 12.);
+    // In memory only: saving the settings would reach the other tests.
+    crate::ui::set_scale(0.8);
+    cx.update(|_, cx| cx.refresh_windows());
+    settle(&ws, cx);
+    let zoomed = size(cx);
+    crate::ui::set_scale(1.);
+    assert!((zoomed - 9.6).abs() < 1e-3, "the comment box shrinks with the interface: {zoomed}");
+    ws.update(cx, |ws, _| ws.font_size = 16.);
+    cx.update(|_, cx| cx.refresh_windows());
+    settle(&ws, cx);
+    assert_eq!(size(cx), 12., "the code text size leaves it alone");
+}

@@ -181,13 +181,13 @@ impl CommitView {
         let title = cx.new(|cx| {
             let mut e = Editor::new(EditorMode::SingleLine, cx);
             e.placeholder = "Title".into();
-            e.font_size = 13.;
+            e.ui_size = Some(13.);
             e
         });
         let body = cx.new(|cx| {
             let mut e = Editor::new(EditorMode::MultiLine, cx);
             e.placeholder = "Description (Markdown)".into();
-            e.font_size = 12.;
+            e.ui_size = Some(12.);
             e.wrap = true;
             e
         });
