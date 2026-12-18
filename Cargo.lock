@@ -6487,6 +6487,7 @@ dependencies = [
  "protox",
  "pulldown-cmark",
  "quick-xml 0.41.0",
+ "raw-window-handle",
  "redis",
  "regex",
  "reqwest",

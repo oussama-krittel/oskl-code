@@ -65,6 +65,8 @@ pub struct Session {
     pub space: usize,
     #[serde(default)]
     pub first_space_name: Option<String>,
+    #[serde(default)]
+    pub first_space_pin: Option<String>,
     /// The title bar's tint (0xRRGGBB), to tell this project's window apart.
     #[serde(default)]
     pub window_color: Option<u32>,
@@ -89,6 +91,9 @@ pub struct SpaceSession {
     pub focused: usize,
     pub side: String,
     pub side_visible: bool,
+    /// The view it's pinned to ("git", "terminal"…).
+    #[serde(default)]
+    pub pin: Option<String>,
 }
 
 /// The branches a repository's graph shows: all of them, or a pick (both off: Auto).
@@ -200,9 +205,10 @@ mod tests {
             folders: vec![],
             window: Some(super::WindowPlace { display: Some("ABC".into()), state: "fullscreen".into(), x: 10., y: 20., w: 1200., h: 800. }),
             graph: vec![super::GraphScope { root: "/p".into(), all: false, only: vec!["main".into(), "origin/java".into()] }],
-            spaces: vec![super::SpaceSession { name: "DB".into(), color: 2, layout: LayoutState::Pane(0), panes: vec![PaneState::default()], focused: 0, side: "databases".into(), side_visible: true }],
+            spaces: vec![super::SpaceSession { name: "DB".into(), color: 2, layout: LayoutState::Pane(0), panes: vec![PaneState::default()], focused: 0, side: "databases".into(), side_visible: true, pin: Some("git".into()) }],
             space: 1,
             first_space_name: Some("Code".into()),
+            first_space_pin: None,
             window_color: Some(0x3f8f8a),
             closed: vec![("/p/gone.ts".into(), Some((4, 2, 80.))), ("/p/plan.md".into(), None)],
             picked: vec!["/p/api".into(), "/p/web".into()],

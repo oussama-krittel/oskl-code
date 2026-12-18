@@ -57,6 +57,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "open" => r#"<path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/><path d="M6 10l3-3M7 7h2v2"/>"#,
         "chevron-down" => r#"<path d="M4 6l4 4 4-4"/>"#,
         "chevron-left" => r#"<path d="M10 4L6 8l4 4"/>"#,
+        "pin" => r#"<path d="M6 2.5h4M6.8 2.5v4L4.5 9h7L9.2 6.5v-4M8 9v4.5"/>"#,
         "maximize" => r#"<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>"#,
         "chevron-right" => r#"<path d="M6 4l4 4-4 4"/>"#,
         "folder" => r#"<path d="M1.5 3.5h4.2l1.5 1.5h7.3v8h-13z"/>"#,

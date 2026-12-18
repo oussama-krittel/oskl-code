@@ -223,7 +223,7 @@ impl Workspace {
     }
 
     pub(super) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.shell.zen {
+        if self.shell.zen || self.pin().is_some() {
             return None;
         }
         let compact = self.shell.stack;
@@ -334,6 +334,8 @@ impl Workspace {
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())
+                .group(id)
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -350,8 +352,35 @@ impl Workspace {
                     let side = if side == Side::Files { ws.code_side() } else { side };
                     ws.select_side(side, w, cx);
                 }))
+                .when_some(super::ws_pins::Pin::of(side), |d, pin| d.on_mouse_down(MouseButton::Right, cx.listener(move |ws, ev: &MouseDownEvent, _, cx| ws.open_pin_menu(pin, ev.position, cx))))
                 .child(label)
                 .when(count > 0, |d| d.child(div().text_size(px(10.)).text_color(theme::accent()).font_weight(FontWeight::SEMIBOLD).child(count.to_string())))
+                // Pin it as a space: on the tab's corner while the mouse is on it (taking no room).
+                .when_some(super::ws_pins::Pin::of(side), |d, pin| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("{id}-pin")))
+                            .debug_selector(move || format!("{id}-pin"))
+                            .invisible()
+                            .group_hover(id, |s| s.visible())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .absolute()
+                            .top(px(-1.))
+                            .right(px(-3.))
+                            .size(px(14.))
+                            .rounded(px(4.))
+                            .bg(theme::bg_popup())
+                            .hover(|s| s.bg(theme::selected()))
+                            .tooltip(ui::tooltip("Pin as a space of its own: only this view, no bars (⌃⌘P unpins)"))
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                cx.stop_propagation();
+                                ws.pin_space(pin, w, cx);
+                            }))
+                            .child(ui::small_icon("pin", theme::accent()).size(px(10.))),
+                    )
+                })
         };
         let button = |id: &'static str, icon: &'static str, tip: &'static str, on: bool| {
             div()

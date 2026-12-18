@@ -47,6 +47,9 @@ mod ws_outline;
 // Compare with the clipboard, and two files from the explorer.
 #[path = "ws_compare.rs"]
 mod ws_compare;
+// Pinned spaces: one view, or one terminal, with nothing around it.
+#[path = "ws_pins.rs"]
+mod ws_pins;
 
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
@@ -68,7 +71,7 @@ actions!(
         Buffer1, Buffer2, Buffer3, Buffer4, Buffer5, Buffer6, Buffer7, Buffer8, Buffer9,
         Space1, Space2, Space3, Space4, Space5, Space6, Space7, Space8, Space9,
         ToSpace1, ToSpace2, ToSpace3, ToSpace4, ToSpace5, ToSpace6, ToSpace7, ToSpace8, ToSpace9,
-        LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, ToggleZen, ExitZen, GoToSymbol,
+        LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, TogglePin, ToggleZen, ExitZen, GoToSymbol,
         ToggleFocusMode, ExportHtml, ExportPdf, NewUntitled, ReopenClosedTab,
     ]
 );
@@ -127,6 +130,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("ctrl-cmd-n", NewSpace, None),
         crate::keybindings::kb("ctrl-cmd-w", CloseSpace, None),
         crate::keybindings::kb("ctrl-cmd-o", SpaceOverview, None),
+        crate::keybindings::kb("ctrl-cmd-p", TogglePin, None),
         crate::keybindings::kb("cmd-k z", ToggleZen, None),
         crate::keybindings::kb("escape", ExitZen, Some("Workspace && zen")),
         crate::keybindings::kb("cmd-alt-enter", ZoomPane, None),
@@ -444,6 +448,8 @@ struct SpaceSlot {
     /// Index into SPACE_COLORS.
     color: usize,
     saved: Option<SpaceState>,
+    /// One view (or a terminal) with nothing around it (`ws_pins`).
+    pin: Option<ws_pins::Pin>,
 }
 
 struct SpaceState {
@@ -596,6 +602,8 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("split", "Split down (⌘⇧\\), optionally opening a file: split <path>", true),
     ("term", "Terminal in this pane (⌘T); term <cmd> runs a command", true),
     ("close", "Close this pane (⌘⇧W)", false),
+    ("pin", "Pin as a space, nothing around it: pin code | git | prs | data | api | terminal (⌃⌘P)", true),
+    ("unpin", "Unpin this space: its bars come back (⌃⌘P)", false),
     ("space", "Spaces: space new [name] · rename <name> · close · move <n> · <n> (⌃1–9 go, ⌃⌥1–9 move, ⌃⌘O overview)", true),
     ("only", "Close all other panes", false),
     ("max", "Maximize / restore this pane (⌘⌥Enter)", false),
@@ -746,6 +754,11 @@ pub struct Workspace {
     zoomed: bool,
     /// Extra left padding for the top-left pane's header so the window buttons don't cover it.
     lights_pad: f32,
+    /// Over a pinned terminal: the window buttons are hidden, and the bar at the top edge shown.
+    lights_hidden: bool,
+    pin_reveal: bool,
+    /// Right-click on a view: Pin as a space.
+    pin_menu: Option<ui::PopMenu<Workspace>>,
     shell: shell::Shell,
     pane_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     split_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -894,7 +907,7 @@ impl Workspace {
             has_project,
             panes: vec![Pane { id: 0, items: Vec::new(), active: None, back: Vec::new(), fwd: Vec::new() }],
             layout: Layout::Pane(0),
-            spaces: vec![SpaceSlot { name: "Main".into(), color: 0, saved: None }],
+            spaces: vec![SpaceSlot { name: "Main".into(), color: 0, saved: None, pin: None }],
             space: 0,
             last_space: 0,
             rail_open: false,
@@ -907,6 +920,9 @@ impl Workspace {
             next_id: 1,
             zoomed: false,
             lights_pad: 0.,
+            lights_hidden: false,
+            pin_reveal: false,
+            pin_menu: None,
             shell: Default::default(),
             pane_bounds: Default::default(),
             split_bounds: Default::default(),
@@ -2157,7 +2173,12 @@ impl Workspace {
                 }
             }
             None => {
-                // It's in another space: go there (a file is open in one place only).
+                // It's in another space: go there (a file is open in one place only); a pinned
+                // space takes it instead of sending you away.
+                if self.pin().is_some() && self.stored_space_of_tab(id).is_some() {
+                    self.bring_tab(id);
+                    return self.activate(ix, window, cx);
+                }
                 if let Some(sp) = self.stored_space_of_tab(id) {
                     self.switch_space(sp, window, cx);
                     return self.activate(ix, window, cx);
@@ -2252,7 +2273,7 @@ impl Workspace {
         };
         // The first color not in use (they repeat past seven).
         let color = (0..SPACE_COLORS.len()).find(|c| !self.spaces.iter().any(|s| s.color == *c)).unwrap_or(n % SPACE_COLORS.len());
-        self.spaces.push(SpaceSlot { name: name.unwrap_or_else(|| format!("Space {}", n + 1)), color, saved: Some(st) });
+        self.spaces.push(SpaceSlot { name: name.unwrap_or_else(|| format!("Space {}", n + 1)), color, saved: Some(st), pin: None });
         self.switch_space(n, window, cx);
         n
     }
@@ -2355,6 +2376,9 @@ impl Workspace {
         }
         let closing = self.space;
         let to = if self.last_space != closing && self.last_space < self.spaces.len() { self.last_space } else if closing > 0 { closing - 1 } else { 1 };
+        // Its tabs go to a space that isn't pinned, if there's one.
+        let free = |i: &usize| *i != closing && self.spaces[*i].pin.is_none();
+        let to = if free(&to) { to } else { (0..self.spaces.len()).find(free).unwrap_or(to) };
         let tabs: Vec<usize> = self.panes.iter().flat_map(|p| p.items.iter().copied()).collect();
         self.switch_space(to, window, cx);
         self.spaces.remove(closing);
@@ -2481,7 +2505,7 @@ impl Workspace {
             .map(|i| {
                 let (l, p, f, side, vis) = self.space_parts(i);
                 let (layout, panes, focused) = self.layout_snapshot(l, p, f, cx);
-                crate::session::SpaceSession { name: self.spaces[i].name.clone(), color: self.spaces[i].color, layout, panes, focused, side: side_name(side).into(), side_visible: vis }
+                crate::session::SpaceSession { name: self.spaces[i].name.clone(), color: self.spaces[i].color, layout, panes, focused, side: side_name(side).into(), side_visible: vis, pin: self.spaces[i].pin.map(|p| p.id().into()) }
             })
             .collect();
         Session {
@@ -2493,6 +2517,7 @@ impl Workspace {
             spaces,
             space: self.space,
             first_space_name: Some(self.spaces[0].name.clone()),
+            first_space_pin: self.spaces[0].pin.map(|p| p.id().into()),
             window_color: self.shell.color,
             closed: self.closed_tabs.clone(),
             picked: self.picked.clone(),
@@ -2557,6 +2582,7 @@ impl Workspace {
         if let Some(n) = saved.first_space_name.clone() {
             self.spaces[0].name = n;
         }
+        self.spaces[0].pin = saved.first_space_pin.as_deref().and_then(ws_pins::Pin::from_id);
         // The other spaces, each rebuilt the same way, then the one that was shown.
         for sp in saved.spaces.iter().take(MAX_SPACES - 1) {
             let i = self.new_space(Some(sp.name.clone()), window, cx);
@@ -2566,6 +2592,7 @@ impl Workspace {
             }
             self.side = side_of(&sp.side);
             self.side_visible = sp.side_visible;
+            self.spaces[i].pin = sp.pin.as_deref().and_then(ws_pins::Pin::from_id);
         }
         if self.spaces.len() > 1 {
             let target = saved.space.min(self.spaces.len() - 1);
@@ -3981,6 +4008,9 @@ impl Workspace {
     }
 
     fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hold_pin(cx) {
+            return cx.notify();
+        }
         self.side_visible = true;
         match self.side {
             Side::Files => window.focus(&self.tree.read(cx).focus_target(cx), cx),
@@ -5687,6 +5717,8 @@ impl Workspace {
                 });
                 self.focus_sidebar(window, cx);
             }
+            "pin" => self.pin_command(rest, window, cx),
+            "unpin" => self.unpin(window, cx),
             "space" | "spaces" => {
                 let (sub, arg) = rest.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
                 match sub {
@@ -6168,8 +6200,9 @@ impl Workspace {
                 .cursor_pointer()
                 .when(active && !right, |d| d.border_l_2().border_color(theme::fg_bright()))
                 .when(active && right, |d| d.border_r_2().border_color(theme::fg_bright()))
-                .tooltip(ui::tooltip(tip))
+                .tooltip(ui::tooltip_text(if ws_pins::Pin::of(side).is_some() { format!("{tip}\nRight-click to pin it as a space") } else { tip.into() }))
                 .on_click(cx.listener(move |ws, _, window, cx| ws.select_side(side, window, cx)))
+                .when_some(ws_pins::Pin::of(side), |d, pin| d.on_mouse_down(MouseButton::Right, cx.listener(move |ws, ev: &MouseDownEvent, _, cx| ws.open_pin_menu(pin, ev.position, cx))))
                 .child(ui::icon(icon, if active { theme::fg_bright() } else { theme::fg_muted() }).size(px(19.)))
         };
         div()
@@ -6204,12 +6237,12 @@ impl Workspace {
     /// The title bar over the main area only (the views in it, the sidebar shown beside the
     /// editor): the sidebar goes up to the window's top.
     fn bar_over_main(&self) -> bool {
-        self.settings.nav_top && self.side_visible && !self.shell.overlay && !self.shell.zen
+        self.settings.nav_top && self.pin().is_none() && self.side_visible && !self.shell.overlay && !self.shell.zen
     }
 
     /// The icon bar's width: none when the views are tabs in the title bar.
     fn activity_w(&self) -> f32 {
-        if self.settings.nav_top { 0. } else { ACTIVITY_W }
+        if self.settings.nav_top || self.pin().is_some() { 0. } else { ACTIVITY_W }
     }
 
     /// Where the spaces are: on the window's edge only when the icon bar isn't there.
@@ -6727,6 +6760,8 @@ impl Workspace {
             Some(TabKind::Git(v)) => v.clone().into_any_element(),
             Some(TabKind::GitPart(v)) => v.clone().into_any_element(),
             Some(TabKind::Pr(v)) => v.clone().into_any_element(),
+            // A pinned view has no menu of other places to go.
+            None if self.pin().is_some() => self.render_pin_empty(),
             None if self.panes.len() == 1 => self.render_welcome(cx),
             None => self.render_start(id, cx),
         };
@@ -6935,6 +6970,12 @@ impl Workspace {
                 ws.set_focused_pane(id);
                 ws.split(false, w, cx);
             }))))
+            .when(active_ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Terminal(_))), |d| {
+                d.child(glyph("pin-term", "pin", "Pin this terminal: it fills the window (⌃⌘P)").on_click(cx.listener(move |ws, _, w, cx| {
+                    ws.set_focused_pane(id);
+                    ws.pin_space(ws_pins::Pin::Terminal, w, cx);
+                })))
+            })
             .when(roomy, |d| d.child(glyph("term", "terminal", "Terminal here (⌘T)").on_click(cx.listener(move |ws, _, w, cx| {
                 ws.set_focused_pane(id);
                 ws.open_terminal_view(None, w, cx);
@@ -7898,6 +7939,7 @@ impl Render for Workspace {
         preview::set_display_scale(window.scale_factor());
         let bounds_cell = self.window_bounds.clone();
         self.measure_shell(window);
+        self.settle_pin(window, cx);
         let sidebar: AnyElement = match self.side {
             Side::Files => self.with_code_tabs(self.tree.clone().into_any_element(), cx),
             Side::Git => self.git_panel.clone().into_any_element(),
@@ -7938,13 +7980,14 @@ impl Render for Workspace {
         // The window buttons sit over the top-left corner: whatever is there makes room for them.
         let lights = !window.is_fullscreen();
         // The window buttons sit in the title bar; in zen mode, with it gone, they float over the editor.
-        self.lights_pad = if lights && self.shell.zen { LIGHTS_W } else { 0. };
+        let pin = self.pin();
+        self.lights_pad = if lights && (self.shell.zen || (pin.is_some() && !self.pin_strip())) { LIGHTS_W } else { 0. };
         let overlay = self.shell.overlay && self.side_visible;
         let activity_w = self.activity_w();
         let spaces_at = self.spaces_at();
         // Spaces at the bottom of the sidebar: there when it's shown beside the editor, else
         // the strip beside it.
-        let strip = spaces_at == crate::settings::SpacesAt::Bottom && self.side_visible && !overlay;
+        let strip = spaces_at == crate::settings::SpacesAt::Bottom && self.side_visible && !overlay && pin.is_none();
         let side_block = self.side_visible.then(|| {
             // A wide grab area centered on the thin line, drawn over the editor beside it
             // (deferred), so the edge is easy to catch and always gets the mouse first.
@@ -8042,6 +8085,7 @@ impl Render for Workspace {
                             .child(ui::small_icon("sidebar", theme::accent())),
                     )
             });
+            let lights = if self.pin_strip() { self.render_pin_strip(window, cx) } else { lights };
             let panel = if strip || lights.is_some() {
                 panel
                     .flex()
@@ -8089,7 +8133,7 @@ impl Render for Workspace {
             }))
             .when(self.output_visible && !self.shell.zen, |d| d.child(self.render_output(cx)))
             .into_any_element();
-        let activity = (!self.settings.nav_top).then(|| self.render_activity_bar(window, cx).into_any_element());
+        let activity = (!self.settings.nav_top && pin.is_none()).then(|| self.render_activity_bar(window, cx).into_any_element());
         // The views in the title bar, beside the sidebar: the bar is over the main area only.
         let over_main = self.bar_over_main();
         let main = if over_main {
@@ -8100,8 +8144,9 @@ impl Render for Workspace {
         let outer = spaces_at == crate::settings::SpacesAt::Outer;
         // On the window's left edge the window buttons are over its top: it starts under them.
         let rail_top = if outer && !right { crate::workspace::shell::TITLE_H } else { 0. };
-        let rail = (!strip).then(|| self.render_space_rail(right, outer, rail_top, cx));
+        let rail = (!strip && pin.is_none()).then(|| self.render_space_rail(right, outer, rail_top, cx));
         let (inner_rail, outer_rail) = if outer { (None, rail) } else { (rail, None) };
+        let bare = self.bare_terminal();
         let overview = self.overview.then(|| self.render_overview(cx));
         div()
             .key_context({
@@ -8182,6 +8227,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::toggle_focus_mode))
+            .on_action(cx.listener(Self::toggle_pin))
+            .on_mouse_move(cx.listener(|ws, ev: &MouseMoveEvent, _, cx| ws.pin_mouse(ev.position.y, cx)))
             .on_action(cx.listener(Self::open_in_default_app))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(|ws, _: &NewUntitled, window, cx| ws.new_untitled(None, window, cx)))
@@ -8327,7 +8374,9 @@ impl Render for Workspace {
             .text_size(theme::ui_text())
             .child(canvas(move |b, _, _| bounds_cell.set(b), |_, _, _, _| {}).absolute().size_full())
             .when(!over_main, |d| d.children(self.render_title_bar(window, cx)))
-            .child(if self.shell.zen {
+            .child(if let Some(t) = &bare {
+                div().flex().flex_1().min_h_0().child(self.render_bare_terminal(t.clone(), cx))
+            } else if self.shell.zen {
                 div().flex().flex_1().min_h_0().child(main)
             } else if right {
                 div().relative().flex().flex_1().min_h_0().child(main).children(inner_rail).children(side_block).children(outer_rail).children(activity)
@@ -8335,12 +8384,14 @@ impl Render for Workspace {
                 div().relative().flex().flex_1().min_h_0().children(activity).children(outer_rail).children(side_block).children(inner_rail).child(main)
             })
             // The command line lives in the status bar, so it stays while one is open.
-            .children((!self.shell.zen || self.cmd_mode.is_some()).then(|| self.render_status(window, cx)))
+            .children(((!self.shell.zen && pin.is_none_or(|p| p.has_status())) || self.cmd_mode.is_some()).then(|| self.render_status(window, cx)))
             .children(self.render_live_menu(cx))
             .children(self.render_cmd_popup(cx))
             .children(self.render_chord_hints(window))
             .children(self.render_project_menu(window, cx))
             .children(self.render_zen_note())
+            .children(self.render_pin_over(window, cx))
+            .children(self.pin_menu.as_ref().map(|m| ui::pop_menu(m, |ws| &mut ws.pin_menu, window, cx)))
             .children(overview)
             .children(self.render_undo_toast(cx))
             .children(self.render_ask(cx))
