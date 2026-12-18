@@ -1,2 +1,5 @@
 /target
 .DS_Store
+
+# API collections made while trying the app here (the app keeps them in bruno/)
+/bruno/

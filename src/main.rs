@@ -58,6 +58,7 @@ mod table;
 mod terminal;
 mod textcmd;
 mod theme;
+mod ticks;
 mod list_keys;
 mod theme_preview;
 mod tools;

@@ -1351,6 +1351,10 @@ pub fn list_files(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The other side of a comparison that is the files as they are now: the branch checked out, with
+/// what isn't committed yet. (No branch can have a space in its name.)
+pub const WORK: &str = "my changes";
+
 #[cfg(test)]
 mod tests {
     /// A bare "git" makes every call copy the app's process first.

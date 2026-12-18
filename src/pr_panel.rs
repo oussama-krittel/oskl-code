@@ -108,7 +108,7 @@ impl PrPanel {
         let state = self.state;
         self.loading = Some(state);
         // Each repository at the same time.
-        let tasks: Vec<_> = self.roots.iter().cloned().map(|root| cx.background_executor().spawn(async move { (root.clone(), gh::list(&root, state).map_err(|e| e.to_string())) })).collect();
+        let tasks: Vec<_> = self.roots.iter().cloned().map(|root| cx.background_executor().spawn(async move { (root.clone(), gh::list(&root, state, gh::Whose::All, "", 100).map_err(|e| e.to_string())) })).collect();
         self._load = Some(cx.spawn(async move |p, cx| {
             let mut got = Vec::new();
             for t in tasks {
@@ -385,6 +385,11 @@ pub fn github_time(iso: &str) -> Option<i64> {
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some((era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+/// What a merged pull request is drawn in (one value for the panel and the review tab).
+pub fn merged() -> Hsla {
+    theme::c(0xc678dd)
 }
 
 #[cfg(test)]

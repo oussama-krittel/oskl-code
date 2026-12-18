@@ -242,7 +242,7 @@ impl RefsTree {
     /// Reads the open pull requests again (in the background).
     pub fn load_prs(&mut self, cx: &mut Context<Self>) {
         let root = self.repo.read(cx).root.clone();
-        let task = cx.background_executor().spawn(async move { git::gh::list(&root, "open").map_err(|e| e.to_string()) });
+        let task = cx.background_executor().spawn(async move { git::gh::list(&root, "open", git::gh::Whose::All, "", 100).map_err(|e| e.to_string()) });
         self.prs_task = Some(cx.spawn(async move |t, cx| {
             let prs = task.await;
             t.update(cx, |t, cx| {

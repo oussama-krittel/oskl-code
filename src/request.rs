@@ -94,6 +94,9 @@ pub enum Request {
     /// Add a repository to the ones picked (Source Control and Pull requests show them all),
     /// or take it away (never the last one).
     ToggleRepo(PathBuf),
+    /// A pull request's file checked off (or the check taken back) in its diff.
+    #[allow(dead_code)]
+    MarkReviewed { root: PathBuf, path: String },
     /// A picked repository dragged in Changes: it goes just before `before`.
     MoveRepo { root: PathBuf, before: PathBuf },
     /// A section of Source Control (Changes, Repository, Graph) in a tab of its own.

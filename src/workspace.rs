@@ -1808,6 +1808,8 @@ impl Workspace {
                 self.select_repo(root, window, cx);
             }
             Request::ToggleRepo(root) => self.toggle_repo(root, window, cx),
+            // Only a pull request's diff sends it; its tab handles it.
+            Request::MarkReviewed { .. } => {}
             Request::MoveRepo { root, before } => {
                 if let Some(i) = self.picked.iter().position(|p| p == root) {
                     let moved = self.picked.remove(i);

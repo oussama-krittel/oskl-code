@@ -111,6 +111,10 @@ pub struct DiffView {
     pub font_size: f32,
     /// A + on each line's number, to comment on it (a pull request's review).
     pub commentable: bool,
+    /// A pull request's file: its Mark reviewed check (Some(true): checked).
+    pub review: Option<bool>,
+    /// Comments on the new side only (a part of a pull request's changes).
+    pub new_side_only: bool,
     /// The file's history button (off in a pull request, where it has no place).
     pub history: bool,
     /// What shows under a row: (old line, new line), 1-based, as the row shows them.
@@ -168,6 +172,8 @@ impl DiffView {
             sel_new: Default::default(),
             font_size,
             commentable: false,
+            review: None,
+            new_side_only: false,
             history,
             annotate: None,
             marked: None,
@@ -683,6 +689,20 @@ impl DiffView {
             })
             .when(self.history, |d| d.child(ui::icon_button("file-history", "history").debug_selector(|| "file-history".into()).tooltip(ui::tooltip("This file's history")).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::FileHistory(v.root.join(&v.spec.path)))))))
             .child(ui::icon_button("open-file", "open").debug_selector(|| "open-file".into()).tooltip(ui::tooltip("Open the file")).on_click(cx.listener(|v, _, w, cx| v.open_file(&OpenFile, w, cx))))
+            .when_some(self.review, |d, done| {
+                d.child(
+                    ui::button("pr-mark-reviewed", if done { "Reviewed" } else { "Mark reviewed" }, done.then_some("check"), if done { ui::Btn::Ghost } else { ui::Btn::Secondary })
+                        .debug_selector(|| "pr-mark-reviewed".into())
+                        .tooltip(ui::tooltip(if done { "Take the check back" } else { "Check this file off" }))
+                        .on_click(cx.listener(|v, _, _, cx| cx.emit(Request::MarkReviewed { root: v.root.clone(), path: v.spec.path.clone() }))),
+                )
+            })
+    }
+
+    /// The new side's lines `a` to `b` (1-based).
+    pub fn new_lines(&self, a: usize, b: usize) -> String {
+        let lines = self.data.as_ref().map(|d| d.right.as_slice()).unwrap_or(&[]);
+        lines.get(a.saturating_sub(1)..b.min(lines.len())).unwrap_or(&[]).join("\n")
     }
 }
 
@@ -989,7 +1009,7 @@ impl DiffView {
             (Some(h), Some(i)) => crate::git::gh::hunk_index(h, cell_new, i + 1).is_some(),
             _ => self.hunks.get(row_ix).is_some_and(|h| *h != 0),
         };
-        let plus = line.filter(|_| self.commentable && in_hunk).map(|i| {
+        let plus = line.filter(|_| self.commentable && in_hunk && (cell_new || !self.new_side_only)).map(|i| {
             let new_side = !left || (self.show_inline() && row.r.is_some());
             div()
                 .id(("diff-comment", row_ix * 2 + left as usize))

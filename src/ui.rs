@@ -843,3 +843,27 @@ fn edge(id: impl Into<ElementId>, vertical: bool, dragging: bool, size: f32, lin
                 .when(dragging, |d| d.bg(theme::focus_border())),
         )
 }
+
+/// A hyperlink (a URL, a file and line, a commit): the only thing with the pointing-hand cursor.
+pub fn link(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id).flex_none().cursor_pointer().text_color(theme::accent_text()).hover(|s| s.underline()).child(text.into())
+}
+
+/// "Reviewed": the same mark in Review, a commit or comparison, and a pull request's files.
+/// A green check when reviewed; a faint one to click when not.
+pub fn reviewed_mark(on: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(16.))
+        .rounded(theme::r_sm())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::ghost_hover()))
+        .child(small_icon("check", if on { theme::success() } else { theme::fg_muted().opacity(0.45) }).size(px(12.)))
+}
+
+pub fn menu_separator() -> Div {
+    div().flex_none().my(px(4.)).h(gpui::px(1.)).bg(theme::border())
+}

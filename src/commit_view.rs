@@ -262,7 +262,7 @@ impl CommitView {
         f.busy = true;
         f.error = None;
         let root = self.root.clone();
-        let task = cx.background_executor().spawn(async move { git::gh::create(&root, &base, &head, &title, &body, draft) });
+        let task = cx.background_executor().spawn(async move { git::gh::create(&root, &base, &head, &title, &body, draft, &[]) });
         f._task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |v, cx| {
@@ -1050,6 +1050,27 @@ impl Render for CommitView {
                 .child(div().flex().flex_col().children(files)),
         )
     }
+}
+
+/// The innermost folder shown that holds `path` (a file's path, or a folder's key).
+pub(crate) fn folder_holding(rows: &[FileRow], path: &str) -> Option<usize> {
+    rows.iter().rposition(|r| matches!(r, FileRow::Folder { key, .. } if path.strip_prefix(key.as_str()).is_some_and(|p| p.starts_with('/'))))
+}
+
+/// The row `by` rows from the keyboard's, folders included. From a file folded away: its folder.
+pub(crate) fn step_row(rows: &[FileRow], files: &[git::Change], at: Option<&str>, file: Option<usize>, by: isize) -> Option<usize> {
+    let last = rows.len().checked_sub(1)?;
+    if let Some(i) = row_of(rows, at, file) {
+        return Some(i.saturating_add_signed(by).min(last));
+    }
+    let holding = file.and_then(|ix| folder_holding(rows, &files.get(ix)?.path));
+    Some(holding.unwrap_or(if by > 0 { 0 } else { last }))
+}
+
+/// The row the keyboard is on: the folder `at`, else file `file`. None: folded away, or neither.
+pub(crate) fn row_of(rows: &[FileRow], at: Option<&str>, file: Option<usize>) -> Option<usize> {
+    let folder = at.and_then(|k| rows.iter().position(|r| matches!(r, FileRow::Folder { key, .. } if key == k)));
+    folder.or_else(|| rows.iter().position(|r| matches!(r, FileRow::File { ix, .. } if Some(*ix) == file)))
 }
 
 #[cfg(test)]
