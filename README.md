@@ -77,7 +77,7 @@ The layout isn't fixed. In **Settings › Layout** you choose where the views go
 | | OSKL Code | Typical Electron editor |
 |---|---|---|
 | Memory with a project open | ~130 MB | 500 MB – 1.5 GB |
-| App size | ~55 MB | 300+ MB |
+| App size | ~180 MB installed (Apple Silicon and Intel in one), ~80 MB download | 300+ MB |
 | Startup | instant (native, GPU-drawn) | seconds |
 | Git tools | built in: graph, blame, editable diffs, merge editor | extensions |
 | Terminal | real terminal (alacritty) in any split | panel at the bottom |
