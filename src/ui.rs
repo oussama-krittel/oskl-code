@@ -70,7 +70,8 @@ pub fn change_cells(status: FileStatus, path: &str, name_sel: Option<String>) ->
         .gap(px(6.))
         .overflow_hidden()
         .whitespace_nowrap()
-        .child(div().flex_none().w(px(14.)).text_center().text_size(px(11.)).font_family(theme::MONO_FONT).font_weight(FontWeight::SEMIBOLD).text_color(color).child(status.letter()))
+        // Like VS Code: the file's icon first, its status letter at the end.
+        .child(file_icon(file_name(path)))
         .child(
             div()
                 .when_some(name_sel, |d, s| d.debug_selector(move || s))
@@ -83,6 +84,7 @@ pub fn change_cells(status: FileStatus, path: &str, name_sel: Option<String>) ->
                 .child(file_name(path).to_string()),
         )
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(px(11.)).text_color(theme::fg_muted()).child(file_dir(path).to_string()))
+        .child(div().flex_none().w(px(14.)).text_center().text_size(px(11.)).font_family(theme::MONO_FONT).font_weight(FontWeight::SEMIBOLD).text_color(color).child(status.letter()))
 }
 
 /// Buttons over the right end of a row: they show with the row's hover (or `show`) and sit on

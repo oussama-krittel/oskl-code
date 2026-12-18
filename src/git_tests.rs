@@ -476,6 +476,20 @@ fn the_git_tab_shows_history_details_diffs_and_asks_in_place(cx: &mut gpui::Test
     assert!(view.read_with(cx, |v, _| v.details.is_some()));
     click(cx, "commit-file-b.txt");
     assert!(view.read_with(cx, |v, _| v.diff.is_some()), "the diff opens in the tab");
+    // Over the whole tab, with Back; Open in a new tab moves it to a tab of its own.
+    let _ = at(cx, "git-diff-over");
+    click(cx, "git-diff-back");
+    assert!(view.read_with(cx, |v, _| v.diff.is_none()), "back to the history");
+    click(cx, "commit-file-b.txt");
+    let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
+    click(cx, "git-diff-tab");
+    settle(&ws, cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), tabs + 1, "a tab of its own");
+    ws.update_in(cx, |ws, window, cx| {
+        let ix = ws.tabs.iter().position(|t| matches!(&t.kind, TabKind::Git(v) if *v == view)).unwrap();
+        ws.activate(ix, window, cx);
+    });
+    settle(&ws, cx);
 
     // A new branch, named right in the tree.
     click(cx, "git-branch");

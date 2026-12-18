@@ -1027,12 +1027,9 @@ impl GitView {
             .flex_1()
             .min_h_0()
             .child(match &self.details {
-                // With a diff open, the diff gets the room (the details are a list of files).
-                Some(d) if self.diff.is_some() && wide => side(d.clone().into_any_element()).flex_none().w(relative(0.38)),
                 Some(d) => side(d.clone().into_any_element()),
                 None => side(empty().into_any_element()),
             })
-            .when_some(self.diff.clone(), |d, diff| d.child(div().flex_none().when(wide, |d| d.w(px(1.))).when(!wide, |d| d.h(px(1.))).bg(theme::border())).child(side(diff.into_any_element())))
             .into_any_element()
     }
 }
@@ -1120,6 +1117,77 @@ impl Render for GitView {
                             .child(div().flex().flex_none().h(relative(self.bottom)).min_h_0().min_w_0().overflow_hidden().child(self.render_details(wide, cx))),
                     ),
             )
+            .children(self.render_diff_over(cx))
+    }
+}
+
+impl GitView {
+    /// A commit's file, picked in its details: its diff over the whole tab, Back returns to the
+    /// history (Esc too), and Open in a new tab moves it to a tab of its own.
+    fn render_diff_over(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let diff = self.diff.clone().filter(|_| !self.local)?;
+        let spec = diff.read(cx).spec.clone();
+        let bar_button = |id: &'static str, icon: &'static str, label: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_color(theme::fg())
+                .hover(|s| s.bg(theme::hover()))
+                .tooltip(ui::tooltip(tip))
+                .child(ui::small_icon(icon, theme::fg_dim()))
+                .child(label)
+        };
+        Some(
+            div()
+                .id("git-diff-over")
+                .debug_selector(|| "git-diff-over".into())
+                .occlude()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .bg(theme::bg_editor())
+                .on_key_down(cx.listener(|v, ev: &KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        v.diff = None;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(30.))
+                        .px(px(8.))
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .text_size(px(12.))
+                        .child(bar_button("git-diff-back", "arrow-left", "Back", "Back to the history (Esc)").on_click(cx.listener(|v, _, _, cx| {
+                            v.diff = None;
+                            cx.notify();
+                        })))
+                        .child(div().flex_none().w(gpui::px(1.)).h(px(14.)).bg(theme::border()))
+                        .child(ui::file_icon(&spec.path))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg_bright()).child(spec.path.clone()))
+                        .child(bar_button("git-diff-tab", "open", "Open in a new tab", "Open this diff in a tab of its own").on_click(cx.listener(move |v, _, _, cx| {
+                            v.diff = None;
+                            cx.emit(Request::OpenDiff { spec: spec.clone(), preview: false });
+                            cx.notify();
+                        }))),
+                )
+                .child(div().flex_1().min_h_0().overflow_hidden().child(diff))
+                .into_any_element(),
+        )
     }
 }
 

@@ -7761,16 +7761,8 @@ impl Workspace {
                     ws.submit_cmd(window, cx);
                 }))
                 .when(is_file, |d| d.child(ui::file_icon(&item.label)))
-                .when_some(theme_row, |d, t| {
-                    d.child(crate::theme_preview::chip(t)).on_hover(cx.listener(move |ws, hovered: &bool, _, cx| {
-                        if *hovered && ws.cmd_sel != ix {
-                            ws.cmd_sel = ix;
-                            ws.cmd_nav = true;
-                            ws.preview_theme(cx);
-                            cx.notify();
-                        }
-                    }))
-                })
+                // A theme shows when it's clicked or reached with ↑↓, not as the mouse passes.
+                .when_some(theme_row, |d, t| d.child(crate::theme_preview::chip(t)))
                 .child(div().flex_none().text_color(theme::fg_bright()).child(StyledText::new(item.label.clone()).with_highlights(highlights)))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(11.)).text_color(theme::fg_muted()).child(item.detail.clone()))
         });
