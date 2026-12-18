@@ -215,7 +215,7 @@ const LANE_W: f32 = 11.;
 /// Opacity of graph colors for commits the checkout doesn't contain.
 const MUTED: f32 = 0.38;
 /// Changes tree: where depth 0 starts, and the step per level (same as the explorer).
-const TREE_LEFT: f32 = 16.;
+const TREE_LEFT: f32 = 22.;
 const TREE_INDENT: f32 = 12.;
 const GRAPH_ROW_H: f32 = 20.;
 /// The repository picker under the title (only with more than one repository).
@@ -490,6 +490,16 @@ impl GitPanel {
 
     /// Each picked repository's section, in the order picked (none: one repository).
     pub fn set_groups(&mut self, groups: Vec<Entity<GitPanel>>, cx: &mut Context<Self>) {
+        // New sections show the files as this panel does (tree or list).
+        let tree = self.as_tree;
+        for g in &groups {
+            if g.read(cx).as_tree != tree {
+                g.update(cx, |g, cx| {
+                    g.as_tree = tree;
+                    cx.notify();
+                });
+            }
+        }
         if groups != self.groups {
             self.groups = groups;
             cx.notify();
@@ -1788,7 +1798,7 @@ impl GitPanel {
                     .flex()
                     .items_center()
                     .h(theme::row_h())
-                    .pl(px(if tree { TREE_LEFT + *depth as f32 * TREE_INDENT } else { 10. }))
+                    .pl(px(if tree { TREE_LEFT + *depth as f32 * TREE_INDENT } else { 22. }))
                     .pr(px(8.))
                     .gap(px(4.))
                     .cursor_pointer()
@@ -2304,7 +2314,7 @@ impl GitPanel {
             .flex_col()
             .pb(px(4.))
             .child(header)
-            .when(self.group_open, |d| d.child(self.render_changes(focused, window, cx)))
+            .when(self.group_open, |d| d.child(div().flex().flex_col().pl(px(10.)).child(self.render_changes(focused, window, cx))))
             .into_any_element()
     }
 }
@@ -2350,6 +2360,13 @@ impl Render for GitPanel {
                             .on_click(cx.listener(|panel, _, _, cx| {
                                 cx.stop_propagation();
                                 panel.as_tree = !panel.as_tree;
+                                let tree = panel.as_tree;
+                                for g in panel.groups.clone() {
+                                    g.update(cx, |g, cx| {
+                                        g.as_tree = tree;
+                                        cx.notify();
+                                    });
+                                }
                                 cx.notify();
                             }))
                     })
