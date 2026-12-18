@@ -29,6 +29,26 @@
 -->
 
 <p align="center">
+  <img src="docs/layout-title-bar.png" alt="OSKL Code with its views as tabs in the title bar, three repositories in Source Control, each with its own commit box, and two files side by side" width="900"><br>
+  <sub>The views as tabs in the title bar, three repositories in Source Control at once, and the spaces at the bottom of the sidebar.</sub>
+</p>
+
+### Make it yours
+
+The layout isn't fixed. In **Settings › Layout** you choose where the views go (an icon bar on the window's edge, as in VS Code, or tabs in the title bar) and where the spaces go (beside the sidebar, on the window's edge, or at the bottom of the sidebar), with the sidebar on the left or the right. Pick from 61 themes; the theme picker (`:theme`) shows each one on the whole window as you move through the list.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/layout-icon-bar.png" alt="The same editor with the icon bar on the left, the Explorer and two files side by side, in the light theme"></td>
+    <td width="50%"><img src="docs/settings-layout.png" alt="Settings with the Layout section: views in the icon bar or the title bar, spaces inner, outer or at the bottom, in the Tokyo Night theme"></td>
+  </tr>
+  <tr>
+    <td><sub>The same app with the icon bar and the light theme.</sub></td>
+    <td><sub>Settings › Layout, in Tokyo Night.</sub></td>
+  </tr>
+</table>
+
+<p align="center">
   <img src="docs/splits-light.png" alt="Light theme with three splits: a database connection, an API request and a pull request's changed files" width="900"><br>
   <sub>Splits in the light theme: a database, an API request and a pull request side by side.</sub>
 </p>
@@ -65,7 +85,9 @@
 - **Light on your Mac.** One native process, no web runtime. Big repos and many splits stay smooth.
 - **Feels like VS Code.** VS Code shortcuts and an Explorer that works like VS Code's, with ⌘⇧P for commands, plus readline/emacs keys and a `:` command line for people who like Vim.
 - **Splits instead of tabs.** Tile files and terminals the way tmux / iTerm do, and move between them from the keyboard.
-- **Git built in.** Commit, stage, discard, branch graph, blame, side-by-side and editable diffs, a 3-way merge editor, several repositories per workspace.
+- **Git built in.** Commit, stage, discard, branch graph, blame, side-by-side and editable diffs, a 3-way merge editor, several repositories at once, and GitHub pull request reviews.
+- **Databases and APIs built in.** PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis and RabbitMQ, and an API client whose collections are Bruno files you keep in git.
+- **Your layout.** Views in an icon bar or in the title bar, the sidebar left or right, spaces where you want them, 61 themes.
 - **Works with your tools.** Formats and lints with the formatter your project already uses (Prettier, Biome, ESLint, rustfmt, gofmt, ruff…).
 
 ## Install
@@ -144,6 +166,13 @@ cargo run --release -- /path/to/project src/app.ts # a folder and a file
 
 ## Usage guide
 
+### Layout, themes and spaces
+
+- **Views:** Settings › Layout › Views. *Icon bar* puts Files, Source Control, Pull requests, Databases and API as icons on the window's edge. *Title bar* puts them as tabs (Code, Git, Pull requests, Data, API) in a bar over the editors; the sidebar then goes up to the window's top, with the project's name on it, and shows only what the tab holds.
+- **Spaces** (whole layouts you switch between, ⌃1–9, ⌃⌘O for the overview): a strip beside the sidebar on the editor's side, a strip on the window's edge (with the views in the title bar), or a row of pills at the bottom of the sidebar.
+- **Themes:** `:theme` or the theme row in Settings opens the picker: ↑↓ shows each theme on the whole window, Enter keeps it, Esc goes back. 20 of OSKL's own (dark, light, AMOLED black, calm ones for long reading, colour-blind friendly…) and 41 well-known ones (One Dark Pro, Dracula, Tokyo Night, Catppuccin, GitHub, Solarized, Rosé Pine…).
+- **Zoom:** the interface (⌘⇧+ / ⌘⇧−) and the code text (⌘+ / ⌘−) are separate.
+
 ### Explorer (⇧⌘E)
 
 Works like VS Code's:
@@ -152,6 +181,8 @@ Works like VS Code's:
 - Right-click for New File / New Folder, Rename (F2), Delete (⌘⌫, moves to the Trash after asking), Cut / Copy / Paste (⌘X ⌘C ⌘V), Duplicate, Copy Path, Reveal in Finder, Open in Terminal.
 - Files are colored by git status; ignored files are dimmed.
 - **Add Folder to Workspace…** (right-click, the activity-bar button, or `:add-folder`) adds another root folder. Added folders are remembered with the project.
+- Files, Search (⇧⌘F) and Outline (the file's symbols, or a page's headings) are tabs of one sidebar view.
+- **Compare:** Select for Compare, then Compare with Selected, diffs two files; `:compare-clipboard` diffs the file (or its selection) with the clipboard. **Open in Default App** (⌥⌘O) opens a file the way Finder would.
 
 ### Source Control (⌃⇧G)
 
@@ -175,7 +206,7 @@ Works like VS Code's:
   - Right-click a changed file for open, file history, stage or unstage, discard, copy path. A conflicted one opens in the merge editor, or takes ours or theirs whole.
   - **Left:** the branches tree (described below).
   - **Middle:** the history as a table (graph, message, author, date, hash).
-  - **Bottom:** the picked commit's details and files, with the diff of the file you click beside them. ↑ / ↓ move through the history, Enter opens the commit.
+  - **Bottom:** the picked commit's details and files. A file you click opens its diff over the whole tab: Back (or Esc) returns to the history, Open in a new tab moves it to a tab of its own. ↑ / ↓ move through the history, Enter opens the commit.
   - **Local changes** (the first row, when there are any): conflicted, unstaged and staged files, each staged, unstaged or discarded on hover, or all at once. Click a file for its diff; an unstaged one is editable, with its hunks and lines staged from there. Below, a commit box (⌘Enter) with Amend, which starts from the last commit's message.
   - **A merge, rebase or cherry-pick that stopped** shows a banner: Continue once nothing is conflicted, Skip this commit, or Abort.
   - **Undo** (the toast, or `:undo-git`) takes back the last commit, amend, cherry-pick, revert, merge, pull, rebase, reset, discard, stash, pop or branch delete. A commit or amend goes back to staged changes (the first commit of a branch too), a pull or merge goes back to where the branch was (it asks first when you have uncommitted changes), and undoing a pop puts the stash back and takes its changes out of the files, as long as you haven't edited them since. It never drops newer commits: if the branch moved on, it stops.
@@ -184,7 +215,9 @@ Works like VS Code's:
   - Click one to review it in its own tab: Conversation (the description and comments drawn as Markdown, with Mermaid diagrams), Commits, and Files changed.
   - While a review is in front, the sidebar is its files as a tree (like GitHub's), with a filter; a file picked shows its diff. Picking a commit narrows the tree to what it changed. The tree draws only what's on screen, so a pull request of 30 000 files lists at once.
   - The page shows as soon as gh answers; the commits are fetched after, with gh's sign-in (never a keychain or Git Credential Manager prompt nobody sees).
-  - The review box comments, comments on the line selected in the diff, approves or requests changes.
+  - The review box comments, comments on the line selected in the diff, approves or requests changes. A line comment can be a **suggestion** the author applies with one click, and **saved replies** insert text you use often.
+  - **Reviewers, assignees and labels** on the side of the review; **re-run failed checks**, and turn on **auto-merge**.
+  - **Since your last review:** only what changed after you last looked. Mark reviewed checks a file off, and the checks are kept.
   - Check Out, Open on GitHub, and Merge (merge commit, squash or rebase, after asking). ← History goes back.
 - Names are typed in place: renaming a branch or remote, a new branch, a stash message. Things that need more ask in a small dialog: a branch from a commit (check it out or not), a tag (a message makes it annotated, and it can be pushed), a remote, an upstream, a worktree, a submodule, a patch.
 - **Repository** section (between Changes and Graph), like SourceGit's sidebar, and the left side of the Git tab. Right-click a row, or use its `…`, for its menu; double-click for the usual action; the + on a group adds to it.
@@ -198,7 +231,12 @@ Works like VS Code's:
 - **File history:** `:history` for the current file, the clock in a diff, or File History in the explorer's menu. The graph lists the commits that changed it, following renames; click one for that change. The ✕ goes back.
 - **Patches:** `:patch-save <commit> [folder]` and `:patch-apply <file>` (a `git format-patch` file becomes its commit; a plain diff only changes files).
 - **Signing:** `:sign on|off` signs commits and tags in this repository (gpg or ssh, as git is set up). A commit's page says whether its signature checks out.
-- **Several repositories:** if your folder (or an added folder) contains more than one git repository, a select at the top of the panel picks which one you see. Changes, graph, commit box and git commands follow it.
+- **Several repositories:** if your folder (or an added folder) holds more than one git repository, the picker at the top of Source Control chooses which ones you see, and Pull requests shows the same ones.
+  - Click a name to see only that repository; **Select several** gives the list checkboxes. A project starts with one, and the ones picked come back with the project.
+  - With several picked, each is its own section in Changes, like VS Code: its own commit box, staged and unstaged lists, fold it or close it (×). Drag a section's header to reorder them. Working in one brings it to the front without moving it.
+  - Repository and Graph show one repository at a time; the chip in their header switches it.
+- **Sections in tabs:** Changes, Repository and Graph each open in a tab of their own for more room (the button at the end of their header, or drag the header to a split; at its edge it makes a new split).
+- **Compare branches:** the button beside + in Pull requests opens the branch checked out against the default one; both sides are picked from lists.
 - Merge conflicts open in a merge editor; files with no conflict markers left are staged when you save. `:take ours|theirs <file>` resolves a whole file with one side.
 - **Secrets check:** committing asks first when an env file or something shaped like an API key, token or private key is staged (the key itself is never shown in full). Enter cancels; Commit Anyway goes ahead.
 - Commands for the rest: `:branch-rename`, `:upstream`, `:tag-at`, `:remote-add`, `:remote-rename`, `:remote-url`, `:stash-save`, `:stash-branch`, `:rebase-i`, `:worktree-add`, `:submodule-add`, `:lfs-track`. The menus fill them in for you.
@@ -223,14 +261,34 @@ Works like VS Code's:
 - Search in the file with ⌘F; search and replace across files with ⌘⇧F (match case, whole word, regex, include/exclude globs).
 - **Previews:** ⇧⌘V shows the rendered Markdown or SVG in place, ⌘K V beside the editor (it follows as you type). Images (PNG, JPEG, GIF, WebP…) open as pictures with their size; click to switch between a dark and a light background.
 - **`.env` files** show their values as dots except on the line with the cursor, in the editor, diffs and search results, so screen sharing is safe.
-- Auto save is on (1 second after you stop typing). ⌘S formats with your project's formatter first.
+- **Sticky scroll:** the function, class or heading you're in stays at the top (up to three levels; a click goes there). `:sticky on|off`.
+- **Find in selection** (⌥⌘S, on by itself when ⌘F opens on several lines); Replace All stays inside it.
+- **More cursors and selections:** ⌃⇧↑ / ⌃⇧↓ add a cursor above or below, ⌃⇧I puts one at the end of each selected line, ⌃⇧→ / ⌃⇧← grow and shrink the selection by syntax, and word parts (`camelCase`, `snake_case`) can be moved through and deleted.
+- **Text commands** on the selection or the file: sort, unique, reverse, upper / lower / title case, trim, join lines…
+- **C and C++:** colours, symbols, `#include` and go to definition (through the SDK), and checks with your `compile_commands.json`.
+- **Markdown:** opens as text, as its page, or both side by side (Settings › Markdown, or the Code | Preview | Beside switch in its bar for one file). The page draws tables, task lists, Mermaid diagrams and code, follows links between files, and exports to HTML or PDF.
+- ⌘N opens a new untitled file (`:type` sets its language; ⌘S asks where to save it). ⌘⇧T reopens the file closed last, at its cursor and scroll.
+- Auto save is on (1 second after you stop typing). ⌘S formats with your project's formatter first. Saving never writes over a file another program changed since it was read: it asks Use Theirs or Keep Mine.
 
 ### Splits and terminals
 
 - Each split keeps its own list of open files, numbered in its header: ⌘1…⌘9 shows one, ⌘E lists them, ⌘W closes the shown one, ⌘⇧W closes the split.
 - ⌘⌥⇧ + arrows moves the shown file or terminal into the next split. You can also drag files between splits or from the explorer; dropping near an edge makes a new split.
 - ⌘⌥Enter (or double-click a split header) maximizes a split and back.
-- The terminal is a full terminal (vim, htop, less, mouse and scrolling work). ⌘-click a `file:line` it printed to open it.
+- The terminal is a full terminal (vim, htop, less, mouse and scrolling work). ⌘-click a `file:line` or a web address it printed to open it (holding ⌘ underlines what's clickable). ⌘F searches its screen and history. Its tab follows the folder you `cd` to.
+
+### Databases
+
+- PostgreSQL, MySQL, SQLite (open a `.db` file and it goes straight to it), SQL Server, MongoDB, Redis and RabbitMQ. Connect through an SSH tunnel, make a connection read-only, and give it a colour (a dot on its tabs).
+- Tables: browse, edit cells, the cell viewer, copy rows as INSERT, CSV, Markdown or JSON, import CSV / JSON. Edit a table's structure, make new tables, see an ER diagram, compare two tables or schemas.
+- Queries: `:name` parameters, the format shortcut formats the SQL, Explain / Analyze draws the plan. Backup and restore with the database's own tools.
+- Server activity (sessions, cancel, terminate), and Redis tools (delete by pattern, biggest keys, Pub/Sub, Monitor).
+
+### API client
+
+- Collections are [Bruno](https://www.usebruno.com) folders (`.bru` files in `bruno/` in your project), so they're diffed and kept in git, and Bruno opens them too. Collections made with an older version move there by themselves, and a copy of the old files is kept.
+- Collections from a URL (an OpenAPI or Postman file): refreshing updates what came from it and keeps what you added.
+- HTTP, WebSocket and gRPC requests, environments and variables, what a request inherits (auth, headers, variables) and request-only variables, a mock server, and docs exported to Markdown or HTML.
 
 ### Command line (⌘⇧P or ⌘;)
 
@@ -249,7 +307,7 @@ Type commands; Tab completes paths and branches:
 
 ### Settings
 
-Settings are stored in `~/.config/oskl/settings` as plain `key = value` lines (`sidebar`, `font_size`, `autosave`, `formatonsave`, `blame`, `wrap`). Most of them can also be changed from the status bar or the command line. Each project's layout (splits, open files, terminals, added folders) is saved and restored when you reopen it.
+Settings are stored in `~/.config/oskl/settings` as plain `key = value` lines (`sidebar`, `nav`, `spaces`, `theme`, `ui_zoom`, `font_size`, `autosave`, `formatonsave`, `blame`, `wrap`, `stickyscroll`, `mdopen`). Most of them can also be changed from the status bar or the command line. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and restored when you reopen it.
 
 ## Development
 
@@ -278,7 +336,7 @@ GPUI compiles its Metal shaders when the app starts (the `runtime_shaders` featu
 
 ## Status
 
-OSKL Code is young and used daily by its author. It runs on macOS only. There's no extension system or language server support yet: suggestions and go to definition are built in and focus on JavaScript / TypeScript / JSX. Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and the [good first issues](https://github.com/oussama-krittel/oskl-code/labels/good%20first%20issue) if you want somewhere small to start.
+OSKL Code is young and used daily by its author. It runs on macOS only. There's no extension system or language server support yet: suggestions and go to definition are built in and focus on JavaScript / TypeScript / JSX, with go to definition for C and C++ too. Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), and the [good first issues](https://github.com/oussama-krittel/oskl-code/labels/good%20first%20issue) if you want somewhere small to start.
 
 ## License
 
