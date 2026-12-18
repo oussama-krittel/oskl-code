@@ -59,6 +59,18 @@ fn fonts() -> (&'static str, &'static str, f32, f32) {
 /// Font families installed on this Mac, filled in at startup; unset means "don't check" (tests).
 static INSTALLED: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
 
+/// Families installed on this Mac with these words in their name (all of them while not known).
+pub fn installed_like(word: &str) -> Vec<String> {
+    let mut found: Vec<String> = INSTALLED.get().map(|set| set.iter().filter(|n| n.contains(word) && !n.starts_with('.')).cloned().collect()).unwrap_or_default();
+    found.sort();
+    found
+}
+
+/// Whether this family is installed (yes while not known: tests).
+pub fn is_installed(name: &str) -> bool {
+    INSTALLED.get().is_none_or(|set| set.contains(name))
+}
+
 pub fn init_fonts(names: Vec<String>) {
     let _ = INSTALLED.set(names.into_iter().collect());
 }

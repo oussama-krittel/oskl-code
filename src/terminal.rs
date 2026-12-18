@@ -1,6 +1,7 @@
 //! A real terminal (PTY + VT emulation via alacritty_terminal), rendered with GPUI.
 
 use crate::request::Request;
+use crate::term_gfx;
 use crate::{theme, util};
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -87,7 +88,24 @@ pub struct TerminalView {
     cmd_held: bool,
     mouse: Option<Point<Pixels>>,
     link: Option<(usize, Range<usize>)>,
+    /// Pictures the program drew (Kitty graphics, Sixel, iTerm2), shared with the PTY's filter.
+    gfx: Arc<std::sync::Mutex<term_gfx::Shared>>,
+    /// The screen's pixels per point, for the cell size programs ask for.
+    scale: f32,
+    /// Keys the program in the terminal takes before the app's shortcuts (`takes_first`).
+    _keys_first: Subscription,
     _events: Task<()>,
+}
+
+thread_local! {
+    /// The last key a terminal took before the app's shortcuts: the window's own key handling
+    /// (direction letters as arrows) leaves it alone.
+    static TAKEN: std::cell::RefCell<Option<Keystroke>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether a terminal took this key for its program (asked once per key).
+pub fn took(ks: &Keystroke) -> bool {
+    TAKEN.with(|t| t.borrow_mut().take().is_some_and(|k| k == *ks))
 }
 
 static ENV: Once = Once::new();
@@ -99,6 +117,50 @@ pub struct Started {
     events: futures::channel::mpsc::UnboundedReceiver<TermEvent>,
     size: Size,
     pid: u32,
+    gfx: Arc<std::sync::Mutex<term_gfx::Shared>>,
+}
+
+/// The PTY with its output read through the picture filter (`term_gfx`).
+struct GfxPty {
+    pty: tty::Pty,
+    reader: term_gfx::Filter,
+}
+
+impl tty::EventedReadWrite for GfxPty {
+    type Reader = term_gfx::Filter;
+    type Writer = std::fs::File;
+
+    unsafe fn register(&mut self, poll: &Arc<polling::Poller>, interest: polling::Event, mode: polling::PollMode) -> std::io::Result<()> {
+        unsafe { self.pty.register(poll, interest, mode) }
+    }
+
+    fn reregister(&mut self, poll: &Arc<polling::Poller>, interest: polling::Event, mode: polling::PollMode) -> std::io::Result<()> {
+        self.pty.reregister(poll, interest, mode)
+    }
+
+    fn deregister(&mut self, poll: &Arc<polling::Poller>) -> std::io::Result<()> {
+        self.pty.deregister(poll)
+    }
+
+    fn reader(&mut self) -> &mut term_gfx::Filter {
+        &mut self.reader
+    }
+
+    fn writer(&mut self) -> &mut std::fs::File {
+        self.pty.writer()
+    }
+}
+
+impl tty::EventedPty for GfxPty {
+    fn next_child_event(&mut self) -> Option<tty::ChildEvent> {
+        self.pty.next_child_event()
+    }
+}
+
+impl alacritty_terminal::event::OnResize for GfxPty {
+    fn on_resize(&mut self, size: WindowSize) {
+        self.pty.on_resize(size)
+    }
 }
 
 /// Starts the user's login shell in `cwd`.
@@ -107,7 +169,7 @@ pub fn start(cwd: &std::path::Path) -> anyhow::Result<Started> {
     let size = Size { cols: 100, rows: 30 };
     let (tx, rx) = unbounded();
     let listener = Listener(tx);
-    let config = Config { scrolling_history: 10_000, ..Default::default() };
+    let config = Config { scrolling_history: 10_000, kitty_keyboard: true, ..Default::default() };
     let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
     let options = tty::Options {
         shell: None,
@@ -118,15 +180,29 @@ pub fn start(cwd: &std::path::Path) -> anyhow::Result<Started> {
     let window_size = WindowSize { num_lines: size.rows as u16, num_cols: size.cols as u16, cell_width: 8, cell_height: 16 };
     let pty = tty::new(&options, window_size, 0)?;
     let pid = pty.child().id();
-    let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
+    let gfx = Arc::new(std::sync::Mutex::new(term_gfx::Shared::default()));
+    let reader = term_gfx::Filter::new(pty.file().try_clone()?, gfx.clone());
+    let event_loop = EventLoop::new(term.clone(), listener, GfxPty { pty, reader }, false, false)?;
     let sender = event_loop.channel();
     let _io = event_loop.spawn();
-    Ok(Started { term, sender, events: rx, size, pid })
+    Ok(Started { term, sender, events: rx, size, pid, gfx })
 }
 
 impl TerminalView {
     pub fn new(started: Started, cwd: PathBuf, font_size: f32, cx: &mut Context<Self>) -> Self {
-        let Started { term, sender, events: mut rx, size, pid } = started;
+        let Started { term, sender, events: mut rx, size, pid, gfx } = started;
+        // Before the app's shortcuts: a key the program in the terminal uses goes to it.
+        let weak = cx.entity().downgrade();
+        let keys_first = cx.intercept_keystrokes(move |ev, window, cx| {
+            let Some(view) = weak.upgrade() else { return };
+            if window.has_pending_keystrokes() || !view.read(cx).focus.is_focused(window) {
+                return;
+            }
+            if view.update(cx, |v, cx| v.take_key(&ev.keystroke, cx)) {
+                TAKEN.with(|t| *t.borrow_mut() = Some(ev.keystroke.clone()));
+                cx.stop_propagation();
+            }
+        });
         let events = cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
                 // Coalesce bursts of output into one repaint.
@@ -170,6 +246,9 @@ impl TerminalView {
             cmd_held: false,
             mouse: None,
             link: None,
+            gfx,
+            scale: 2.,
+            _keys_first: keys_first,
             _events: events,
         }
     }
@@ -186,6 +265,17 @@ impl TerminalView {
     }
 
     /// Types a command into the shell and runs it.
+    /// What the screen shows, line by line (tests).
+    #[cfg(test)]
+    pub fn screen_text(&self) -> String {
+        use alacritty_terminal::grid::Dimensions;
+        let term = self.term.lock();
+        (0..term.grid().screen_lines())
+            .map(|l| (0..term.grid().columns()).map(|c| term.grid()[Line(l as i32)][Column(c)].c).collect::<String>().trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn run(&self, command: &str) {
         self.write(format!("{command}\r").into_bytes());
     }
@@ -199,6 +289,8 @@ impl TerminalView {
             }
             TermEvent::Wakeup => self.watch_cwd(cx),
             TermEvent::ResetTitle => {}
+            // The device attributes: a VT220 that draws Sixel (4) in colour (22).
+            TermEvent::PtyWrite(s) if s == "\x1b[?6c" => self.write(&b"\x1b[?62;4;22c"[..]),
             TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
             TermEvent::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             TermEvent::ClipboardLoad(_, f) => {
@@ -308,9 +400,10 @@ impl TerminalView {
         }
     }
 
+    /// The grid, and a cell in device pixels (programs that draw pictures size them with it).
     fn window_size(&self) -> WindowSize {
-        let (cw, lh) = self.geometry.as_ref().map(|g| (g.cell_w, g.line_h)).unwrap_or((8., 16.));
-        WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width: cw as u16, cell_height: lh as u16 }
+        let (cw, lh) = self.geometry.as_ref().map(|g| (g.cell_w * self.scale, g.line_h * self.scale)).unwrap_or((16., 32.));
+        WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width: cw.round() as u16, cell_height: lh.round() as u16 }
     }
 
     fn resize(&mut self, cols: usize, rows: usize) {
@@ -347,7 +440,9 @@ impl TerminalView {
         if m.platform {
             match ks.key.as_str() {
                 "c" => {
-                    if let Some(text) = self.term.lock().selection_to_string().filter(|s| !s.is_empty()) {
+                    // Without the cells that hold pictures.
+                    let text = self.term.lock().selection_to_string().map(|s| s.replace(|c| c as u32 >= term_gfx::PLACEHOLDER, ""));
+                    if let Some(text) = text.filter(|s| !s.is_empty()) {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         cx.stop_propagation();
                     }
@@ -372,7 +467,7 @@ impl TerminalView {
             return;
         }
         let mode = *self.term.lock().mode();
-        if let Some(bytes) = key_bytes(ks, mode) {
+        if let Some(bytes) = key_bytes(ks, mode, if ev.is_held { KeyEvent::Repeat } else { KeyEvent::Press }) {
             {
                 let mut term = self.term.lock();
                 term.scroll_display(Scroll::Bottom);
@@ -381,6 +476,35 @@ impl TerminalView {
             self.write(bytes);
             cx.stop_propagation();
             cx.notify();
+        }
+    }
+
+    /// A key, before the app's shortcuts: sent to the program when it takes it first.
+    fn take_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let mode = *self.term.lock().mode();
+        if !takes_first(ks, mode) {
+            return false;
+        }
+        let Some(bytes) = key_bytes(ks, mode, KeyEvent::Press) else { return false };
+        {
+            let mut term = self.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.selection = None;
+        }
+        self.write(bytes);
+        cx.notify();
+        true
+    }
+
+    /// A key let go: reported only to programs that asked (the Kitty keyboard protocol's events).
+    fn key_up(&mut self, ev: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mode = *self.term.lock().mode();
+        if !mode.contains(TermMode::REPORT_EVENT_TYPES) || ev.keystroke.modifiers.platform {
+            return;
+        }
+        if let Some(bytes) = key_bytes(&ev.keystroke, mode, KeyEvent::Release) {
+            self.write(bytes);
+            cx.stop_propagation();
         }
     }
 
@@ -627,7 +751,136 @@ impl Drop for TerminalView {
 }
 
 /// Bytes a key press sends to the shell (xterm conventions; ⌥ acts as Meta).
-fn key_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
+/// Pressed, held down (repeating) or let go: the Kitty keyboard protocol tells them apart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeyEvent {
+    Press,
+    Repeat,
+    Release,
+}
+
+/// Whether the program in the terminal gets this key before the app's shortcuts. ⌘ keys stay the
+/// app's (no terminal sends them). ⌃ and ⌥ keys go to the program when it can receive them: a
+/// full-screen program (zellij, tmux, vim, htop…) or one that turned on the Kitty keyboard
+/// protocol takes all of them, the shell at its prompt all but the direction letters (⌥ or ⌃⌥ +
+/// h j k l…), which stay arrow keys there, and ⌃⇧ letters. A key with no terminal encoding (⌃1–9, ⌃`, ⌃Tab…)
+/// stays the app's unless the program asked for every key.
+fn takes_first(ks: &Keystroke, mode: TermMode) -> bool {
+    let m = &ks.modifiers;
+    if m.platform || !(m.control || m.alt) {
+        return false;
+    }
+    let every_key = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    // ⌃Tab is just Tab to a terminal.
+    if !every_key && (legacy_bytes(ks, mode).is_none() || (m.control && ks.key == "tab")) {
+        return false;
+    }
+    // ⌃⇧ + a letter is the same as ⌃ + it to a shell, so the app's shortcut (⌃⇧G) holds there.
+    let shifted_letter = m.control && m.shift && ks.key.chars().count() == 1;
+    let program = mode.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE | TermMode::KITTY_KEYBOARD_PROTOCOL);
+    program || (!shifted_letter && crate::keybindings::translate_arrow(ks).is_none())
+}
+
+/// What a key sends to the program.
+fn key_bytes(ks: &Keystroke, mode: TermMode, event: KeyEvent) -> Option<Vec<u8>> {
+    if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
+        return kitty_bytes(ks, mode, event);
+    }
+    if event == KeyEvent::Release {
+        return None;
+    }
+    legacy_bytes(ks, mode)
+}
+
+/// The Kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): keys as
+/// `CSI code[:shifted];modifiers[:event];text u`, so programs tell ⌃I from Tab, ⌃⇧A from ⌃A,
+/// and see keys held and let go.
+fn kitty_bytes(ks: &Keystroke, mode: TermMode, event: KeyEvent) -> Option<Vec<u8>> {
+    let m = &ks.modifiers;
+    let all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    let events = mode.contains(TermMode::REPORT_EVENT_TYPES);
+    if event != KeyEvent::Press && !events {
+        return if event == KeyEvent::Repeat { legacy_bytes(ks, mode) } else { None };
+    }
+    let mods = 1 + m.shift as u32 + 2 * (m.alt as u32) + 4 * (m.control as u32) + 8 * (m.platform as u32);
+    let key = ks.key.as_str();
+    // Code and final byte: keys with their own legacy CSI keep its form, the rest are `u`.
+    let (code, fin): (u32, char) = match key {
+        "escape" => (27, 'u'),
+        "enter" => (13, 'u'),
+        "tab" => (9, 'u'),
+        "backspace" => (127, 'u'),
+        "space" => (32, 'u'),
+        "insert" => (2, '~'),
+        "delete" => (3, '~'),
+        "pageup" => (5, '~'),
+        "pagedown" => (6, '~'),
+        "up" => (1, 'A'),
+        "down" => (1, 'B'),
+        "right" => (1, 'C'),
+        "left" => (1, 'D'),
+        "home" => (1, 'H'),
+        "end" => (1, 'F'),
+        "f1" => (1, 'P'),
+        "f2" => (1, 'Q'),
+        "f3" => (13, '~'),
+        "f4" => (1, 'S'),
+        "f5" => (15, '~'),
+        "f6" => (17, '~'),
+        "f7" => (18, '~'),
+        "f8" => (19, '~'),
+        "f9" => (20, '~'),
+        "f10" => (21, '~'),
+        "f11" => (23, '~'),
+        "f12" => (24, '~'),
+        _ => {
+            let mut chars = key.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            (c.to_lowercase().next().unwrap_or(c) as u32, 'u')
+        }
+    };
+    let text = ks.key_char.clone().filter(|t| !t.chars().any(char::is_control));
+    // Without "every key": typed text stays text, and Enter, Tab and Backspace stay as they were
+    // unless ⌃ or ⌥ is held.
+    let plain = !m.control && !m.alt && !m.platform;
+    // ⇧Enter, ⇧Tab and ⇧Backspace are told apart from the plain ones.
+    let shifted_control = m.shift && matches!(code, 9 | 13 | 127) && fin == 'u';
+    if !all && plain && code != 27 && !shifted_control {
+        // Releases of text keys are only for programs that asked for every key.
+        return if event == KeyEvent::Release { None } else { legacy_bytes(ks, mode) };
+    }
+    let ev = match event {
+        KeyEvent::Press => 1,
+        KeyEvent::Repeat => 2,
+        KeyEvent::Release => 3,
+    };
+    let mut s = String::from("\x1b[");
+    let legacy_letter = fin != 'u' && fin != '~';
+    if !(legacy_letter && mods == 1 && ev == 1) {
+        s.push_str(&code.to_string());
+    }
+    if fin == 'u' && mode.contains(TermMode::REPORT_ALTERNATE_KEYS) && m.shift {
+        if let Some(shifted) = text.as_ref().and_then(|t| t.chars().next()).filter(|c| *c as u32 != code) {
+            s.push_str(&format!(":{}", shifted as u32));
+        }
+    }
+    let with_text = all && mode.contains(TermMode::REPORT_ASSOCIATED_TEXT) && event != KeyEvent::Release && !m.control && text.is_some();
+    if mods > 1 || ev > 1 || with_text {
+        s.push_str(&format!(";{mods}"));
+        if ev > 1 {
+            s.push_str(&format!(":{ev}"));
+        }
+    }
+    if with_text && let Some(t) = &text {
+        s.push(';');
+        s.push_str(&t.chars().map(|c| (c as u32).to_string()).collect::<Vec<_>>().join(":"));
+    }
+    s.push(fin);
+    Some(s.into_bytes())
+}
+
+/// The legacy (xterm) encoding.
+fn legacy_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
     let m = &ks.modifiers;
     let key = ks.key.as_str();
     let modp = 1 + m.shift as u8 + 2 * (m.alt as u8) + 4 * (m.control as u8);
@@ -687,14 +940,12 @@ fn key_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
             if m.control {
                 let code = match c {
                     'a'..='z' => c as u8 - b'a' + 1,
-                    '@' | '2' => 0,
-                    '[' | '3' => 0x1b,
-                    '\\' | '4' => 0x1c,
-                    ']' | '5' => 0x1d,
-                    '^' | '6' => 0x1e,
-                    '_' | '-' | '7' => 0x1f,
-                    '/' => 0x1f,
-                    '8' => 0x7f,
+                    '@' => 0,
+                    '[' => 0x1b,
+                    '\\' => 0x1c,
+                    ']' => 0x1d,
+                    '^' => 0x1e,
+                    '_' | '-' | '/' => 0x1f,
                     _ => return None,
                 };
                 return Some(esc(vec![code]));
@@ -707,6 +958,200 @@ fn key_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
             ks.key_char.clone().unwrap_or_else(|| c.to_string()).into_bytes()
         }
     })
+}
+
+// ---------------------------------------------------------------- fonts and shapes
+
+/// The fonts a terminal cell falls back to: a Nerd Font for icons (any installed), then the
+/// system's symbols and emoji.
+fn fallback_fonts() -> Vec<String> {
+    let mut fonts: Vec<String> = ["Symbols Nerd Font Mono", "Symbols Nerd Font"].into_iter().filter(|f| theme::is_installed(f)).map(String::from).collect();
+    fonts.extend(theme::installed_like("Nerd Font").into_iter().filter(|f| f.contains("Mono")).take(2));
+    fonts.extend(["Apple Color Emoji", "Apple Symbols", "Menlo"].into_iter().filter(|f| theme::is_installed(f)).map(String::from));
+    fonts.dedup();
+    fonts
+}
+
+/// Nerd Font icons and other symbols from the Private Use Areas, drawn at most two cells wide.
+fn is_icon(c: char) -> bool {
+    matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD)
+}
+
+enum Shape {
+    Rect(Bounds<Pixels>),
+    Path(Path<Pixels>),
+}
+
+/// Box-drawing lines (U+2500–257F) and Powerline's separators (U+E0B0–E0BF) as shapes filling the
+/// cell exactly, so borders and status bars join with no gaps whatever the font.
+fn sprite(c: char, x: Pixels, y: Pixels, w: Pixels, h: Pixels, t: Pixels) -> Option<Vec<Shape>> {
+    let code = c as u32;
+    let (cx, cy) = (x + w / 2., y + h / 2.);
+    let mut out = Vec::new();
+    let path = |pts: &[(Pixels, Pixels)], stroke: Option<Pixels>| -> Option<Shape> {
+        let mut b = match stroke {
+            Some(width) => PathBuilder::stroke(width),
+            None => PathBuilder::fill(),
+        };
+        b.move_to(point(pts[0].0, pts[0].1));
+        for p in &pts[1..] {
+            b.line_to(point(p.0, p.1));
+        }
+        if stroke.is_none() {
+            b.close();
+        }
+        b.build().ok().map(Shape::Path)
+    };
+    match code {
+        // Powerline: solid and thin arrows, half circles, triangles and slants.
+        0xE0B0 => out.extend(path(&[(x, y), (x + w, cy), (x, y + h)], None)),
+        0xE0B2 => out.extend(path(&[(x + w, y), (x, cy), (x + w, y + h)], None)),
+        0xE0B1 => out.extend(path(&[(x, y), (x + w, cy), (x, y + h)], Some(t))),
+        0xE0B3 => out.extend(path(&[(x + w, y), (x, cy), (x + w, y + h)], Some(t))),
+        0xE0B4 | 0xE0B5 | 0xE0B6 | 0xE0B7 => {
+            let right = code <= 0xE0B5;
+            let (from, edge) = if right { (x, x + w) } else { (x + w, x) };
+            let mut b = if code % 2 == 0 { PathBuilder::fill() } else { PathBuilder::stroke(t) };
+            b.move_to(point(from, y));
+            b.curve_to(point(edge, cy), point(edge, y));
+            b.curve_to(point(from, y + h), point(edge, y + h));
+            if code % 2 == 0 {
+                b.close();
+            }
+            out.extend(b.build().ok().map(Shape::Path));
+        }
+        0xE0B8 => out.extend(path(&[(x, y), (x + w, y + h), (x, y + h)], None)),
+        0xE0BA => out.extend(path(&[(x + w, y), (x + w, y + h), (x, y + h)], None)),
+        0xE0BC => out.extend(path(&[(x, y), (x + w, y), (x, y + h)], None)),
+        0xE0BE => out.extend(path(&[(x, y), (x + w, y), (x + w, y + h)], None)),
+        0xE0B9 | 0xE0BF => out.extend(path(&[(x, y), (x + w, y + h)], Some(t))),
+        0xE0BB | 0xE0BD => out.extend(path(&[(x + w, y), (x, y + h)], Some(t))),
+        // Diagonals.
+        0x2571 => out.extend(path(&[(x + w, y), (x, y + h)], Some(t))),
+        0x2572 => out.extend(path(&[(x, y), (x + w, y + h)], Some(t))),
+        0x2573 => {
+            out.extend(path(&[(x + w, y), (x, y + h)], Some(t)));
+            out.extend(path(&[(x, y), (x + w, y + h)], Some(t)));
+        }
+        // Rounded corners.
+        0x256D..=0x2570 => {
+            let r = (w.min(h)) / 2.;
+            let (vy, hx) = match code {
+                0x256D => (y + h, x + w),
+                0x256E => (y + h, x),
+                0x256F => (y, x),
+                _ => (y, x + w),
+            };
+            let dir_y = if vy > cy { 1. } else { -1. };
+            let dir_x = if hx > cx { 1. } else { -1. };
+            let mut b = PathBuilder::stroke(t);
+            b.move_to(point(cx, vy));
+            b.line_to(point(cx, cy + r * dir_y));
+            b.curve_to(point(cx + r * dir_x, cy), point(cx, cy));
+            b.line_to(point(hx, cy));
+            out.extend(b.build().ok().map(Shape::Path));
+        }
+        // Dashed lines: 2, 3 or 4 dashes.
+        0x2504..=0x250B | 0x254C..=0x254F => {
+            let (n, heavy, vertical) = match code {
+                0x2504 => (3, false, false),
+                0x2505 => (3, true, false),
+                0x2506 => (3, false, true),
+                0x2507 => (3, true, true),
+                0x2508 => (4, false, false),
+                0x2509 => (4, true, false),
+                0x250A => (4, false, true),
+                0x250B => (4, true, true),
+                0x254C => (2, false, false),
+                0x254D => (2, true, false),
+                0x254E => (2, false, true),
+                _ => (2, true, true),
+            };
+            let th = if heavy { t * 2. } else { t };
+            for i in 0..n {
+                if vertical {
+                    let seg = h / n as f32;
+                    out.push(Shape::Rect(Bounds::new(point(cx - th / 2., y + seg * i as f32 + seg / 4.), size(th, seg / 2.))));
+                } else {
+                    let seg = w / n as f32;
+                    out.push(Shape::Rect(Bounds::new(point(x + seg * i as f32 + seg / 4., cy - th / 2.), size(seg / 2., th))));
+                }
+            }
+        }
+        // Straight lines, corners, tees and crosses: each arm light, heavy or double.
+        0x2500..=0x257F => {
+            let [up, right, down, left] = box_arms(code)?;
+            let thick = |weight: u8| match weight {
+                2 => t * 2.,
+                3 => t * 3.,
+                _ => t,
+            };
+            let across_v = thick(up.max(down));
+            let across_h = thick(left.max(right));
+            let arm = |out: &mut Vec<Shape>, weight: u8, horizontal: bool, toward_end: bool| {
+                if weight == 0 {
+                    return;
+                }
+                // Where it starts: past the middle by half the crossing line, so joins fill.
+                let (from, to) = if horizontal {
+                    if toward_end { (cx - across_v / 2., x + w) } else { (x, cx + across_v / 2.) }
+                } else if toward_end {
+                    (cy - across_h / 2., y + h)
+                } else {
+                    (y, cy + across_h / 2.)
+                };
+                let lanes: Vec<(Pixels, Pixels)> = if weight == 3 { vec![(-t * 1.5, t), (t * 0.5, t)] } else { vec![(-thick(weight) / 2., thick(weight))] };
+                for (off, th) in lanes {
+                    out.push(Shape::Rect(if horizontal {
+                        Bounds::new(point(from, cy + off), size(to - from, th))
+                    } else {
+                        Bounds::new(point(cx + off, from), size(th, to - from))
+                    }));
+                }
+            };
+            arm(&mut out, up, false, false);
+            arm(&mut out, down, false, true);
+            arm(&mut out, left, true, false);
+            arm(&mut out, right, true, true);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// A box-drawing character's arms (up, right, down, left): 0 none, 1 light, 2 heavy, 3 double.
+fn box_arms(code: u32) -> Option<[u8; 4]> {
+    const ARMS: &[[u8; 4]] = &[
+        [0, 1, 0, 1], [0, 2, 0, 2], [1, 0, 1, 0], [2, 0, 2, 0], // ─ ━ │ ┃
+        [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], // dashes (drawn apart)
+        [0, 1, 1, 0], [0, 2, 1, 0], [0, 1, 2, 0], [0, 2, 2, 0], // ┌ ┍ ┎ ┏
+        [0, 0, 1, 1], [0, 0, 1, 2], [0, 0, 2, 1], [0, 0, 2, 2], // ┐ ┑ ┒ ┓
+        [1, 1, 0, 0], [1, 2, 0, 0], [2, 1, 0, 0], [2, 2, 0, 0], // └ ┕ ┖ ┗
+        [1, 0, 0, 1], [1, 0, 0, 2], [2, 0, 0, 1], [2, 0, 0, 2], // ┘ ┙ ┚ ┛
+        [1, 1, 1, 0], [1, 2, 1, 0], [2, 1, 1, 0], [1, 1, 2, 0], [2, 1, 2, 0], [2, 2, 1, 0], [1, 2, 2, 0], [2, 2, 2, 0], // ├…┣
+        [1, 0, 1, 1], [1, 0, 1, 2], [2, 0, 1, 1], [1, 0, 2, 1], [2, 0, 2, 1], [2, 0, 1, 2], [1, 0, 2, 2], [2, 0, 2, 2], // ┤…┫
+        [0, 1, 1, 1], [0, 1, 1, 2], [0, 2, 1, 1], [0, 2, 1, 2], [0, 1, 2, 1], [0, 1, 2, 2], [0, 2, 2, 1], [0, 2, 2, 2], // ┬…┳
+        [1, 1, 0, 1], [1, 1, 0, 2], [1, 2, 0, 1], [1, 2, 0, 2], [2, 1, 0, 1], [2, 1, 0, 2], [2, 2, 0, 1], [2, 2, 0, 2], // ┴…┻
+        [1, 1, 1, 1], [1, 1, 1, 2], [1, 2, 1, 1], [1, 2, 1, 2], [2, 1, 1, 1], [1, 1, 2, 1], [2, 1, 2, 1], [2, 1, 1, 2], // ┼…╃
+        [2, 2, 1, 1], [1, 1, 2, 2], [1, 2, 2, 1], [2, 2, 1, 2], [1, 2, 2, 2], [2, 1, 2, 2], [2, 2, 2, 1], [2, 2, 2, 2], // ╄…╋
+        [0; 4], [0; 4], [0; 4], [0; 4], // dashes (drawn apart)
+        [0, 3, 0, 3], [3, 0, 3, 0], // ═ ║
+        [0, 3, 1, 0], [0, 1, 3, 0], [0, 3, 3, 0], // ╒ ╓ ╔
+        [0, 0, 1, 3], [0, 0, 3, 1], [0, 0, 3, 3], // ╕ ╖ ╗
+        [1, 3, 0, 0], [3, 1, 0, 0], [3, 3, 0, 0], // ╘ ╙ ╚
+        [1, 0, 0, 3], [3, 0, 0, 1], [3, 0, 0, 3], // ╛ ╜ ╝
+        [1, 3, 1, 0], [3, 1, 3, 0], [3, 3, 3, 0], // ╞ ╟ ╠
+        [1, 0, 1, 3], [3, 0, 3, 1], [3, 0, 3, 3], // ╡ ╢ ╣
+        [0, 3, 1, 3], [0, 1, 3, 1], [0, 3, 3, 3], // ╤ ╥ ╦
+        [1, 3, 0, 3], [3, 1, 0, 1], [3, 3, 0, 3], // ╧ ╨ ╩
+        [1, 3, 1, 3], [3, 1, 3, 1], [3, 3, 3, 3], // ╪ ╫ ╬
+        [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], // rounded and diagonals (drawn apart)
+        [0, 0, 0, 1], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], // ╴ ╵ ╶ ╷
+        [0, 0, 0, 2], [2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0], // ╸ ╹ ╺ ╻
+        [0, 2, 0, 1], [1, 0, 2, 0], [0, 1, 0, 2], [2, 0, 1, 0], // ╼ ╽ ╾ ╿
+    ];
+    let arms = *ARMS.get(code.checked_sub(0x2500)? as usize)?;
+    (arms != [0; 4]).then_some(arms)
 }
 
 // ---------------------------------------------------------------- block shapes
@@ -837,6 +1282,10 @@ struct Run {
 
 pub struct TermPaint {
     quads: Vec<PaintQuad>,
+    /// Pictures (Kitty graphics, Sixel, iTerm2) where their cells are, clipped to the grid.
+    images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    /// Box-drawing and Powerline characters drawn as shapes.
+    paths: Vec<(Path<Pixels>, Hsla)>,
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<PaintQuad>,
     line_h: Pixels,
@@ -880,6 +1329,12 @@ impl Element for TerminalElement {
             for q in p.quads.drain(..) {
                 window.paint_quad(q);
             }
+            for (at, image) in p.images.drain(..) {
+                window.paint_image(bounds, at, Corners::default(), image, 0, false).ok();
+            }
+            for (path, color) in p.paths.drain(..) {
+                window.paint_path(path, color);
+            }
             if let Some(c) = p.cursor.take() {
                 window.paint_quad(c);
             }
@@ -893,7 +1348,9 @@ impl Element for TerminalElement {
 impl TerminalView {
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> TermPaint {
         let font_size = px(self.font_size);
-        let mono = theme::mono();
+        // Icons (Nerd Font), symbols and emoji the code font doesn't have come from these.
+        let mut mono = theme::mono();
+        mono.fallbacks = Some(FontFallbacks::from_fonts(fallback_fonts()));
         let probe = window.text_system().shape_line(
             "0".repeat(20).into(),
             font_size,
@@ -906,8 +1363,19 @@ impl TerminalView {
         let origin = point(bounds.left() + px(pad), bounds.top() + px(pad / 2.));
         let cols = (((bounds.size.width / px(1.)) - pad * 2.) / cell_w).floor().max(2.) as usize;
         let rows = (((bounds.size.height / px(1.)) - pad) / line_h).floor().max(1.) as usize;
-        self.resize(cols, rows);
+        self.scale = window.scale_factor();
+        {
+            let mut g = self.gfx.lock().unwrap();
+            g.cell_px = (cell_w * self.scale, line_h * self.scale);
+            g.grid = (cols as u32, rows as u32);
+        }
+        let was = self.geometry.as_ref().map(|g| (g.cell_w, g.line_h));
         self.geometry = Some(Geometry { origin, cell_w, line_h });
+        if was.is_some_and(|w| w != (cell_w, line_h)) {
+            // A new cell size in pixels for programs that draw pictures.
+            let _ = self.sender.send(Msg::Resize(self.window_size()));
+        }
+        self.resize(cols, rows);
         let focused = self.focus.is_focused(window);
 
         let term = self.term.lock();
@@ -921,6 +1389,17 @@ impl TerminalView {
         let cursor = content.cursor;
         let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR);
 
+        // The cells first: a symbol looks at the cell after it to know how wide it may be.
+        struct CellPaint {
+            row: usize,
+            col: usize,
+            c: char,
+            flags: Flags,
+            fg: Hsla,
+            raw_fg: AColor,
+        }
+        let mut cells: Vec<CellPaint> = Vec::new();
+        let mut chars = vec![vec![' '; cols]; rows];
         for cell in content.display_iter {
             let row = cell.point.line.0 + offset;
             if row < 0 || row as usize >= rows {
@@ -950,12 +1429,47 @@ impl TerminalView {
             if let Some(bg) = bg {
                 quads.push(fill(Bounds::new(point(x, y), size(px(cell_w * width), px(line_h))), bg));
             }
-            if cell.c == ' ' || cell.c == '\0' || cell.flags.contains(Flags::HIDDEN) {
+            chars[row][col] = cell.c;
+            cells.push(CellPaint { row, col, c: cell.c, flags: cell.flags, fg, raw_fg: cell.fg });
+        }
+
+        // A character drawn by itself at its cell (symbols, icons, wide characters…), how many
+        // cells it may take, and its style.
+        struct Single {
+            at: Point<Pixels>,
+            text: String,
+            span: f32,
+            fg: Hsla,
+            bold: bool,
+            italic: bool,
+            underline: bool,
+        }
+        let mut singles: Vec<Single> = Vec::new();
+        let mut paths: Vec<(Path<Pixels>, Hsla)> = Vec::new();
+        // Each picture's top-left corner, from any of its cells on screen.
+        let mut pic_at: std::collections::HashMap<u32, Point<Pixels>> = Default::default();
+        let thin = (cell_w / 7.).clamp(1., 3.).round();
+        for cell in &cells {
+            let (row, col, c) = (cell.row, cell.col, cell.c);
+            if c == ' ' || c == '\0' || cell.flags.contains(Flags::HIDDEN) {
+                continue;
+            }
+            let x = origin.x + px(col as f32 * cell_w);
+            let y = origin.y + px(row as f32 * line_h);
+            let fg = cell.fg;
+            let code = c as u32;
+            // A picture's placeholder: the picture is drawn over all of its cells.
+            if code >= term_gfx::PLACEHOLDER {
+                if let AColor::Spec(rgb) = cell.raw_fg {
+                    let id = (rgb.r as u32) << 16 | (rgb.g as u32) << 8 | rgb.b as u32;
+                    let (pr, pc) = ((code - term_gfx::PLACEHOLDER) >> 8, (code - term_gfx::PLACEHOLDER) & 255);
+                    pic_at.entry(id).or_insert(point(x - px(pc as f32 * cell_w), y - px(pr as f32 * line_h)));
+                }
                 continue;
             }
             // Block and sextant characters (QR codes, progress bars) are drawn as exact
             // shapes filling the cell, like real terminals do; fonts can't align them.
-            if let Some(parts) = block_shape(cell.c) {
+            if let Some(parts) = block_shape(c) {
                 for (x0, y0, x1, y1, alpha) in parts {
                     // Overlap neighbours by a hair so no seams show between cells.
                     let bx = x + px(x0 * cell_w);
@@ -966,18 +1480,38 @@ impl TerminalView {
                 }
                 continue;
             }
+            // Lines and corners (borders of zellij, tmux, htop…) and Powerline's arrows meet
+            // their neighbours exactly, as in Ghostty.
+            if let Some(shapes) = sprite(c, x, y, px(cell_w), px(line_h), px(thin)) {
+                for s in shapes {
+                    match s {
+                        Shape::Rect(b) => quads.push(fill(b, fg)),
+                        Shape::Path(path) => paths.push((path, fg)),
+                    }
+                }
+                continue;
+            }
             let bold = cell.flags.contains(Flags::BOLD);
             let italic = cell.flags.contains(Flags::ITALIC);
             let underline = cell.flags.intersects(Flags::ALL_UNDERLINES) || self.link.as_ref().is_some_and(|(r, cols)| *r == row && cols.contains(&col));
-            let runs = &mut rows_runs[row];
-            match runs.last_mut() {
-                Some(r) if r.fg == fg && r.bold == bold && r.italic == italic && r.underline == underline && r.col + r.text.chars().count() == col && width == 1. => {
-                    r.text.push(cell.c);
+            let wide = cell.flags.contains(Flags::WIDE_CHAR);
+            if c.is_ascii() && !wide {
+                let runs = &mut rows_runs[row];
+                match runs.last_mut() {
+                    Some(r) if r.fg == fg && r.bold == bold && r.italic == italic && r.underline == underline && r.col + r.text.chars().count() == col => {
+                        r.text.push(c);
+                    }
+                    _ => runs.push(Run { col, text: c.to_string(), fg, bold, italic, underline }),
                 }
-                _ => runs.push(Run { col, text: cell.c.to_string(), fg, bold, italic, underline }),
+                continue;
             }
+            // Anything else at its own cell, so a glyph from another font can't push the rest of
+            // the line. An icon followed by a space may use both cells (Nerd Font icons are
+            // drawn that wide); wide characters take their two.
+            let next_free = chars[row].get(col + 1).is_some_and(|n| *n == ' ');
+            let span = if wide || (is_icon(c) && next_free) { 2. } else { 1. };
+            singles.push(Single { at: point(x, y), text: c.to_string(), span, fg, bold, italic, underline });
         }
-
         // ⌘F matches (the one shown stronger).
         for (i, (line, cols)) in self.hits.iter().enumerate() {
             let row = line + offset;
@@ -1001,6 +1535,16 @@ impl TerminalView {
             });
         }
         drop(term);
+        let images: Vec<(Bounds<Pixels>, Arc<RenderImage>)> = {
+            let g = self.gfx.lock().unwrap();
+            pic_at
+                .into_iter()
+                .filter_map(|(id, at)| {
+                    let pic = g.pics.get(&id).filter(|p| !p.deleted)?;
+                    Some((Bounds::new(at, size(px(pic.cols as f32 * cell_w), px(pic.rows as f32 * line_h))), pic.image.clone()))
+                })
+                .collect()
+        };
 
         let mut lines = Vec::new();
         for (row, runs) in rows_runs.into_iter().enumerate() {
@@ -1023,8 +1567,31 @@ impl TerminalView {
                 lines.push((point(origin.x + px(r.col as f32 * cell_w), origin.y + px(row as f32 * line_h)), shaped));
             }
         }
+        for s in singles {
+            let mut f = mono.clone();
+            if s.bold {
+                f.weight = FontWeight::BOLD;
+            }
+            if s.italic {
+                f.style = FontStyle::Italic;
+            }
+            let underline = s.underline.then(|| UnderlineStyle { color: Some(s.fg), thickness: px(1.), wavy: false });
+            let text: SharedString = s.text.into();
+            let shape = |window: &mut Window, size: Pixels| {
+                window.text_system().shape_line(text.clone(), size, &[TextRun { len: text.len(), font: f.clone(), color: s.fg, background_color: None, underline: underline.clone(), strikethrough: None }], None)
+            };
+            let room = cell_w * s.span;
+            let mut shaped = shape(window, font_size);
+            let wide = shaped.width / px(1.);
+            // Too wide for its cells: smaller, like Ghostty's constraint on icons.
+            if wide > room + 0.5 {
+                shaped = shape(window, font_size * (room / wide).max(0.4));
+            }
+            let dx = ((room - shaped.width / px(1.)) / 2.).max(0.);
+            lines.push((point(s.at.x + px(dx), s.at.y), shaped));
+        }
         let _ = cx;
-        TermPaint { quads, lines, cursor: cursor_quad, line_h: px(line_h) }
+        TermPaint { quads, images, paths, lines, cursor: cursor_quad, line_h: px(line_h) }
     }
 }
 
@@ -1042,6 +1609,7 @@ impl Render for TerminalView {
             .size_full()
             .cursor(if self.link.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
@@ -1054,7 +1622,7 @@ impl Render for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Link, TermMode, key_bytes, link_in, link_in_line};
+    use super::{KeyEvent, Link, TermMode, key_bytes, link_in, link_in_line, takes_first};
     use gpui::{Keystroke, Modifiers};
 
     #[test]
@@ -1107,12 +1675,79 @@ mod tests {
         let none = Modifiers::default();
         let ctrl = Modifiers { control: true, ..Default::default() };
         let alt = Modifiers { alt: true, ..Default::default() };
-        assert_eq!(key_bytes(&ks("c", ctrl, None), TermMode::empty()).unwrap(), vec![3]);
-        assert_eq!(key_bytes(&ks("up", none, None), TermMode::empty()).unwrap(), b"\x1b[A");
-        assert_eq!(key_bytes(&ks("up", none, None), TermMode::APP_CURSOR).unwrap(), b"\x1bOA");
-        assert_eq!(key_bytes(&ks("b", alt, Some("∫")), TermMode::empty()).unwrap(), b"\x1bb");
-        assert_eq!(key_bytes(&ks("a", none, Some("A")), TermMode::empty()).unwrap(), b"A");
-        assert_eq!(key_bytes(&ks("backspace", none, None), TermMode::empty()).unwrap(), vec![0x7f]);
+        assert_eq!(key_bytes(&ks("c", ctrl, None), TermMode::empty(), KeyEvent::Press).unwrap(), vec![3]);
+        assert_eq!(key_bytes(&ks("up", none, None), TermMode::empty(), KeyEvent::Press).unwrap(), b"\x1b[A");
+        assert_eq!(key_bytes(&ks("up", none, None), TermMode::APP_CURSOR, KeyEvent::Press).unwrap(), b"\x1bOA");
+        assert_eq!(key_bytes(&ks("b", alt, Some("∫")), TermMode::empty(), KeyEvent::Press).unwrap(), b"\x1bb");
+        assert_eq!(key_bytes(&ks("a", none, Some("A")), TermMode::empty(), KeyEvent::Press).unwrap(), b"A");
+        assert_eq!(key_bytes(&ks("backspace", none, None), TermMode::empty(), KeyEvent::Press).unwrap(), vec![0x7f]);
+    }
+
+    #[test]
+    fn the_kitty_keyboard_protocol_when_the_program_turns_it_on() {
+        let none = Modifiers::default();
+        let ctrl = Modifiers { control: true, ..Default::default() };
+        let shift = Modifiers { shift: true, ..Default::default() };
+        let kitty = TermMode::DISAMBIGUATE_ESC_CODES;
+        let send = |k: &Keystroke, mode: TermMode, ev: KeyEvent| String::from_utf8(key_bytes(k, mode, ev).unwrap_or_default()).unwrap();
+        // ⌃A apart from a plain A, Esc apart from the start of a sequence; text stays text.
+        assert_eq!(send(&ks("a", ctrl, None), kitty, KeyEvent::Press), "\x1b[97;5u");
+        assert_eq!(send(&ks("escape", none, None), kitty, KeyEvent::Press), "\x1b[27u");
+        assert_eq!(send(&ks("a", none, Some("a")), kitty, KeyEvent::Press), "a");
+        assert_eq!(send(&ks("a", shift, Some("A")), kitty, KeyEvent::Press), "A");
+        assert_eq!(send(&ks("up", ctrl, None), kitty, KeyEvent::Press), "\x1b[1;5A");
+        assert_eq!(send(&ks("enter", none, None), kitty, KeyEvent::Press), "\r");
+        assert_eq!(send(&ks("enter", shift, None), kitty, KeyEvent::Press), "\x1b[13;2u");
+        // Every key as a sequence, held and let go.
+        let all = kitty | TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::REPORT_EVENT_TYPES;
+        assert_eq!(send(&ks("a", none, Some("a")), all, KeyEvent::Press), "\x1b[97u");
+        assert_eq!(send(&ks("enter", none, None), all, KeyEvent::Press), "\x1b[13u");
+        assert_eq!(send(&ks("a", ctrl, None), all, KeyEvent::Repeat), "\x1b[97;5:2u");
+        assert_eq!(send(&ks("a", ctrl, None), all, KeyEvent::Release), "\x1b[97;5:3u");
+        assert_eq!(send(&ks("up", none, None), all, KeyEvent::Release), "\x1b[1;1:3A");
+        // Without the protocol nothing is sent when a key is let go.
+        assert_eq!(key_bytes(&ks("a", ctrl, None), TermMode::empty(), KeyEvent::Release), None);
+    }
+
+    #[test]
+    fn the_program_takes_its_keys_before_the_apps_shortcuts() {
+        let m = |control, alt, platform, shift| Modifiers { control, alt, platform, shift, ..Default::default() };
+        let full_screen = TermMode::ALT_SCREEN;
+        let prompt = TermMode::empty();
+        // zellij's ⌥h and ⌃p, tmux's ⌃b: the program's, inside it.
+        assert!(takes_first(&ks("h", m(false, true, false, false), None), full_screen));
+        assert!(takes_first(&ks("j", m(false, true, false, false), None), full_screen));
+        assert!(takes_first(&ks("p", m(true, false, false, false), None), full_screen));
+        assert!(takes_first(&ks("g", m(true, false, false, true), None), full_screen), "⌃⇧G too");
+        // At the prompt the shell gets ⌃R, ⌥B…, and the direction letters stay arrows.
+        assert!(takes_first(&ks("r", m(true, false, false, false), None), prompt));
+        assert!(takes_first(&ks("b", m(false, true, false, false), None), prompt));
+        assert!(!takes_first(&ks("j", m(false, true, false, false), None), prompt));
+        // ⌘ is always the app's; keys no terminal can send (⌃1, ⌃`) too, unless the program asked
+        // for every key.
+        assert!(!takes_first(&ks("p", m(false, false, true, false), None), full_screen));
+        assert!(!takes_first(&ks("1", m(true, false, false, false), None), full_screen));
+        assert!(!takes_first(&ks("`", m(true, false, false, false), None), full_screen));
+        assert!(!takes_first(&ks("tab", m(true, false, false, false), None), full_screen));
+        assert!(!takes_first(&ks("g", m(true, false, false, true), None), prompt), "⌃⇧G opens Source Control at the prompt");
+        let every = TermMode::ALT_SCREEN | TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC;
+        assert!(takes_first(&ks("1", m(true, false, false, false), None), every));
+        // Plain typing goes the usual way (the terminal's own key handler).
+        assert!(!takes_first(&ks("a", Modifiers::default(), Some("a")), full_screen));
+    }
+
+    #[test]
+    fn lines_corners_and_powerline_are_shapes() {
+        use gpui::px;
+        let draw = |c: char| super::sprite(c, px(0.), px(0.), px(8.), px(16.), px(1.)).map(|s| s.len());
+        assert_eq!(draw('─'), Some(2), "both arms");
+        assert_eq!(draw('┼'), Some(4));
+        assert_eq!(draw('╬'), Some(8), "double: two lanes each");
+        assert_eq!(draw('╭'), Some(1), "an arc");
+        assert_eq!(draw('┄'), Some(3), "three dashes");
+        assert_eq!(draw('\u{E0B0}'), Some(1), "Powerline's arrow");
+        assert_eq!(draw('a'), None);
+        assert!(super::is_icon('\u{F015}') && !super::is_icon('é'));
     }
 
     #[test]
@@ -1138,6 +1773,31 @@ mod tests {
             }
         }
         assert!(found, "shell output never appeared in the terminal grid");
+    }
+
+    /// A real shell running a program that draws a picture (Kitty graphics, as `kitty icat`
+    /// does): it lands in the grid as its placeholder cell.
+    #[test]
+    fn a_program_draws_a_picture_through_the_pty() {
+        use alacritty_terminal::event::Notify;
+        use alacritty_terminal::event_loop::Notifier;
+        use alacritty_terminal::grid::Dimensions;
+        use alacritty_terminal::index::{Column, Line};
+        let started = super::start(&std::env::temp_dir()).expect("pty starts");
+        {
+            let mut g = started.gfx.lock().unwrap();
+            (g.cell_px, g.grid) = ((16., 32.), (100, 30));
+        }
+        // Two red pixels, raw RGBA.
+        Notifier(started.sender.clone()).notify(&b"printf '\\033_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=\\033\\\\'\r"[..]);
+        let placed = (0..80).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let term = started.term.lock();
+            let grid = term.grid();
+            (0..grid.screen_lines()).any(|l| (0..grid.columns()).any(|c| grid[Line(l as i32)][Column(c)].c as u32 == super::term_gfx::PLACEHOLDER))
+        });
+        assert!(placed, "the picture's cell never appeared in the grid");
+        assert_eq!(started.gfx.lock().unwrap().pics.len(), 1);
     }
 
     #[test]

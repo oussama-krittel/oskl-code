@@ -398,3 +398,62 @@ fn the_views_can_sit_in_the_title_bar_and_the_spaces_in_three_places(cx: &mut Te
     set(cx, true, SpacesAt::Bottom);
     assert!(cx.debug_bounds("space-rail").is_some());
 }
+
+#[gpui::test]
+fn a_full_screen_program_gets_its_keys_before_the_apps_shortcuts(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    cx.simulate_keystrokes("cmd-t");
+    cx.run_until_parked();
+    let term = ws.read_with(cx, |ws, _| match ws.active.map(|a| &ws.tabs[a].kind) {
+        Some(TabKind::Terminal(t)) => t.clone(),
+        _ => panic!("a terminal in front"),
+    });
+    let wait_for = |cx: &mut VisualTestContext, what: &str| {
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            if term.read_with(cx, |t, _| t.screen_text()).contains(what) {
+                return;
+            }
+        }
+        panic!("never showed {what:?}: {}", term.read_with(cx, |t, _| t.screen_text()));
+    };
+    // A full-screen program (as zellij, tmux or vim are) that shows the bytes it gets.
+    term.read_with(cx, |t, _| t.run("printf '\\033[?1049h'; echo re''ady; cat -v"));
+    wait_for(cx, "ready");
+    // zellij's ⌥j and ⌃⇧G go to it: not an arrow, not Source Control.
+    cx.simulate_keystrokes("alt-j ctrl-shift-g enter");
+    wait_for(cx, "^[j^G");
+    assert!(ws.read_with(cx, |ws, _| ws.side != Side::Git || !ws.side_visible), "Source Control didn't open");
+    // ⌘ shortcuts stay the app's: ⌘T opens another terminal.
+    let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
+    cx.simulate_keystrokes("cmd-t");
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), tabs + 1);
+}
+
+#[gpui::test]
+fn programs_find_the_keyboard_protocol_and_pictures(cx: &mut TestAppContext) {
+    // As zellij and others ask: the keyboard protocol, then the device attributes. The second
+    // answer has to come last, or they decide the first isn't there.
+    let (ws, cx) = setup_with(cx, |dir| {
+        std::fs::write(dir.join("ask.py"), "import sys,termios,tty\nfd=sys.stdin.fileno();old=termios.tcgetattr(fd);tty.setraw(fd)\nsys.stdout.write('\\x1b[?u\\x1b[c');sys.stdout.flush()\nr=b''\nwhile not r.endswith(b'c'): r+=sys.stdin.buffer.read(1)\ntermios.tcsetattr(fd,termios.TCSADRAIN,old)\nprint('GOT'+r.decode().replace('\\x1b','^'))\n").unwrap();
+    });
+    cx.simulate_keystrokes("cmd-t");
+    cx.run_until_parked();
+    let term = ws.read_with(cx, |ws, _| match ws.active.map(|a| &ws.tabs[a].kind) {
+        Some(TabKind::Terminal(t)) => t.clone(),
+        _ => panic!("a terminal in front"),
+    });
+    term.read_with(cx, |t, _| t.run("python3 ask.py"));
+    let mut text = String::new();
+    for _ in 0..160 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        text = term.read_with(cx, |t, _| t.screen_text());
+        if text.contains("GOT") {
+            break;
+        }
+    }
+    assert!(text.contains("GOT^[?0u^[?62;4;22c"), "{text}");
+}

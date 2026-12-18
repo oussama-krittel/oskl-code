@@ -8137,6 +8137,10 @@ impl Render for Workspace {
                 if ws.keys.read(cx).is_recording() {
                     return;
                 }
+                // A key the program in a terminal took (zellij's ⌥h…) is its, not an arrow.
+                if crate::terminal::took(&ev.keystroke) {
+                    return;
+                }
                 if let Some(arrow) = crate::keybindings::translate_arrow(&ev.keystroke) {
                     cx.stop_propagation();
                     window.defer(cx, move |window, cx| {

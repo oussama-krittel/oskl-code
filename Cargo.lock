@@ -6480,6 +6480,7 @@ dependencies = [
  "notify 6.1.1",
  "objc",
  "percent-encoding",
+ "polling",
  "postgres-native-tls",
  "prost",
  "prost-reflect",

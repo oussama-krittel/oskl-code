@@ -55,6 +55,7 @@ mod signature;
 mod symbols;
 mod settings;
 mod table;
+mod term_gfx;
 mod terminal;
 mod textcmd;
 mod theme;

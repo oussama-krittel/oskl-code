@@ -276,6 +276,8 @@ Works like VS Code's:
 - ⌘⌥⇧ + arrows moves the shown file or terminal into the next split. You can also drag files between splits or from the explorer; dropping near an edge makes a new split.
 - ⌘⌥Enter (or double-click a split header) maximizes a split and back.
 - The terminal is a full terminal (vim, htop, less, mouse and scrolling work). ⌘-click a `file:line` or a web address it printed to open it (holding ⌘ underlines what's clickable). ⌘F searches its screen and history. Its tab follows the folder you `cd` to.
+- **Programs get their keys first:** in zellij, tmux, vim and other full-screen programs, ⌃ and ⌥ keys go to the program before the app's shortcuts (yours included). ⌘ shortcuts, and keys a terminal can't send (⌃1–9, ⌃\`, ⌃Tab), stay the app's. Programs that use the Kitty keyboard protocol get it.
+- **Pictures:** Kitty graphics, Sixel and iTerm2 inline images. Box lines and Powerline separators are drawn to the cell, so borders join. Nerd Font icons come from any Nerd Font installed on your Mac.
 
 ### Databases
 
