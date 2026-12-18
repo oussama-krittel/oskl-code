@@ -2495,6 +2495,8 @@ impl Workspace {
             first_space_name: Some(self.spaces[0].name.clone()),
             window_color: self.shell.color,
             closed: self.closed_tabs.clone(),
+            picked: self.picked.clone(),
+            front: Some(self.git.read(cx).root.clone()),
             side_w: self.side_w,
             folders: self.folders.iter().map(|f| f.read(cx).root.clone()).collect(),
             window: self.place.clone(),
@@ -2535,6 +2537,12 @@ impl Workspace {
         let Some(saved) = crate::session::load(&self.root(cx)) else { return };
         self.shell.color = saved.window_color;
         self.closed_tabs = saved.closed.iter().rev().take(30).rev().cloned().collect();
+        // The repositories picked, in their order, the one in front as before.
+        if let Some(front) = saved.front.as_ref().and_then(|p| self.repos.iter().find(|r| r.read(cx).root == *p)).cloned() {
+            self.git = front;
+            self.picked = saved.picked.clone();
+            self.push_repos(window, cx);
+        }
         self.graph_scopes = saved.graph.clone();
         self.apply_graph_scopes(cx);
         for dir in saved.folders.iter().filter(|d| d.is_dir()) {
@@ -10697,6 +10705,15 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         ws.update_in(cx, |ws, window, cx| ws.handle_request(&crate::request::Request::MoveRepo { root: docs, before: api }, window, cx));
         cx.run_until_parked();
         assert_eq!(groups(cx), vec!["docs", "api", "web"]);
+        // Kept with the session: the same ones, in the same order, the same one in front.
+        ws.update(cx, |ws, cx| ws.save_session(cx));
+        let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+        let (ws2, cx2) = cx.add_window_view(|window, cx| Workspace::new(root.clone(), window, cx));
+        cx2.run_until_parked();
+        ws2.update_in(cx2, |ws, window, cx| ws.restore_session(window, cx));
+        cx2.run_until_parked();
+        let again = ws2.read_with(cx2, |ws, cx| (ws.picked_repos(cx).iter().map(|r| r.read(cx).name()).collect::<Vec<_>>(), ws.git.read(cx).name()));
+        assert_eq!(again, (vec!["docs".to_string(), "api".into(), "web".into()], "api".to_string()));
 
         // Pull requests list the same ones, and its × is Source Control's too.
         ws.update_in(cx, |ws, window, cx| ws.select_side(super::Side::Prs, window, cx));

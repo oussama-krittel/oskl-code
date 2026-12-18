@@ -71,6 +71,12 @@ pub struct Session {
     /// Files closed lately, the last one last, with cursor row, column and scroll (⌘⇧T); at most 30.
     #[serde(default)]
     pub closed: Vec<(PathBuf, Option<(usize, usize, f32)>)>,
+    /// The repositories picked in Source Control and Pull requests, in their order, and the
+    /// one in front.
+    #[serde(default)]
+    pub picked: Vec<PathBuf>,
+    #[serde(default)]
+    pub front: Option<PathBuf>,
 }
 
 /// A space besides the first: its name and color, its splits and their items, its sidebar.
@@ -199,6 +205,8 @@ mod tests {
             first_space_name: Some("Code".into()),
             window_color: Some(0x3f8f8a),
             closed: vec![("/p/gone.ts".into(), Some((4, 2, 80.))), ("/p/plan.md".into(), None)],
+            picked: vec!["/p/api".into(), "/p/web".into()],
+            front: Some("/p/web".into()),
         };
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Session>(&text).unwrap(), s);
