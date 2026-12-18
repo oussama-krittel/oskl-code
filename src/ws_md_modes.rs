@@ -87,6 +87,27 @@ impl Workspace {
         self.open_preview(path, Some(editor), mode == MdMode::Beside, false, window, cx);
     }
 
+    /// A Markdown file opened again while its text is open (often behind its page): shows it the
+    /// way it opens, the page it has or a new one. False: it's its text that shows.
+    pub(super) fn md_show_again(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let TabKind::Editor(editor) = &self.tabs[ix].kind else { return false };
+        let editor = editor.clone();
+        let Some(path) = editor.read(cx).path.clone().filter(|p| preview::is_markdown(p)) else { return false };
+        let mode = self.md_mode(&path);
+        if mode == MdMode::Code {
+            return false;
+        }
+        match (self.md_pages_of(&path, &editor, cx).first().copied(), mode) {
+            (Some(page), MdMode::Preview) => self.activate(page, window, cx),
+            (Some(_), _) => return false,
+            (None, _) => {
+                self.activate(ix, window, cx);
+                self.md_open_as(editor, window, cx);
+            }
+        }
+        true
+    }
+
     /// The switch: `path` shows as `mode` now, and opens that way from now on.
     pub(super) fn switch_md(&mut self, path: PathBuf, mode: MdMode, window: &mut Window, cx: &mut Context<Self>) {
         keep(&path, (mode != self.settings.md_open).then_some(mode));
@@ -316,6 +337,43 @@ mod tests {
         assert_eq!(front(&ws, cx), "code", "a.md remembers its choice");
         open(&ws, cx, "b.md");
         assert_eq!(front(&ws, cx), "page", "b.md still follows Settings");
+    }
+
+    #[gpui::test]
+    fn clicked_again_in_the_explorer_it_still_opens_as_its_page(cx: &mut TestAppContext) {
+        let (ws, cx) = setup_with(cx, |p| {
+            std::fs::write(p.join("a.md"), "# A\n").unwrap();
+            std::fs::write(p.join("b.md"), "# B\n").unwrap();
+            std::fs::write(p.join("c.txt"), "c\n").unwrap();
+        });
+        ws.update(cx, |ws, _| ws.settings.md_open = MdMode::Preview);
+        // A single click, as the explorer sends it.
+        let show = |cx: &mut VisualTestContext, name: &str| {
+            ws.update_in(cx, |ws, window, cx| {
+                let path = ws.root(cx).join(name);
+                ws.handle_request(&crate::request::Request::ShowFile(path), window, cx);
+            });
+            cx.run_until_parked();
+        };
+        for (name, what) in [("a.md", "page"), ("c.txt", "code"), ("a.md", "page"), ("b.md", "page"), ("a.md", "page"), ("a.md", "page")] {
+            show(cx, name);
+            assert_eq!(front(&ws, cx), what, "{name}");
+        }
+        assert_eq!(pages(&ws, cx), 2, "the page it had, not a new one each time");
+        // ⇧⌘V still goes to the text, and the page closed is made again by the next click.
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.run_until_parked();
+        assert_eq!(front(&ws, cx), "code", "back to the text");
+        show(cx, "c.txt");
+        show(cx, "a.md");
+        assert_eq!(front(&ws, cx), "page");
+        // A line asked for (a search result) is in the text.
+        ws.update_in(cx, |ws, window, cx| {
+            let path = ws.root(cx).join("a.md");
+            ws.open_file(path, Some(1), false, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(front(&ws, cx), "code");
     }
 
     #[gpui::test]

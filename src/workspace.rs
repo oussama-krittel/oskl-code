@@ -3168,7 +3168,10 @@ impl Workspace {
             if !preview {
                 self.tabs[ix].preview = false;
             }
-            self.activate(ix, window, cx);
+            // Asked for a line, its text; else a Markdown file shows the way it opens.
+            if line.is_some() || !self.md_show_again(ix, window, cx) {
+                self.activate(ix, window, cx);
+            }
         } else {
             if !path.exists() {
                 return self.flash(format!("No such file: {}", path.display()), true, cx);
