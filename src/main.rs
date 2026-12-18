@@ -191,6 +191,9 @@ fn main() {
         let fonts = std::thread::spawn(move || text.all_font_names());
         keybindings::init_kit(cx);
         theme::init_fonts(fonts.join().unwrap_or_default());
+        if !theme::load_icon_font() {
+            eprintln!("[oskl] the terminal's icon font didn't load");
+        }
         editor::bind_keys();
         list_keys::bind_keys();
         workspace::bind_keys();

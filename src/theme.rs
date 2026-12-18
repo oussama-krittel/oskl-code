@@ -71,6 +71,43 @@ pub fn is_installed(name: &str) -> bool {
     INSTALLED.get().is_none_or(|set| set.contains(name))
 }
 
+/// The Nerd Font icons terminals draw (Symbols Nerd Font Mono, MIT: assets/fonts), in the app so
+/// they show with nothing installed.
+pub const ICON_FONT: &str = "Symbols Nerd Font Mono";
+
+/// Registers it with macOS for this process, so it's found as a fallback like an installed font.
+/// (GPUI's `add_fonts` turns away fonts without an "m", which an icon font doesn't have.)
+pub fn load_icon_font() -> bool {
+    use std::ffi::c_void;
+    static FONT: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: *const c_void) -> *mut c_void;
+        fn CGDataProviderRelease(provider: *mut c_void);
+        fn CGFontCreateWithDataProvider(provider: *mut c_void) -> *mut c_void;
+        fn CGFontRelease(font: *mut c_void);
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontManagerRegisterGraphicsFont(font: *mut c_void, error: *mut *mut c_void) -> bool;
+    }
+    // The bytes are static, so the provider needs no release callback; a null error isn't filled.
+    unsafe {
+        let provider = CGDataProviderCreateWithData(std::ptr::null_mut(), FONT.as_ptr().cast(), FONT.len(), std::ptr::null());
+        if provider.is_null() {
+            return false;
+        }
+        let font = CGFontCreateWithDataProvider(provider);
+        CGDataProviderRelease(provider);
+        if font.is_null() {
+            return false;
+        }
+        let ok = CTFontManagerRegisterGraphicsFont(font, std::ptr::null_mut());
+        CGFontRelease(font);
+        ok
+    }
+}
+
 pub fn init_fonts(names: Vec<String>) {
     let _ = INSTALLED.set(names.into_iter().collect());
 }
@@ -897,4 +934,12 @@ pub fn sync_kit(cx: &mut gpui::App) {
 
 fn c_white() -> Hsla {
     c(0xffffff)
+}
+
+#[cfg(test)]
+mod icon_font {
+    #[test]
+    fn the_icon_font_registers_with_macos() {
+        assert!(super::load_icon_font());
+    }
 }

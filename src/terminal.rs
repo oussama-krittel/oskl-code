@@ -962,13 +962,12 @@ fn legacy_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- fonts and shapes
 
-/// The fonts a terminal cell falls back to: a Nerd Font for icons (any installed), then the
-/// system's symbols and emoji.
+/// The fonts a terminal cell falls back to: the app's own icon font (`theme::load_icon_font`),
+/// then the system's symbols and emoji, and any Nerd Font installed.
 fn fallback_fonts() -> Vec<String> {
-    let mut fonts: Vec<String> = ["Symbols Nerd Font Mono", "Symbols Nerd Font"].into_iter().filter(|f| theme::is_installed(f)).map(String::from).collect();
-    fonts.extend(theme::installed_like("Nerd Font").into_iter().filter(|f| f.contains("Mono")).take(2));
+    let mut fonts = vec![theme::ICON_FONT.to_string()];
     fonts.extend(["Apple Color Emoji", "Apple Symbols", "Menlo"].into_iter().filter(|f| theme::is_installed(f)).map(String::from));
-    fonts.dedup();
+    fonts.extend(theme::installed_like("Nerd Font").into_iter().filter(|f| f.contains("Mono")).take(2));
     fonts
 }
 
@@ -1348,7 +1347,7 @@ impl Element for TerminalElement {
 impl TerminalView {
     fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> TermPaint {
         let font_size = px(self.font_size);
-        // Icons (Nerd Font), symbols and emoji the code font doesn't have come from these.
+        // Icons, symbols and emoji the code font doesn't have come from these.
         let mut mono = theme::mono();
         mono.fallbacks = Some(FontFallbacks::from_fonts(fallback_fonts()));
         let probe = window.text_system().shape_line(
@@ -1509,7 +1508,8 @@ impl TerminalView {
             // the line. An icon followed by a space may use both cells (Nerd Font icons are
             // drawn that wide); wide characters take their two.
             let next_free = chars[row].get(col + 1).is_some_and(|n| *n == ' ');
-            let span = if wide || (is_icon(c) && next_free) { 2. } else { 1. };
+            // (An icon stops a little short of the text after its space.)
+            let span = if wide { 2. } else if is_icon(c) && next_free { 1.7 } else { 1. };
             singles.push(Single { at: point(x, y), text: c.to_string(), span, fg, bold, italic, underline });
         }
         // ⌘F matches (the one shown stronger).
