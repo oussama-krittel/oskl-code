@@ -872,6 +872,8 @@ impl FileTree {
                     .when(focused, |d| d.border_1().border_color(theme::focus_border()))
             })
             .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
+            // Not the empty space under the rows (which selects the root until the click lands).
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |tree, ev: &ClickEvent, window, cx| {
                 tree.menu = None;
                 window.focus(&tree.focus, cx);
@@ -1007,7 +1009,7 @@ impl Render for FileTree {
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::fg_bright())
-                    .child(div().flex_1())
+                    .child(div().flex_1().font_weight(FontWeight::BOLD).child("Explorer"))
                     .child(head_button("tree-new-file", "new-file", "New File… (A)").debug_selector(|| "tree-new-file".into()).on_click(cx.listener(|t, _, w, cx| t.new_file(&NewFile, w, cx))))
                     .child(head_button("tree-new-folder", "new-folder", "New Folder… (⇧A)").debug_selector(|| "tree-new-folder".into()).on_click(cx.listener(|t, _, w, cx| t.new_folder(&NewFolder, w, cx))))
                     .child(head_button("tree-refresh", "refresh", "Refresh").on_click(cx.listener(|t, _, _, cx| {

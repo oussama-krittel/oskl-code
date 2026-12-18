@@ -7977,12 +7977,44 @@ impl Render for Workspace {
             // The bar over the main area only: the sidebar goes up to the window's top, the window
             // buttons and the sidebar's button on its first strip.
             let lights = (self.bar_over_main() && !right).then(|| {
+                let name = if self.has_project { self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { "No folder".into() };
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .justify_end()
+                    .gap(px(4.))
                     .h(px(crate::workspace::shell::TITLE_H))
+                    // Beside the window buttons: the project, which opens the project switcher.
+                    .pl(if window.is_fullscreen() { px(4.) } else { gpui::px(LIGHTS_W) - px(5.) })
+                    .child(
+                        div()
+                            .id("title-project")
+                            .debug_selector(|| "title-project".into())
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(5.))
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::fg_bright())
+                            .hover(|s| s.bg(theme::hover()))
+                            .tooltip(ui::tooltip("Projects and windows"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                            .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
+                            .on_click(cx.listener(|ws, _, w, cx| {
+                                ws.shell.project_menu = !ws.shell.project_menu;
+                                if !ws.shell.project_menu && ws.cancel_color_input(cx) {
+                                    ws.focus_active(w, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div()
                             .id("title-sidebar")

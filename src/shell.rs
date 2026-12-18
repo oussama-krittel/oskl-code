@@ -395,8 +395,10 @@ impl Workspace {
             .child(divider())
             .child(tab("nav-data", "Data", Side::Databases, "Databases", 0, self, cx))
             .child(tab("nav-api", "API", Side::Api, "API: requests, collections, environments", 0, self, cx))
-            // The project's name in the middle of the bar; it opens the project switcher.
-            .child(
+            // The project's name in the middle of the bar (beside the sidebar: on top of it); it
+            // opens the project switcher.
+            .when(docked, |d| d.child(div().flex_1()))
+            .when(!docked, |d| d.child(
                 div().flex().flex_1().min_w_0().justify_center().child(
                     div()
                         .id("title-project")
@@ -424,7 +426,7 @@ impl Workspace {
                             cx.notify();
                         })),
                 ),
-            )
+            ))
             .child(
                 div()
                     .id("title-cmd")
@@ -495,8 +497,8 @@ impl Workspace {
                 .absolute()
                 .top(px(TITLE_H - 4.))
                 // Under the project's name: centered with the views in the title bar.
-                .when(self.settings.nav_top, |d| d.left(relative(0.5)).ml(px(-150.)))
-                .when(!self.settings.nav_top, |d| d.left(if window.is_fullscreen() { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) }))
+                .when(self.settings.nav_top && !(self.bar_over_main() && !self.settings.sidebar_right), |d| d.left(relative(0.5)).ml(px(-150.)))
+                .when(!self.settings.nav_top || (self.bar_over_main() && !self.settings.sidebar_right), |d| d.left(if window.is_fullscreen() { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) }))
                 .w(px(300.))
                 .max_w(relative(0.96))
                 .flex()
