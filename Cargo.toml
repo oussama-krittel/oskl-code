@@ -1,6 +1,6 @@
 [package]
 name = "oskl"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "A fast, lightweight code editor for macOS"
 license = "MIT"
@@ -69,8 +69,6 @@ image = { version = "0.25", default-features = false }
 smallvec = "1"
 notify = "6"
 objc = "0.2.7"
-# The window behind a GPUI window: its buttons hide over a pinned terminal.
-raw-window-handle = "0.6"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 ropey = "1.6"

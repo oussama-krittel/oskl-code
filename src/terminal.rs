@@ -72,8 +72,6 @@ pub struct TerminalView {
     pub title: String,
     pub cwd: PathBuf,
     pub exited: bool,
-    /// It fills the window (a pinned terminal): no margin around it.
-    pub bare: bool,
     pub font_size: f32,
     /// The shell's process, to ask which folder it is in; and whether it set the title itself.
     pid: u32,
@@ -235,7 +233,6 @@ impl TerminalView {
             title,
             cwd,
             exited: false,
-            bare: false,
             font_size,
             pid,
             named: false,
@@ -1361,7 +1358,7 @@ impl TerminalView {
         );
         let cell_w = probe.width / px(1.) / 20.;
         let line_h = (self.font_size * 1.35).round();
-        let pad = if self.bare { 2. } else { 6. };
+        let pad = 6.;
         let origin = point(bounds.left() + px(pad), bounds.top() + px(pad / 2.));
         let cols = (((bounds.size.width / px(1.)) - pad * 2.) / cell_w).floor().max(2.) as usize;
         let rows = (((bounds.size.height / px(1.)) - pad) / line_h).floor().max(1.) as usize;

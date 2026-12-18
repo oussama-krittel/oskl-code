@@ -47,7 +47,7 @@ mod ws_outline;
 // Compare with the clipboard, and two files from the explorer.
 #[path = "ws_compare.rs"]
 mod ws_compare;
-// Pinned spaces: one view, or one terminal, with nothing around it.
+// Pinned spaces: one view, or terminals, with the bars gone.
 #[path = "ws_pins.rs"]
 mod ws_pins;
 
@@ -448,7 +448,7 @@ struct SpaceSlot {
     /// Index into SPACE_COLORS.
     color: usize,
     saved: Option<SpaceState>,
-    /// One view (or a terminal) with nothing around it (`ws_pins`).
+    /// One view, or terminals, with the bars gone (`ws_pins`).
     pin: Option<ws_pins::Pin>,
 }
 
@@ -602,7 +602,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("split", "Split down (⌘⇧\\), optionally opening a file: split <path>", true),
     ("term", "Terminal in this pane (⌘T); term <cmd> runs a command", true),
     ("close", "Close this pane (⌘⇧W)", false),
-    ("pin", "Pin as a space, nothing around it: pin code | git | prs | data | api | terminal (⌃⌘P)", true),
+    ("pin", "Pin as a space, the bars gone: pin git | prs | data | api | terminal (⌃⌘P)", true),
     ("unpin", "Unpin this space: its bars come back (⌃⌘P)", false),
     ("space", "Spaces: space new [name] · rename <name> · close · move <n> · <n> (⌃1–9 go, ⌃⌥1–9 move, ⌃⌘O overview)", true),
     ("only", "Close all other panes", false),
@@ -754,11 +754,7 @@ pub struct Workspace {
     zoomed: bool,
     /// Extra left padding for the top-left pane's header so the window buttons don't cover it.
     lights_pad: f32,
-    /// Over a pinned terminal: the window buttons are hidden, and the bar at the top edge shown.
-    lights_hidden: bool,
-    pin_reveal: bool,
     /// Right-click on a view: Pin as a space.
-    pin_menu: Option<ui::PopMenu<Workspace>>,
     shell: shell::Shell,
     pane_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     split_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -776,6 +772,8 @@ pub struct Workspace {
     drop_hint: Option<(usize, DropZone)>,
     extra_subs: Vec<Subscription>,
     /// Each pane's row of tabs: its scroll, and the tab last scrolled into view.
+    /// The row of spaces' scroll, and the space it was last scrolled to.
+    pill_row: std::cell::RefCell<(ScrollHandle, Option<(usize, usize)>)>,
     tab_rows: std::cell::RefCell<HashMap<usize, (ScrollHandle, Option<usize>)>>,
 }
 
@@ -920,9 +918,6 @@ impl Workspace {
             next_id: 1,
             zoomed: false,
             lights_pad: 0.,
-            lights_hidden: false,
-            pin_reveal: false,
-            pin_menu: None,
             shell: Default::default(),
             pane_bounds: Default::default(),
             split_bounds: Default::default(),
@@ -936,6 +931,7 @@ impl Workspace {
             _quit_sub: None,
             drop_hint: None,
             extra_subs: Vec::new(),
+            pill_row: Default::default(),
             tab_rows: Default::default(),
         };
         ws.start_watcher(cx);
@@ -961,6 +957,9 @@ impl Workspace {
         // Full screen on or off: the window buttons come or go, and what's beside them makes room
         // (or takes it back) at once, not on the next click.
         ws.extra_subs.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        // What had the keyboard left the screen (a view that isn't shown in this space, a closed
+        // box): the window takes it, so shortcuts go on working without a click.
+        ws.extra_subs.push(cx.on_focus_lost(window, |ws, window, cx| window.focus(&ws.focus, cx)));
         ws.extra_subs.push(cx.observe_pending_input(window, |ws, window, cx| ws.chord_changed(window, cx)));
         register_workspace(cx.entity().downgrade());
         window.focus(&ws.tree.read(cx).focus_target(cx), cx);
@@ -6200,9 +6199,8 @@ impl Workspace {
                 .cursor_pointer()
                 .when(active && !right, |d| d.border_l_2().border_color(theme::fg_bright()))
                 .when(active && right, |d| d.border_r_2().border_color(theme::fg_bright()))
-                .tooltip(ui::tooltip_text(if ws_pins::Pin::of(side).is_some() { format!("{tip}\nRight-click to pin it as a space") } else { tip.into() }))
+                .tooltip(ui::tooltip(tip))
                 .on_click(cx.listener(move |ws, _, window, cx| ws.select_side(side, window, cx)))
-                .when_some(ws_pins::Pin::of(side), |d, pin| d.on_mouse_down(MouseButton::Right, cx.listener(move |ws, ev: &MouseDownEvent, _, cx| ws.open_pin_menu(pin, ev.position, cx))))
                 .child(ui::icon(icon, if active { theme::fg_bright() } else { theme::fg_muted() }).size(px(19.)))
         };
         div()
@@ -6248,7 +6246,7 @@ impl Workspace {
     /// Where the spaces are: on the window's edge only when the icon bar isn't there.
     fn spaces_at(&self) -> crate::settings::SpacesAt {
         match self.settings.spaces {
-            crate::settings::SpacesAt::Outer if !self.settings.nav_top => crate::settings::SpacesAt::Inner,
+            crate::settings::SpacesAt::Outer if !self.settings.nav_top && self.pin().is_none() => crate::settings::SpacesAt::Inner,
             s => s,
         }
     }
@@ -6256,6 +6254,16 @@ impl Workspace {
     /// Spaces at the bottom of the sidebar: one pill each (its color and name), New and the
     /// overview.
     fn render_space_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        // The space shown is kept in view when they don't all fit.
+        let scroll = {
+            let mut row = self.pill_row.borrow_mut();
+            let now = Some((self.space, self.spaces.len()));
+            if row.1 != now {
+                row.1 = now;
+                row.0.scroll_to_item(self.space);
+            }
+            row.0.clone()
+        };
         let pills = self.spaces.iter().enumerate().map(|(i, sp)| {
             let on = i == self.space;
             let color = space_color(sp.color);
@@ -6311,7 +6319,7 @@ impl Workspace {
             .border_t_1()
             .border_color(theme::border())
             .text_size(px(12.))
-            .child(div().id("space-pills").flex().flex_1().min_w_0().items_center().gap(px(5.)).overflow_x_scroll().children(pills))
+            .child(div().id("space-pills").flex().flex_1().min_w_0().items_center().gap(px(5.)).overflow_x_scroll().track_scroll(&scroll).children(pills))
             .child(button("space-new", "plus", "New space (⌃⌘N)").on_click(cx.listener(|ws, _, w, cx| {
                 ws.new_space(None, w, cx);
             })))
@@ -6970,8 +6978,11 @@ impl Workspace {
                 ws.set_focused_pane(id);
                 ws.split(false, w, cx);
             }))))
-            .when(active_ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Terminal(_))), |d| {
-                d.child(glyph("pin-term", "pin", "Pin this terminal: it fills the window (⌃⌘P)").on_click(cx.listener(move |ws, _, w, cx| {
+            .when(self.pin() == Some(ws_pins::Pin::Terminal), |d| {
+                d.child(self.unpin_button(cx).h(px(18.)))
+            })
+            .when(self.pin().is_none() && active_ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Terminal(_))), |d| {
+                d.child(glyph("pin-term", "pin", "Pin this terminal as a space: the window to itself (⌃⌘P)").on_click(cx.listener(move |ws, _, w, cx| {
                     ws.set_focused_pane(id);
                     ws.pin_space(ws_pins::Pin::Terminal, w, cx);
                 })))
@@ -7987,7 +7998,7 @@ impl Render for Workspace {
         let spaces_at = self.spaces_at();
         // Spaces at the bottom of the sidebar: there when it's shown beside the editor, else
         // the strip beside it.
-        let strip = spaces_at == crate::settings::SpacesAt::Bottom && self.side_visible && !overlay && pin.is_none();
+        let strip = spaces_at == crate::settings::SpacesAt::Bottom && self.side_visible && !overlay;
         let side_block = self.side_visible.then(|| {
             // A wide grab area centered on the thin line, drawn over the editor beside it
             // (deferred), so the edge is easy to catch and always gets the mouse first.
@@ -8069,6 +8080,7 @@ impl Render for Workspace {
                                 cx.notify();
                             })),
                     )
+                    .children(self.pin_button(cx))
                     .child(
                         div()
                             .id("title-sidebar")
@@ -8119,13 +8131,15 @@ impl Render for Workspace {
                 div().relative().flex().h_full().child(panel).child(deferred(handle)).into_any_element()
             }
         });
+        let framed = pin == Some(ws_pins::Pin::Terminal) && !self.shell.zen;
         let main = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(div().flex().flex_1().min_h_0().p(px(2.)).child(if self.zoomed || self.shell.zen {
+            // Pinned terminals sit in a thin frame in the sidebar's colour.
+            .child(div().flex().flex_1().min_h_0().p(px(if framed { 5. } else { 2. })).when(framed, |d| d.bg(theme::bg_side())).child(if self.zoomed || self.shell.zen {
                 self.render_pane(self.focused_pane, true, cx)
             } else {
                 let layout = self.layout.clone();
@@ -8143,10 +8157,11 @@ impl Render for Workspace {
         };
         let outer = spaces_at == crate::settings::SpacesAt::Outer;
         // On the window's left edge the window buttons are over its top: it starts under them.
-        let rail_top = if outer && !right { crate::workspace::shell::TITLE_H } else { 0. };
-        let rail = (!strip && pin.is_none()).then(|| self.render_space_rail(right, outer, rail_top, cx));
+        let rail_top = if !right && (outer || (pin.is_some() && !self.side_visible)) { crate::workspace::shell::TITLE_H } else { 0. };
+        // Pinned terminals have no sidebar to hold the row of spaces: it's along the bottom.
+        let row = pin == Some(ws_pins::Pin::Terminal) && spaces_at == crate::settings::SpacesAt::Bottom && !self.shell.zen;
+        let rail = (!strip && !row).then(|| self.render_space_rail(right, outer, rail_top, cx));
         let (inner_rail, outer_rail) = if outer { (None, rail) } else { (rail, None) };
-        let bare = self.bare_terminal();
         let overview = self.overview.then(|| self.render_overview(cx));
         div()
             .key_context({
@@ -8228,7 +8243,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::toggle_pin))
-            .on_mouse_move(cx.listener(|ws, ev: &MouseMoveEvent, _, cx| ws.pin_mouse(ev.position.y, cx)))
             .on_action(cx.listener(Self::open_in_default_app))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(|ws, _: &NewUntitled, window, cx| ws.new_untitled(None, window, cx)))
@@ -8374,15 +8388,14 @@ impl Render for Workspace {
             .text_size(theme::ui_text())
             .child(canvas(move |b, _, _| bounds_cell.set(b), |_, _, _, _| {}).absolute().size_full())
             .when(!over_main, |d| d.children(self.render_title_bar(window, cx)))
-            .child(if let Some(t) = &bare {
-                div().flex().flex_1().min_h_0().child(self.render_bare_terminal(t.clone(), cx))
-            } else if self.shell.zen {
+            .child(if self.shell.zen {
                 div().flex().flex_1().min_h_0().child(main)
             } else if right {
                 div().relative().flex().flex_1().min_h_0().child(main).children(inner_rail).children(side_block).children(outer_rail).children(activity)
             } else {
                 div().relative().flex().flex_1().min_h_0().children(activity).children(outer_rail).children(side_block).children(inner_rail).child(main)
             })
+            .when(row, |d| d.child(div().flex_none().bg(theme::bg_side()).child(self.render_space_strip(cx))))
             // The command line lives in the status bar, so it stays while one is open.
             .children(((!self.shell.zen && pin.is_none_or(|p| p.has_status())) || self.cmd_mode.is_some()).then(|| self.render_status(window, cx)))
             .children(self.render_live_menu(cx))
@@ -8390,8 +8403,7 @@ impl Render for Workspace {
             .children(self.render_chord_hints(window))
             .children(self.render_project_menu(window, cx))
             .children(self.render_zen_note())
-            .children(self.render_pin_over(window, cx))
-            .children(self.pin_menu.as_ref().map(|m| ui::pop_menu(m, |ws| &mut ws.pin_menu, window, cx)))
+            .children(self.render_pin_over(cx))
             .children(overview)
             .children(self.render_undo_toast(cx))
             .children(self.render_ask(cx))

@@ -1,14 +1,15 @@
-//! Pinned spaces: one view (Code, Git, Pull requests, Data, API) or one terminal as a space of its
-//! own. A pinned view shows its sidebar and its main area and nothing else: no title bar, icon
-//! bar, settings or spaces, only Unpin; it can't go to another view until it's unpinned. A pinned
-//! terminal is the whole window. A child of `workspace`.
+//! Pinned spaces: one view (Git, Pull requests, Data, API) or terminals as a space of its own.
+//! (Code is what an ordinary space shows, so it isn't pinned.) What's pinned leaves the space it
+//! was in, which goes back to the explorer. A pinned view shows its sidebar, its main area and the spaces, and nothing else: no title
+//! bar, icon bar or settings, only Unpin; it can't go to another view until it's unpinned. Pinned
+//! terminals have the window to themselves: their tabs and splits in a thin frame, and the
+//! spaces. A child of `workspace`.
 
 use super::shell::TITLE_H;
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Pin {
-    Code,
     Git,
     Prs,
     Data,
@@ -17,11 +18,10 @@ pub(super) enum Pin {
 }
 
 impl Pin {
-    const ALL: [Pin; 6] = [Pin::Code, Pin::Git, Pin::Prs, Pin::Data, Pin::Api, Pin::Terminal];
+    const ALL: [Pin; 5] = [Pin::Git, Pin::Prs, Pin::Data, Pin::Api, Pin::Terminal];
 
     pub(super) fn id(self) -> &'static str {
         match self {
-            Pin::Code => "code",
             Pin::Git => "git",
             Pin::Prs => "prs",
             Pin::Data => "data",
@@ -36,7 +36,6 @@ impl Pin {
 
     fn label(self) -> &'static str {
         match self {
-            Pin::Code => "Code",
             Pin::Git => "Git",
             Pin::Prs => "Pull requests",
             Pin::Data => "Data",
@@ -45,21 +44,20 @@ impl Pin {
         }
     }
 
-    /// The view a sidebar section belongs to (None: Settings and Shortcuts, which aren't pinned).
+    /// The view a sidebar section belongs to (None: the explorer's and Settings', which aren't pinned).
     pub(super) fn of(side: Side) -> Option<Pin> {
         match side {
-            Side::Files | Side::Search | Side::Outline => Some(Pin::Code),
             Side::Git => Some(Pin::Git),
             Side::Prs => Some(Pin::Prs),
             Side::Databases => Some(Pin::Data),
             Side::Api => Some(Pin::Api),
-            Side::Keys | Side::Settings => None,
+            Side::Files | Side::Search | Side::Outline | Side::Keys | Side::Settings => None,
         }
     }
 
     fn side(self) -> Side {
         match self {
-            Pin::Code | Pin::Terminal => Side::Files,
+            Pin::Terminal => Side::Files,
             Pin::Git => Side::Git,
             Pin::Prs => Side::Prs,
             Pin::Data => Side::Databases,
@@ -69,13 +67,12 @@ impl Pin {
 
     /// The status bar is about files and git (branch, Format, Wrap, Minimap, Auto Save).
     pub(super) fn has_status(self) -> bool {
-        matches!(self, Pin::Code | Pin::Git | Pin::Prs)
+        matches!(self, Pin::Git | Pin::Prs)
     }
 
-    /// Whether a tab is this view's: the one in front goes along when the view is pinned.
+    /// Whether a tab is this view's: they go along when the view is pinned.
     fn has_tab(self, kind: &TabKind) -> bool {
         match self {
-            Pin::Code => matches!(kind, TabKind::Editor(_) | TabKind::Preview(_)),
             Pin::Git => matches!(kind, TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Diff(_) | TabKind::DiffEdit(_) | TabKind::Commit(_) | TabKind::Merge(_)),
             Pin::Prs => matches!(kind, TabKind::Pr(_)),
             Pin::Data => matches!(kind, TabKind::Db(_)),
@@ -89,17 +86,6 @@ impl Workspace {
     /// What the shown space is pinned to.
     pub(super) fn pin(&self) -> Option<Pin> {
         self.spaces[self.space].pin
-    }
-
-    /// The terminal that fills the window: pinned, and nothing else open over it or beside it.
-    pub(super) fn bare_terminal(&self) -> Option<Entity<TerminalView>> {
-        if self.pin() != Some(Pin::Terminal) || self.panes.len() != 1 {
-            return None;
-        }
-        match self.active.and_then(|ix| self.tabs.get(ix)).map(|t| &t.kind) {
-            Some(TabKind::Terminal(t)) => Some(t.clone()),
-            _ => None,
-        }
     }
 
     /// The window buttons and Unpin on top of the sidebar of a pinned view.
@@ -118,22 +104,47 @@ impl Workspace {
         if self.spaces.len() >= MAX_SPACES {
             return self.flash(format!("{MAX_SPACES} spaces at most (⌃1–9): close one to pin this"), true, cx);
         }
-        let along = self.active.map(|ix| &self.tabs[ix]).filter(|t| pin.has_tab(&t.kind)).map(|t| t.id);
+        // What goes along: the terminal in front, or every tab of the view in this space (the one
+        // in front, if it's one of them, stays in front).
+        let front = self.active.map(|ix| &self.tabs[ix]).filter(|t| pin.has_tab(&t.kind)).map(|t| t.id);
+        let mut along: Vec<usize> = if pin == Pin::Terminal {
+            front.into_iter().collect()
+        } else {
+            let here = self.panes.iter().flat_map(|p| p.items.iter().copied());
+            here.filter(|id| self.tab_ix(*id).is_some_and(|ix| pin.has_tab(&self.tabs[ix].kind))).collect()
+        };
+        for id in &along {
+            self.lift_tab(*id);
+        }
+        // The space it leaves keeps its other tabs and splits; a split left with nothing closes,
+        // and the sidebar goes back to the explorer.
+        if !along.is_empty() {
+            let empty: Vec<usize> = self.panes.iter().filter(|p| p.items.is_empty()).map(|p| p.id).collect();
+            for id in empty {
+                if self.panes.len() > 1 {
+                    self.close_pane(id, window, cx);
+                }
+            }
+        }
+        self.sync_active();
+        if self.pin().is_none() && Pin::of(self.side) == Some(pin) {
+            self.side = Side::Files;
+        }
         let i = self.new_space(Some(pin.label().into()), window, cx);
         self.spaces[i].pin = Some(pin);
         self.side = pin.side();
         self.side_visible = pin != Pin::Terminal;
-        if let Some(id) = along {
-            self.bring_tab(id);
+        if let Some(front) = front {
+            along.retain(|id| *id != front);
+            along.push(front);
         }
-        if pin == Pin::Terminal {
-            if along.is_none() {
-                self.open_terminal_view(None, window, cx);
-            }
+        for id in &along {
+            self.bring_tab(*id);
+        }
+        if !along.is_empty() {
             self.focus_active(window, cx);
-            self.flash("Pinned. To unpin: ⌃⌘P, or the mouse at the top edge".into(), false, cx);
-        } else if along.is_some() {
-            self.focus_active(window, cx);
+        } else if pin == Pin::Terminal {
+            self.open_terminal_view(None, window, cx);
         } else {
             self.focus_sidebar(window, cx);
         }
@@ -149,8 +160,10 @@ impl Workspace {
             Some(TabKind::Terminal(t)) => t.read(cx).focus_target(cx).contains_focused(window, cx),
             _ => false,
         };
-        let pin = if in_terminal { Pin::Terminal } else { Pin::of(self.side).unwrap_or(Pin::Code) };
-        self.pin_space(pin, window, cx);
+        match if in_terminal { Some(Pin::Terminal) } else { Pin::of(self.side) } {
+            Some(pin) => self.pin_space(pin, window, cx),
+            None => self.flash("Show Git, Pull requests, Data or API, or a terminal, to pin it".into(), false, cx),
+        }
     }
 
     /// `:pin [view]`
@@ -161,7 +174,7 @@ impl Workspace {
             "term" => self.pin_space(Pin::Terminal, window, cx),
             id => match Pin::from_id(id) {
                 Some(p) => self.pin_space(p, window, cx),
-                None => self.flash("pin code | git | prs | data | api | terminal".into(), true, cx),
+                None => self.flash("pin git | prs | data | api | terminal".into(), true, cx),
             },
         }
     }
@@ -170,7 +183,6 @@ impl Workspace {
     pub(super) fn unpin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.space;
         let Some(pin) = self.spaces[here].pin.take() else { return };
-        self.pin_reveal = false;
         let front = self.active.map(|ix| self.tabs[ix].id);
         let side = self.side;
         // The space before it, or any that isn't pinned; with none, this one stays, unpinned.
@@ -192,8 +204,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A tab from wherever it is into the shown space's split.
-    pub(super) fn bring_tab(&mut self, id: usize) {
+    /// Takes a tab out of the split it's in, whatever space that's in; the one beside it shows there.
+    fn lift_tab(&mut self, id: usize) {
         let stored = self.spaces.iter_mut().filter_map(|s| s.saved.as_mut()).flat_map(|st| st.panes.iter_mut());
         for pane in self.panes.iter_mut().chain(stored) {
             if let Some(pos) = pane.items.iter().position(|x| *x == id) {
@@ -205,6 +217,11 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// A tab from wherever it is into the shown space's split.
+    pub(super) fn bring_tab(&mut self, id: usize) {
+        self.lift_tab(id);
         let fp = self.focused_pane;
         if let Some(p) = self.pane_mut(fp) {
             p.items.push(id);
@@ -228,53 +245,20 @@ impl Workspace {
         true
     }
 
-    /// Before drawing: the pin held, a pinned terminal that ended unpinned, and the window buttons
-    /// hidden over a terminal that fills the window (until the mouse is at its top edge).
+    /// Before drawing: the pin held, and a pinned space whose last terminal ended unpinned.
     pub(super) fn settle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hold_pin(cx);
-        if self.pin() == Some(Pin::Terminal) && self.panes.iter().all(|p| p.items.is_empty()) {
+        let ended = |ws: &Self| ws.pin() == Some(Pin::Terminal) && ws.panes.len() == 1 && ws.panes[0].items.is_empty();
+        if ended(self) {
             let ws = cx.entity().downgrade();
             window.defer(cx, move |window, cx| {
                 ws.update(cx, |ws, cx| {
-                    if ws.pin() == Some(Pin::Terminal) && ws.panes.iter().all(|p| p.items.is_empty()) {
+                    if ended(ws) {
                         ws.unpin(window, cx);
                     }
                 })
                 .ok();
             });
-        }
-        let bare = self.bare_terminal();
-        if bare.is_none() {
-            self.pin_reveal = false;
-        }
-        for t in &self.tabs {
-            if let TabKind::Terminal(t) = &t.kind {
-                let on = bare.as_ref() == Some(t);
-                if t.read(cx).bare != on {
-                    t.update(cx, |t, _| t.bare = on);
-                }
-            }
-        }
-        let hide = bare.is_some() && !self.pin_reveal && !window.is_fullscreen();
-        if hide != self.lights_hidden {
-            self.lights_hidden = hide;
-            hide_window_buttons(window, hide);
-        }
-    }
-
-    /// The mouse at the window's top edge shows the window buttons and Unpin over a pinned
-    /// terminal, until it leaves them.
-    pub(super) fn pin_mouse(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let show = if y <= gpui::px(6.) {
-            self.bare_terminal().is_some()
-        } else if y > px(TITLE_H) {
-            false
-        } else {
-            return;
-        };
-        if show != self.pin_reveal {
-            self.pin_reveal = show;
-            cx.notify();
         }
     }
 
@@ -285,12 +269,35 @@ impl Workspace {
             Some(Pin::Prs) => "Pick a pull request to review it here.",
             Some(Pin::Data) => "Pick a table or a connection to open it here.",
             Some(Pin::Api) => "Pick a request to open it here.",
-            _ => "Pick a file to open it here.",
+            Some(Pin::Terminal) | None => "⌘T opens a terminal here.",
         };
         div().id("pin-empty").debug_selector(|| "pin-empty".into()).size_full().flex().child(ui::empty_state("pin", "Nothing open", what)).into_any_element()
     }
 
-    fn unpin_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The pin by the sidebar's button, where Unpin is once pinned: there while a view that can be
+    /// pinned is shown.
+    pub(super) fn pin_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let pin = Pin::of(self.side)?;
+        Some(
+            div()
+                .id("pin-view")
+                .debug_selector(|| "pin-view".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .tooltip(ui::tooltip_text(format!("Pin {} as a space of its own (⌃⌘P)", pin.label())))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |ws, _, w, cx| ws.pin_space(pin, w, cx)))
+                .child(ui::small_icon("pin", theme::fg_muted())),
+        )
+    }
+
+    pub(super) fn unpin_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id("unpin")
             .debug_selector(|| "unpin".into())
@@ -298,13 +305,14 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap(px(5.))
-            .h(px(22.))
-            .px(px(8.))
+            .h(px(20.))
+            .px(px(7.))
             .rounded(px(5.))
             .cursor_pointer()
             .text_size(px(11.))
-            .text_color(theme::fg_dim())
-            .hover(|s| s.bg(theme::hover()).text_color(theme::fg_bright()))
+            .text_color(theme::fg())
+            .bg(theme::selected())
+            .hover(|s| s.text_color(theme::fg_bright()).bg(theme::selected_focused()))
             .tooltip(ui::tooltip("Unpin: back to an ordinary space (⌃⌘P) · ⌃1–9 go to the others"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|ws, _, w, cx| ws.unpin(w, cx)))
@@ -328,55 +336,17 @@ impl Workspace {
         )
     }
 
-    /// A pinned terminal: the window, nothing else (⌘F's bar when it's open).
-    pub(super) fn render_bare_terminal(&self, terminal: Entity<TerminalView>, cx: &App) -> AnyElement {
-        div()
-            .id("bare-terminal")
-            .debug_selector(|| "bare-terminal".into())
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(terminal)
-            .when(self.find_target(cx).is_some(), |d| d.child(div().absolute().top(px(4.)).left(px(6.)).right(px(14.)).flex().justify_end().child(self.find.clone())))
-            .into_any_element()
-    }
-
-    /// What floats over a pinned space: the bar at the top edge of a terminal, Unpin where there's
-    /// no sidebar to hold it, and messages where there's no status bar.
-    pub(super) fn render_pin_over(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// What floats over a pinned space: Unpin where no sidebar or terminal bar holds it, and
+    /// messages where there's no status bar.
+    pub(super) fn render_pin_over(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(pin) = self.pin() else { return Vec::new() };
         let mut out = Vec::new();
-        let bare = self.bare_terminal().is_some();
         let status = pin.has_status() && !self.shell.zen;
-        let bottom = px(if status { STATUS_H + 8. } else { 10. });
-        if bare && self.pin_reveal {
-            out.push(
-                div()
-                    .id("pin-bar")
-                    .debug_selector(|| "pin-bar".into())
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .h(px(TITLE_H))
-                    .pl(if window.is_fullscreen() { px(8.) } else { gpui::px(LIGHTS_W) })
-                    .pr(px(6.))
-                    .bg(theme::bg_side())
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(self.unpin_button(cx))
-                    .into_any_element(),
-            );
-        } else if !bare && !self.pin_strip() {
+        if pin != Pin::Terminal && !self.pin_strip() {
             out.push(
                 div()
                     .absolute()
-                    .bottom(bottom)
+                    .bottom(px(if status { STATUS_H + 8. } else { 10. }))
                     .right(px(14.))
                     .occlude()
                     .rounded(px(6.))
@@ -392,7 +362,7 @@ impl Workspace {
             out.push(
                 div()
                     .absolute()
-                    .bottom(px(12.))
+                    .bottom(px(48.))
                     .left_0()
                     .right_0()
                     .flex()
@@ -417,41 +387,14 @@ impl Workspace {
         }
         out
     }
-
-    /// Right-click on a view (title bar or icon bar): pin it.
-    pub(super) fn open_pin_menu(&mut self, pin: Pin, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.pin_menu = Some(ui::PopMenu::new(at, vec![ui::pop_item(format!("Pin {} as a space", pin.label()), "", move |ws: &mut Workspace, w, cx| ws.pin_space(pin, w, cx))]));
-        cx.notify();
-    }
 }
-
-/// Shows or hides the window's close, minimize and zoom buttons.
-#[cfg(not(test))]
-fn hide_window_buttons(window: &Window, hide: bool) {
-    use objc::runtime::{BOOL, NO, Object, YES};
-    use objc::{msg_send, sel, sel_impl};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
-    let hidden: BOOL = if hide { YES } else { NO };
-    // Messages to nil do nothing, so a window without buttons is fine.
-    unsafe {
-        let ns_window: *mut Object = msg_send![h.ns_view.as_ptr() as *mut Object, window];
-        for kind in 0usize..3 {
-            let button: *mut Object = msg_send![ns_window, standardWindowButton: kind];
-            let _: () = msg_send![button, setHidden: hidden];
-        }
-    }
-}
-
-#[cfg(test)]
-fn hide_window_buttons(_: &Window, _: bool) {}
 
 #[cfg(test)]
 mod tests {
     use super::super::ui_tests::setup_with;
-    use super::super::{ShowSettings, Side, Workspace};
+    use super::super::{ShowSettings, Side, TabKind, Workspace};
     use super::Pin;
+    use crate::settings::SpacesAt;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     fn draw(cx: &mut VisualTestContext) {
@@ -478,10 +421,10 @@ mod tests {
         for top in [true, false] {
             let (ws, cx) = setup_with(cx, |p| std::fs::write(p.join("a.txt"), "a\n").unwrap());
             ws.update(cx, |ws, _| ws.settings.nav_top = top);
-            for (p, side, status) in [(Pin::Code, Side::Files, true), (Pin::Git, Side::Git, true), (Pin::Prs, Side::Prs, true), (Pin::Data, Side::Databases, false), (Pin::Api, Side::Api, false)] {
+            for (p, side, status) in [(Pin::Git, Side::Git, true), (Pin::Prs, Side::Prs, true), (Pin::Data, Side::Databases, false), (Pin::Api, Side::Api, false)] {
                 pin(&ws, cx, p);
                 assert!(ws.read_with(cx, |ws, _| ws.pin() == Some(p) && ws.side == side && ws.side_visible), "{p:?}");
-                for gone in ["title-bar", "act-settings", "act-git", "nav-git", "space-rail", "space-strip"] {
+                for gone in ["title-bar", "act-settings", "act-git", "nav-git"] {
                     assert!(cx.debug_bounds(gone).is_none(), "{p:?}: no {gone}");
                 }
                 assert!(cx.debug_bounds("side-panel").is_some() && cx.debug_bounds("unpin").is_some());
@@ -502,7 +445,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pins_take_the_tab_in_front_and_give_it_back(cx: &mut TestAppContext) {
+    fn what_is_pinned_leaves_its_space_which_goes_back_to_the_explorer(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |p| {
             std::fs::write(p.join("a.txt"), "a\n").unwrap();
             std::fs::write(p.join("b.txt"), "b\n").unwrap();
@@ -514,27 +457,66 @@ mod tests {
             });
             draw(cx);
         };
-        open(cx, "b.txt");
+        // Per split: how many tabs, and whether a file is the one shown.
+        let splits = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                let file = |p: &super::super::Pane| p.active.and_then(|t| ws.tab_ix(t)).is_some_and(|ix| matches!(ws.tabs[ix].kind, TabKind::Editor(_)));
+                (ws.space, ws.panes.iter().map(|p| (p.items.len(), file(p))).collect::<Vec<_>>())
+            })
+        };
+        let go = |cx: &mut VisualTestContext, i: usize| {
+            ws.update_in(cx, |ws, w, cx| ws.switch_space(i, w, cx));
+            draw(cx);
+        };
+        // Two splits: a file and a terminal in front of it; another file.
         open(cx, "a.txt");
+        cx.simulate_keystrokes("cmd-t");
+        draw(cx);
+        ws.update_in(cx, |ws, w, cx| {
+            let left = ws.focused_pane;
+            ws.split_pane(true);
+            let path = ws.root(cx).join("b.txt");
+            ws.open_file(path, None, false, w, cx);
+            ws.set_focused_pane(left);
+        });
+        draw(cx);
+        assert_eq!(splits(cx), (0, vec![(2, false), (1, true)]));
+        pin(&ws, cx, Pin::Terminal);
+        assert_eq!(splits(cx), (1, vec![(1, false)]), "only the terminal");
+        go(cx, 0);
+        assert_eq!(splits(cx), (0, vec![(1, true), (1, true)]), "the file beside it shows; the other split as it was");
+
+        // A view takes all of its tabs (both requests), and the space it leaves shows the explorer.
+        ws.update_in(cx, |ws, w, cx| {
+            ws.select_side(Side::Api, w, cx);
+            for _ in 0..2 {
+                let open = crate::api_view::ApiOpen::New { coll: None, folder: None, req: None };
+                let before = ws.tabs.len();
+                ws.open_api(open, w, cx);
+                // New requests may share one tab: either way, all there are go along.
+                let _ = before;
+            }
+        });
+        draw(cx);
+        let requests = ws.read_with(cx, |ws, _| ws.tabs.iter().filter(|t| matches!(t.kind, TabKind::Api(_))).count());
+        pin(&ws, cx, Pin::Api);
+        assert_eq!(splits(cx), (2, vec![(requests, false)]));
+        go(cx, 0);
+        assert!(ws.read_with(cx, |ws, _| ws.side == Side::Files && ws.side_visible), "back to the explorer");
+        assert_eq!(splits(cx).1.iter().map(|s| s.0).sum::<usize>(), 2, "its files stay");
+
+        // Nothing but the view open: nothing is left, no file selected. Code has no pin.
         cx.simulate_keystrokes("ctrl-cmd-p");
         draw(cx);
-        let here = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| (ws.space, ws.panes.iter().map(|p| p.items.len()).sum::<usize>()));
-        assert_eq!(here(cx), (1, 1), "a.txt came along");
-        // A file open in the other space comes here: the pin doesn't send you away.
+        assert_eq!(ws.read_with(cx, |ws, _| (ws.space, ws.spaces.len())), (0, 3), "the explorer isn't pinned");
+        // A file open in the other space comes to a pinned one: the pin doesn't send you away.
+        go(cx, 2);
         open(cx, "b.txt");
-        assert_eq!(here(cx), (1, 2));
-        // Pinned once: pinning it again from elsewhere goes to it.
-        ws.update_in(cx, |ws, w, cx| ws.switch_space(0, w, cx));
-        pin(&ws, cx, Pin::Code);
-        assert_eq!(ws.read_with(cx, |ws, _| (ws.space, ws.spaces.len())), (1, 2));
-        cx.simulate_keystrokes("ctrl-cmd-p");
-        draw(cx);
-        assert_eq!(here(cx), (0, 2), "both back");
-        assert!(ws.read_with(cx, |ws, _| ws.spaces.len() == 1 && ws.active.is_some()));
+        assert_eq!(splits(cx), (2, vec![(requests + 1, true)]));
     }
 
     #[gpui::test]
-    fn a_pinned_terminal_is_the_whole_window(cx: &mut TestAppContext) {
+    fn pinned_terminals_have_their_tabs_and_the_window(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |_| {});
         cx.simulate_keystrokes("cmd-t");
         draw(cx);
@@ -542,52 +524,138 @@ mod tests {
         cx.simulate_keystrokes("ctrl-cmd-p");
         draw(cx);
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs[ws.active.unwrap()].id), id, "the same terminal");
-        let window = cx.update(|w, _| w.viewport_size());
-        assert_eq!(cx.debug_bounds("bare-terminal").unwrap().size, window, "all of it");
-        for gone in ["side-panel", "title-bar", "status-branch", "unpin", "space-rail", "act-git"] {
+        for gone in ["side-panel", "title-bar", "status-branch", "act-git"] {
             assert!(cx.debug_bounds(gone).is_none(), "no {gone}");
         }
-        // ⌘B has no sidebar to show here.
-        cx.simulate_keystrokes("cmd-b");
+        // ⌘T: another one, a tab beside it; ⌘B has no sidebar to show.
+        cx.simulate_keystrokes("cmd-t cmd-b");
         draw(cx);
-        assert_eq!(cx.debug_bounds("bare-terminal").unwrap().size, window);
-        // The mouse at the top edge shows Unpin; away from it, it goes.
-        let mouse = |cx: &mut VisualTestContext, y: f32| {
-            cx.simulate_mouse_move(gpui::point(gpui::px(300.), gpui::px(y)), None, gpui::Modifiers::none());
+        let here = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.panes.iter().map(|p| p.items.len()).collect::<Vec<_>>());
+        assert_eq!(here(cx), vec![2]);
+        let pane = ws.read_with(cx, |ws, _| ws.focused_pane);
+        let tabs: &'static str = Box::leak(format!("tab-row-{pane}").into_boxed_str());
+        assert!(cx.debug_bounds(tabs).is_some() && cx.debug_bounds("side-panel").is_none());
+        // Closed one by one, the space goes with the last; until then it stays pinned.
+        let close = |cx: &mut VisualTestContext| {
+            ws.update_in(cx, |ws, w, cx| ws.close_tab(ws.active.unwrap(), true, w, cx));
             draw(cx);
         };
-        mouse(cx, 2.);
-        assert!(cx.debug_bounds("unpin").is_some());
-        mouse(cx, 200.);
-        assert!(cx.debug_bounds("unpin").is_none());
-        mouse(cx, 2.);
+        close(cx);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.pin()), Some(Pin::Terminal));
         click(cx, "unpin");
         assert!(ws.read_with(cx, |ws, _| ws.pin().is_none() && ws.spaces.len() == 1 && ws.tabs[ws.active.unwrap()].id == id), "the terminal goes back, still running");
-        assert!(cx.debug_bounds("bare-terminal").is_none());
-        // Closed while pinned: the space goes with it.
         pin(&ws, cx, Pin::Terminal);
-        ws.update_in(cx, |ws, w, cx| ws.close_tab(ws.active.unwrap(), true, w, cx));
-        draw(cx);
+        close(cx);
         assert!(ws.read_with(cx, |ws, _| ws.pin().is_none() && ws.spaces.len() == 1));
     }
 
     #[gpui::test]
-    fn a_tabs_pin_and_its_right_click_menu_pin_it(cx: &mut TestAppContext) {
+    fn shortcuts_work_after_going_to_a_pinned_terminal_and_back(cx: &mut TestAppContext) {
+        let (ws, cx) = setup_with(cx, |p| {
+            std::fs::write(p.join("a.txt"), "a\n").unwrap();
+            std::fs::write(p.join("a.md"), "# A\n").unwrap();
+            std::process::Command::new("git").args(["init", "-q"]).current_dir(p).status().unwrap();
+        });
+        pin(&ws, cx, Pin::Terminal);
+        let space = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.space);
+        let mut stuck = Vec::new();
+        for what in ["nothing", "file", "page", "terminal", "request", "environment", "connection", "git", "graph", "explorer", "search", "git sidebar", "api sidebar", "data sidebar", "settings"] {
+            ws.update_in(cx, |ws, w, cx| {
+                ws.switch_space(0, w, cx);
+                while let Some(ix) = ws.active {
+                    ws.close_tab(ix, true, w, cx);
+                }
+                let root = ws.root(cx);
+                match what {
+                    "file" => ws.open_file(root.join("a.txt"), None, false, w, cx),
+                    "page" => ws.open_preview(root.join("a.md"), None, false, false, w, cx),
+                    "terminal" => ws.open_terminal_view(None, w, cx),
+                    "request" => ws.open_api(crate::api_view::ApiOpen::New { coll: None, folder: None, req: None }, w, cx),
+                    "environment" => ws.open_api(crate::api_view::ApiOpen::Cookies, w, cx),
+                    "connection" => ws.open_db(crate::db_view::Open::New, false, w, cx),
+                    "git" => ws.open_git_tab(root, w, cx),
+                    "graph" => ws.open_git_part(crate::git_panel::GitPart::Graph, None, w, cx),
+                    "explorer" => ws.show_files(&super::super::ShowFiles, w, cx),
+                    "search" => ws.search_all(&super::super::SearchAll, w, cx),
+                    "git sidebar" => ws.show_git(&super::super::ShowGit, w, cx),
+                    "api sidebar" => ws.select_side(Side::Api, w, cx),
+                    "data sidebar" => ws.select_side(Side::Databases, w, cx),
+                    "settings" => ws.show_settings(&ShowSettings, w, cx),
+                    _ => {}
+                }
+            });
+            draw(cx);
+            for (keys, to) in [("ctrl-2", 1), ("ctrl-1", 0), ("ctrl-2", 1), ("ctrl-cmd-up", 0), ("ctrl-cmd-down", 1), ("ctrl-1", 0)] {
+                cx.simulate_keystrokes(keys);
+                draw(cx);
+                if space(cx) != to {
+                    stuck.push(format!("{what}: {keys}"));
+                    ws.update_in(cx, |ws, w, cx| ws.switch_space(to, w, cx));
+                    draw(cx);
+                }
+            }
+        }
+        assert!(stuck.is_empty(), "{stuck:#?}");
+        // Even when what has the keyboard isn't on screen.
+        ws.update_in(cx, |_, w, cx| {
+            let gone = cx.focus_handle();
+            w.focus(&gone, cx);
+        });
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-2");
+        draw(cx);
+        assert_eq!(space(cx), 1);
+    }
+
+    #[gpui::test]
+    fn the_spaces_show_in_pinned_spaces_where_settings_put_them(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |_| {});
-        ws.update(cx, |ws, _| ws.settings.nav_top = true);
+        pin(&ws, cx, Pin::Git);
+        ws.update_in(cx, |ws, w, cx| ws.switch_space(0, w, cx));
+        pin(&ws, cx, Pin::Terminal);
+        for space in [1, 2] {
+            ws.update_in(cx, |ws, w, cx| ws.switch_space(space, w, cx));
+            for at in [SpacesAt::Inner, SpacesAt::Outer, SpacesAt::Bottom] {
+                ws.update(cx, |ws, cx| {
+                    ws.settings.spaces = at;
+                    cx.notify();
+                });
+                draw(cx);
+                let bottom = at == SpacesAt::Bottom;
+                assert_eq!((cx.debug_bounds("space-strip").is_some(), cx.debug_bounds("space-rail").is_some()), (bottom, !bottom), "space {space}, {at:?}");
+            }
+        }
+        // The one shown is in view, though they don't all fit in the sidebar.
+        for p in [Pin::Data, Pin::Api, Pin::Prs] {
+            ws.update_in(cx, |ws, w, cx| ws.switch_space(0, w, cx));
+            pin(&ws, cx, p);
+        }
+        let (pill, side) = (cx.debug_bounds("space-pill-5").unwrap(), cx.debug_bounds("side-panel").unwrap());
+        assert!(pill.left() >= side.left() && pill.right() <= side.right(), "{pill:?} in {side:?}");
+        ws.update_in(cx, |ws, w, cx| ws.switch_space(0, w, cx));
         draw(cx);
-        // The pin is on the tab while the mouse is.
-        let tab = cx.debug_bounds("nav-data").unwrap();
-        cx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::none());
-        draw(cx);
-        assert_eq!(cx.debug_bounds("nav-data").unwrap().size, tab.size, "it takes no room");
-        click(cx, "nav-data-pin");
-        assert_eq!(ws.read_with(cx, |ws, _| ws.pin()), Some(Pin::Data));
-        click(cx, "unpin");
-        let at = cx.debug_bounds("nav-api").unwrap().center();
-        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
-        draw(cx);
-        assert!(ws.read_with(cx, |ws, _| ws.pin_menu.is_some()));
+        // A click on one goes there.
+        click(cx, "space-pill-1");
+        assert_eq!(ws.read_with(cx, |ws, _| ws.space), 1);
+    }
+
+    #[gpui::test]
+    fn the_pin_by_the_sidebars_button_pins_the_view_shown(cx: &mut TestAppContext) {
+        let (ws, cx) = setup_with(cx, |_| {});
+        for (top, right) in [(true, false), (true, true), (false, false)] {
+            ws.update_in(cx, |ws, w, cx| {
+                ws.settings.nav_top = top;
+                ws.settings.sidebar_right = right;
+                ws.select_side(Side::Files, w, cx);
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("pin-view").is_none(), "not for the explorer");
+            ws.update_in(cx, |ws, w, cx| ws.select_side(Side::Databases, w, cx));
+            draw(cx);
+            click(cx, "pin-view");
+            assert_eq!(ws.read_with(cx, |ws, _| ws.pin()), Some(Pin::Data), "top {top}, right {right}");
+            click(cx, "unpin");
+        }
     }
 
     #[gpui::test]
@@ -604,7 +672,7 @@ mod tests {
         ws2.update_in(cx2, |ws, window, cx| ws.restore_session(window, cx));
         draw(cx2);
         assert_eq!(ws2.read_with(cx2, |ws, _| (ws.spaces.iter().map(|s| s.pin).collect::<Vec<_>>(), ws.space)), (vec![None, Some(Pin::Data), Some(Pin::Terminal)], 2));
-        assert!(cx2.debug_bounds("bare-terminal").is_some());
+        assert!(cx2.debug_bounds("side-panel").is_none() && cx2.debug_bounds("title-bar").is_none());
         // ⌃1–9 still go between spaces.
         cx2.simulate_keystrokes("ctrl-2");
         draw(cx2);

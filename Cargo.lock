@@ -6450,7 +6450,7 @@ dependencies = [
 
 [[package]]
 name = "oskl"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -6487,7 +6487,6 @@ dependencies = [
  "protox",
  "pulldown-cmark",
  "quick-xml 0.41.0",
- "raw-window-handle",
  "redis",
  "regex",
  "reqwest",
