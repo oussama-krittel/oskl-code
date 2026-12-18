@@ -8095,7 +8095,9 @@ impl Render for Workspace {
             main
         };
         let outer = spaces_at == crate::settings::SpacesAt::Outer;
-        let rail = (!strip).then(|| self.render_space_rail(right, outer, 0., cx));
+        // On the window's left edge the window buttons are over its top: it starts under them.
+        let rail_top = if outer && !right { crate::workspace::shell::TITLE_H } else { 0. };
+        let rail = (!strip).then(|| self.render_space_rail(right, outer, rail_top, cx));
         let (inner_rail, outer_rail) = if outer { (None, rail) } else { (rail, None) };
         let overview = self.overview.then(|| self.render_overview(cx));
         div()
