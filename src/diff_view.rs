@@ -143,6 +143,8 @@ pub struct DiffView {
     hunks: std::rc::Rc<Vec<u32>>,
     /// The parts as git cuts them (what GitHub goes by), once read: they decide over `hunks`.
     pub git_hunks: Option<Vec<crate::git::gh::Hunk>>,
+    /// The right-click menu, while open.
+    menu: Option<ui::PopMenu<DiffView>>,
     _tasks: Vec<Task<()>>,
     /// A hash of what was read last (both sides): the same again redraws nothing.
     read: Option<u64>,
@@ -196,6 +198,7 @@ impl DiffView {
             comment_drag: None,
             hunks: Default::default(),
             git_hunks: None,
+            menu: None,
             _tasks: Vec::new(),
             read: None,
         };
@@ -613,6 +616,79 @@ impl DiffView {
         if let Some(text) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    /// The link to row `row` on GitHub: the new side's line, or the old one's when removed.
+    fn web_link(&self, l: Option<usize>, r: Option<usize>) -> anyhow::Result<String> {
+        let (rev, path, line) = match r {
+            Some(r) => (&self.spec.right, &self.spec.path, r),
+            None => (&self.spec.left, self.spec.old_path.as_ref().unwrap_or(&self.spec.path), l.unwrap_or(0)),
+        };
+        let rev = match rev {
+            Rev::Commit(c) => Some(c.as_str()),
+            _ => None,
+        };
+        git::gh::link(&self.root, git::gh::Spot::File { rev, path, line: Some(line + 1) })
+    }
+
+    /// In a commit's own diff, with lines picked on the new side: the commit and those lines'
+    /// numbers in the file (a range, 0-based).
+    fn split_pick(&self) -> Option<(String, Range<usize>)> {
+        let (Some(Back::Commit(sha)), Rev::Commit(_) | Rev::Empty) = (&self.spec.back, &self.spec.left) else { return None };
+        if self.spec.right != Rev::Commit(sha.clone()) || self.spec.old_path.is_some() {
+            return None;
+        }
+        let picked = self.sel_new.lines()?;
+        let rows = self.rows();
+        let lines: Vec<usize> = rows.iter().enumerate().filter(|(i, _)| picked.contains(&(*i as u64))).filter_map(|(_, r)| r.r).collect();
+        Some((sha.clone(), *lines.first()?..lines.last()? + 1))
+    }
+
+    /// Everything the right-click menu on row `ix` can do.
+    fn open_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(data) = self.data.clone() else { return };
+        let Some(row) = self.rows().get(ix).cloned() else { return };
+        self.selected = Some(ix);
+        let picked = [&self.sel_new, &self.sel_old].into_iter().map(|s| s.text()).find(|t| !t.is_empty());
+        let line = row.r.map(|i| data.right[i].clone()).or_else(|| row.l.map(|i| data.left[i].clone())).unwrap_or_default();
+        let (label, copy) = picked.map_or(("Copy Line", line), |t| ("Copy", t));
+        let put = |text: String| move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let mut items = vec![ui::pop_item(label, "⌘C", put(copy)), ui::pop_item("Select All", "⌘A", |v: &mut Self, w, cx| v.select_all_new(&SelectAllNew, w, cx)), None];
+        // Lines picked in a commit's diff: split the commit by them.
+        if let Some((sha, rows)) = self.split_pick() {
+            for (label, remove) in [("Move These Lines to a New Commit", false), ("Remove These Lines from the Commit", true)] {
+                let (sha, rows) = (sha.clone(), rows.clone());
+                items.push(ui::pop_item(label, "", move |v: &mut Self, _, cx| {
+                    cx.emit(Request::SplitCommit { root: v.root.clone(), sha: sha.clone(), path: v.spec.path.clone(), rows: rows.clone(), remove });
+                }));
+            }
+            items.push(None);
+        }
+        let full = self.root.join(&self.spec.path);
+        items.push(ui::pop_item("Copy Path", "", put(self.spec.path.clone())));
+        if self.history {
+            let (l, r) = (row.l, row.r);
+            items.push(ui::pop_item("Copy GitHub Link", "", move |v: &mut Self, _, cx| match v.web_link(l, r) {
+                Ok(url) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    cx.emit(Request::Message("Copied the link".into()));
+                }
+                Err(e) => cx.emit(Request::Error(e.to_string())),
+            }));
+            items.push(ui::pop_item("Open on GitHub", "", move |v: &mut Self, _, cx| match v.web_link(l, r) {
+                Ok(url) => cx.open_url(&url),
+                Err(e) => cx.emit(Request::Error(e.to_string())),
+            }));
+        }
+        if full.exists() {
+            items.push(None);
+            items.push(ui::pop_item("Open File Here", "Enter", |v: &mut Self, w, cx| v.open_file(&OpenFile, w, cx)));
+            if self.history {
+                items.push(ui::pop_item("File History", "", move |_: &mut Self, _, cx| cx.emit(Request::FileHistory(full.clone()))));
+            }
+        }
+        self.menu = Some(ui::PopMenu::new(at, items));
+        cx.notify();
     }
 
     /// ⌘A: the whole new version (the old one for a deleted file).
@@ -1174,6 +1250,7 @@ impl Render for DiffView {
                                     .font_family(theme::MONO_FONT)
                                     .text_size(px(view.font_size))
                                     .when(selected, |d| d.border_1().border_color(theme::focus_border()))
+                                    .on_mouse_down(MouseButton::Right, cx.listener(move |view, ev: &MouseDownEvent, _, cx| view.open_menu(ix, ev.position, cx)))
                                     .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
                                         view.selected = Some(ix);
                                         // Twice on a word selects it; twice elsewhere on the row opens the file there.
@@ -1248,8 +1325,9 @@ impl Render for DiffView {
             .on_action(cx.listener(Self::copy_row))
             .on_action(cx.listener(Self::select_all_new))
             // A press starts afresh: the old selection goes (a drag on text makes a new one).
-            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
-                if view.sel_old.has_selection() || view.sel_new.has_selection() {
+            .capture_any_mouse_down(cx.listener(|view, ev: &MouseDownEvent, _, cx| {
+                // (The right-click menu acts on them.)
+                if ev.button == MouseButton::Left && view.menu.is_none() && (view.sel_old.has_selection() || view.sel_new.has_selection()) {
                     view.sel_old.clear();
                     view.sel_new.clear();
                     cx.notify();
@@ -1293,6 +1371,7 @@ impl Render for DiffView {
                     cx.notify();
                 }
             }))
+            .children(self.menu.as_ref().map(|m| ui::pop_menu(m, |v| &mut v.menu, window, cx)))
             .child(self.render_header(cx))
             .child({
                 let cell = self.body_bounds.clone();

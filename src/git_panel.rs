@@ -267,6 +267,12 @@ pub struct GitPanel {
     committing: bool,
     /// The main button pushes instead of committing (picked under its arrow).
     push_mode: bool,
+    /// The next commit runs no hooks (picked under the button's arrow).
+    skip_hooks: bool,
+    /// The user answered the warning about committing on the default branch.
+    branch_ok: bool,
+    /// Files picked together (⌘-click, ⇧-click): the bar over the list acts on them all.
+    checked: std::collections::HashSet<(bool, String)>,
     menu_open: bool,
     /// The menu under the commit button's arrow: Commit, Commit (Amend), Push.
     commit_menu_open: bool,
@@ -332,6 +338,7 @@ impl GitPanel {
             let mut ed = Editor::new(EditorMode::MultiLine, cx);
             ed.font_size = 12.;
             ed.wrap = true;
+            ed.suggest = Some(git::more::CoAuthors::hook(&Rc::new(std::cell::RefCell::new(git::more::CoAuthors::new(repo.read(cx).root.clone(), repo.read(cx).user_email.clone())))));
             ed
         });
         let repo_sub = Self::observe_repo(&repo, cx);
@@ -390,6 +397,9 @@ impl GitPanel {
             commit_task: None,
             committing: false,
             push_mode: false,
+            skip_hooks: false,
+            branch_ok: false,
+            checked: Default::default(),
             menu_open: false,
             commit_menu_open: false,
             scope_open: false,
@@ -442,6 +452,11 @@ impl GitPanel {
                         panel.commit_input.update(cx, |ed, cx| ed.set_text(&t, cx));
                     }
                 }
+                // Files staged, discarded or stashed meanwhile aren't picked any more.
+                if !panel.checked.is_empty() {
+                    let st = &repo.read(cx).status;
+                    panel.checked.retain(|(staged, p)| (if *staged { &st.staged } else { &st.unstaged }).iter().any(|c| c.path == *p));
+                }
                 let branch = repo.read(cx).branch_label();
                 panel.commit_input.update(cx, |ed, cx| {
                     ed.placeholder = format!("Message (⌘Enter to commit on \"{branch}\")").into();
@@ -460,7 +475,12 @@ impl GitPanel {
             let draft = self.commit_input.read(cx).text();
             self.drafts.insert(old, draft);
             let draft = self.drafts.remove(&active.read(cx).root).unwrap_or_default();
-            self.commit_input.update(cx, |ed, cx| ed.set_text(&draft, cx));
+            let people = git::more::CoAuthors::new(active.read(cx).root.clone(), active.read(cx).user_email.clone());
+            self.checked.clear();
+            self.commit_input.update(cx, |ed, cx| {
+                ed.set_text(&draft, cx);
+                ed.suggest = Some(git::more::CoAuthors::hook(&Rc::new(std::cell::RefCell::new(people))));
+            });
             self.repo_sub = Self::observe_repo(&active, cx);
             self.repo = active;
             self.selected = None;
@@ -794,7 +814,7 @@ impl GitPanel {
         if self.committing {
             return;
         }
-        let message = message.unwrap_or_else(|| self.commit_input.read(cx).text()).trim().to_string();
+        let message = git::more::tidy_trailers(message.unwrap_or_else(|| self.commit_input.read(cx).text()).trim());
         let repo = self.repo.read(cx);
         if let Some(op) = repo.status.op.clone() {
             return self.continue_op(op, message, window, cx);
@@ -811,7 +831,11 @@ impl GitPanel {
             return cx.emit(Request::CommandLine(format!("commit -a {message}")));
         }
         let root = repo.root.clone();
+        if !amend && !std::mem::take(&mut self.branch_ok) && let Some(branch) = git::more::default_branch_checked_out(&root) {
+            return self.ask_default_branch(branch, message, all, cx);
+        }
         let retry = message.clone();
+        let no_verify = self.skip_hooks;
         let task = cx.background_executor().spawn(async move {
             if all {
                 git::run(&root, &["add", "-A"])?;
@@ -826,7 +850,7 @@ impl GitPanel {
             let (done, undo) = git::undo::track(
                 &root,
                 Some(git::undo::Kind::Commit),
-                || git::commit(&root, &message, amend),
+                || git::commit(&root, &message, amend, no_verify),
                 |r| r.is_ok(),
             );
             done.map(|out| (Ok(out), undo))
@@ -843,6 +867,7 @@ impl GitPanel {
                     Ok((Ok(out), undo)) => {
                         panel.commit_input.update(cx, |ed, cx| ed.set_text("", cx));
                         panel.amend = false;
+                        panel.skip_hooks = false;
                         panel.want_template = true;
                         let summary = out.lines().next().unwrap_or("Committed").to_string();
                         if !panel.repo.update(cx, |r, cx| r.remember(undo, cx)) {
@@ -861,6 +886,130 @@ impl GitPanel {
             })
             .ok();
         }));
+    }
+
+    /// Committing straight to main: make a branch for it first, or go ahead.
+    fn ask_default_branch(&mut self, branch: String, message: String, all: bool, cx: &mut Context<Self>) {
+        let (panel, amend) = (cx.entity().downgrade(), self.amend);
+        cx.emit(Request::Ask(crate::dialog::Ask {
+            title: format!("Commit straight to {branch}?"),
+            detail: format!("{branch} is the repository's main branch. A new branch keeps it clean for a pull request: your staged changes and message come along."),
+            buttons: vec!["Create Branch…".into(), "Commit Anyway".into()],
+            danger: false,
+            cancel_default: false,
+            cancel_label: None,
+            output: None,
+            on_answer: Rc::new(move |ix, window, cx| {
+                let message = message.clone();
+                panel
+                    .update(cx, |p, cx| {
+                        if ix == 0 {
+                            p.refs.update(cx, |t, cx| t.run_act(refs::Act::Form(refs::FormKind::NewBranch { start: "HEAD".into() }), window, cx));
+                        } else {
+                            p.branch_ok = true;
+                            p.commit_with(Some(message), all, amend, false, window, cx);
+                        }
+                    })
+                    .ok();
+            }),
+        }));
+    }
+
+    /// A click on a file, as in Finder: ⌘ adds it to the picked ones or takes it out; ⇧ picks
+    /// everything from the last one to it. False: a plain click, which picks only it.
+    fn pick_click(&mut self, staged: bool, path: &str, ev: &ClickEvent, cx: &mut Context<Self>) -> bool {
+        let m = ev.modifiers();
+        let item = (staged, path.to_string());
+        let last = match &self.selected {
+            Some(Item::File { staged, path }) => Some((*staged, path.clone())),
+            _ => None,
+        };
+        if m.platform {
+            // The file already selected counts as the first of them.
+            if self.checked.is_empty() {
+                self.checked.extend(last.filter(|l| *l != item));
+            }
+            if !self.checked.remove(&item) {
+                self.checked.insert(item);
+            }
+            self.selected = Some(Item::File { staged, path: path.to_string() });
+            cx.notify();
+            return true;
+        }
+        if m.shift && let Some(from) = last {
+            let files: Vec<(bool, String)> = self.list_rows(cx).into_iter().filter_map(|r| if let ListRow::File { staged, change, .. } = r { Some((staged, change.path)) } else { None }).collect();
+            if let (Some(a), Some(b)) = (files.iter().position(|f| *f == from), files.iter().position(|f| *f == item)) {
+                self.checked = files[a.min(b)..=a.max(b)].iter().cloned().collect();
+                cx.notify();
+                return true;
+            }
+        }
+        self.checked.clear();
+        false
+    }
+
+    /// The picked files' paths: not staged, and staged.
+    fn picked_paths(&self) -> (Vec<String>, Vec<String>) {
+        let of = |on: bool| {
+            let mut v: Vec<String> = self.checked.iter().filter(|(s, _)| *s == on).map(|(_, p)| p.clone()).collect();
+            v.sort();
+            v
+        };
+        (of(false), of(true))
+    }
+
+    fn bulk(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (unstaged, staged) = self.picked_paths();
+        match what {
+            "stage" => self.stage(unstaged, cx),
+            "unstage" => self.unstage(staged, cx),
+            "discard" => self.ask_discard(unstaged, window, cx),
+            _ => {
+                let mut paths: Vec<String> = unstaged.into_iter().chain(staged).collect();
+                paths.sort();
+                paths.dedup();
+                let n = paths.len();
+                let mut args: Vec<String> = ["stash", "push", "--include-untracked", "-m"].map(String::from).into();
+                args.push(format!("{n} selected file{}", if n == 1 { "" } else { "s" }));
+                args.push("--".into());
+                args.extend(paths);
+                self.repo.update(cx, |r, cx| r.run_git(args, cx));
+            }
+        }
+        self.checked.clear();
+        cx.notify();
+    }
+
+    /// While files are picked: how many, and what can be done to all of them at once.
+    fn render_bulk_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (unstaged, staged) = self.picked_paths();
+        let btn = |id: &'static str, icon: &'static str, tip: &'static str, cx: &mut Context<Self>| {
+            ui::icon_button(id, icon).debug_selector(move || id.to_string()).tooltip(ui::tooltip(tip)).on_click(cx.listener(move |p, _, w, cx| p.bulk(&id["bulk-".len()..], w, cx)))
+        };
+        div()
+            .id("bulk-bar")
+            .debug_selector(|| "bulk-bar".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .mx(px(12.))
+            .mb(px(6.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .h(px(28.))
+            .rounded(px(5.))
+            .bg(theme::accent().opacity(0.14))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(theme::fg_bright()).child(format!("{} selected", self.checked.len())))
+            .when(!unstaged.is_empty(), |d| d.child(btn("bulk-stage", "plus", "Stage the selected files", cx)))
+            .when(!staged.is_empty(), |d| d.child(btn("bulk-unstage", "minus", "Unstage the selected files", cx)))
+            .child(btn("bulk-stash", "paperclip", "Stash the selected files", cx))
+            .when(!unstaged.is_empty(), |d| d.child(btn("bulk-discard", "discard", "Discard the selected files' changes (asks first)", cx)))
+            .child(ui::icon_button("bulk-clear", "close").tooltip(ui::tooltip("Clear the selection")).on_click(cx.listener(|p, _, _, cx| {
+                p.checked.clear();
+                cx.notify();
+            })))
+            .into_any_element()
     }
 
     /// What the secrets check found, in the themed dialog: Cancel by default, or commit anyway.
@@ -1434,7 +1583,7 @@ impl GitPanel {
             .absolute()
             .top(px(28.))
             .right_0()
-            .w(px(180.))
+            .w(px(210.))
             .py(px(4.))
             .bg(theme::bg_popup())
             .border_1()
@@ -1469,6 +1618,29 @@ impl GitPanel {
                     .child(div().w(px(16.)).flex_none().when(ix == current, |d| d.child(ui::small_icon("check", theme::fg()))))
                     .child(label)
             }))
+            .child(
+                div()
+                    .id("commit-menu-skip-hooks")
+                    .debug_selector(|| "commit-menu-skip-hooks".into())
+                    .flex()
+                    .items_center()
+                    .h(px(24.))
+                    .px(px(10.))
+                    .mx(px(4.))
+                    .mt(px(4.))
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::selected_focused()))
+                    .tooltip(ui::tooltip("Commit once without the repository's hooks (git commit --no-verify)"))
+                    .on_click(cx.listener(|p, _, _, cx| {
+                        p.commit_menu_open = false;
+                        p.skip_hooks = !p.skip_hooks;
+                        cx.notify();
+                    }))
+                    .child(div().w(px(16.)).flex_none().when(self.skip_hooks, |d| d.child(ui::small_icon("check", theme::fg()))))
+                    .child("Skip hooks (this commit)"),
+            )
     }
 
     fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1774,7 +1946,8 @@ impl GitPanel {
                 let name = ui::file_name(&change.path).to_string();
                 let dir = ui::file_dir(&change.path).to_string();
                 let item = Item::File { staged, path: change.path.clone() };
-                let selected = self.selected.as_ref() == Some(&item);
+                let picked = self.checked.contains(&(staged, change.path.clone()));
+                let selected = picked || (self.checked.is_empty() && self.selected.as_ref() == Some(&item));
                 let color = ui::status_color(change.status);
                 let (c1, c2, c3) = (change.clone(), change.clone(), change.clone());
                 let root = self.repo.read(cx).root.clone();
@@ -1819,8 +1992,23 @@ impl GitPanel {
                             .when(focused, |d| d.border_1().border_color(theme::focus_border()))
                     })
                     .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
+                    .on_mouse_down(MouseButton::Right, cx.listener({
+                        let c = change.clone();
+                        move |panel, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            panel.selected = Some(Item::File { staged, path: c.path.clone() });
+                            let repo = panel.repo.read(cx);
+                            let conflicted = repo.status.conflicts.iter().any(|x| x.path == c.path);
+                            let items = refs::change_menu(&repo.root, staged, conflicted, &c);
+                            panel.refs.update(cx, |t, cx| t.open_menu(items, ev.position, cx));
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |panel, ev: &ClickEvent, window, cx| {
                         window.focus(&panel.focus, cx);
+                        if panel.pick_click(staged, &c1.path, ev, cx) {
+                            return;
+                        }
                         panel.selected = Some(Item::File { staged, path: c1.path.clone() });
                         panel.open_change(staged, &c1, ev.click_count() < 2, cx);
                         cx.notify();
@@ -1864,6 +2052,7 @@ impl GitPanel {
     }
 
     fn render_changes(&self, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bisect = self.refs.update(cx, |t, cx| t.render_bisect_banner(cx));
         let repo = self.repo.read(cx);
         let branch = repo.branch_label();
         let busy = repo.busy.clone();
@@ -1874,6 +2063,7 @@ impl GitPanel {
             Some(op) => op.kind.continue_label(),
             None if self.push_mode => "Push",
             None if self.amend => "Commit (Amend)",
+            None if self.skip_hooks => "Commit (no hooks)",
             None => "Commit",
         };
         // Running: what it's doing, and neither half takes clicks.
@@ -1903,6 +2093,7 @@ impl GitPanel {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
+                    .when_some(bisect, |d, b| d.child(b))
                     .when_some(op.as_ref(), |d, op| d.child(self.render_op_banner(op, conflicts, cx)))
                     .child(
                         div()
@@ -1996,6 +2187,7 @@ impl GitPanel {
                         })
                 )
             })
+            .when(!self.checked.is_empty(), |d| d.child(self.render_bulk_bar(cx)))
             .when(!clean, |d| d.children(rows.iter().enumerate().map(|(ix, row)| self.render_list_row(row, ix, focused, cx))))
 
     }
@@ -2036,8 +2228,11 @@ impl GitPanel {
         // A local branch and its same-named remote twin show as one chip with a cloud mark.
         let badges = ui::ref_labels(&commit.refs).into_iter().map(|(r, cloud, ri)| {
             let menu_ref = r.clone();
+            let (local, name, sel) = (r.kind == git::RefKind::Local, r.name.clone(), format!("ref-{ix}-{ri}"));
             ui::ref_chip(r, cloud, 18.)
-                .id(SharedString::from(format!("ref-{ix}-{ri}")))
+                .id(SharedString::from(sel.clone()))
+                .debug_selector(move || sel)
+                .when(local, |d| refs::branch_drag(d, &self.refs, &name))
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.85))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |panel, ev: &MouseDownEvent, _, cx| {
@@ -2096,6 +2291,7 @@ impl GitPanel {
                 panel.selected = Some(Item::Commit(ix));
                 panel.open_commit_menu(ix, ev.position, cx);
             }))
+            .map(|d| refs::commit_drag(d, &self.refs, commit))
             .child(graph)
             .child(
                 div()
@@ -2325,6 +2521,8 @@ impl GitPanel {
             .flex_none()
             .flex_col()
             .pb(px(4.))
+            // (Its menus and dialogs only: the tree isn't drawn.)
+            .child(div().size_0().child(self.refs.clone()))
             .child(header)
             .when(self.group_open, |d| d.child(div().flex().flex_col().pl(px(10.)).child(self.render_changes(focused, window, cx))))
             .into_any_element()

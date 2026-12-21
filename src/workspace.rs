@@ -50,6 +50,8 @@ mod ws_compare;
 // Pinned spaces: one view, or terminals, with the bars gone.
 #[path = "ws_pins.rs"]
 mod ws_pins;
+#[path = "ws_views.rs"]
+mod ws_views;
 
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
@@ -73,6 +75,7 @@ actions!(
         ToSpace1, ToSpace2, ToSpace3, ToSpace4, ToSpace5, ToSpace6, ToSpace7, ToSpace8, ToSpace9,
         LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, TogglePin, ToggleZen, ExitZen, GoToSymbol,
         ToggleFocusMode, ExportHtml, ExportPdf, NewUntitled, ReopenClosedTab,
+        ViewCode, ViewReview, ViewHistory, ViewData, ViewApi,
     ]
 );
 
@@ -92,6 +95,11 @@ pub fn bind_keys() {
         crate::keybindings::kb("cmd-b", ToggleSidebar, None),
         crate::keybindings::kb("cmd-j", ToggleOutput, None),
         crate::keybindings::kb("ctrl-`", ToggleTerminal, None),
+        crate::keybindings::kb("alt-cmd-1", ViewCode, None),
+        crate::keybindings::kb("alt-cmd-2", ViewReview, None),
+        crate::keybindings::kb("alt-cmd-3", ViewHistory, None),
+        crate::keybindings::kb("alt-cmd-4", ViewData, None),
+        crate::keybindings::kb("alt-cmd-5", ViewApi, None),
         crate::keybindings::kb("cmd-1", Buffer1, None),
         crate::keybindings::kb("cmd-2", Buffer2, None),
         crate::keybindings::kb("cmd-3", Buffer3, None),
@@ -236,7 +244,7 @@ const NOTCH_GAP: f32 = 10.;
 /// The step's curves.
 const NOTCH_R: f32 = 7.;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Side {
     Files,
     Search,
@@ -592,6 +600,8 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("outline", "Show outline: this file's symbols, or a page's headings, in the sidebar", false),
     ("type", "The file's type for colors and saving: type md | rs | ts | py | json | sql…", true),
     ("theme", "Theme picker: ↑↓ shows each theme on the whole window, Enter keeps it, Esc goes back", false),
+    ("link", "Copy the GitHub link: this file and line, or this commit", false),
+    ("github", "Open on GitHub: this file and line, or this commit", false),
     ("compare-clipboard", "Compare with clipboard: this file, or its selection, against what you copied", false),
     ("todos", "Show TODOs: TODO, FIXME, HACK and XXX comments across the project, in Search", false),
     ("sticky", "Sticky scroll, the function or heading you're in pinned at the top: sticky on | off", true),
@@ -771,6 +781,8 @@ pub struct Workspace {
     _quit_sub: Option<Subscription>,
     drop_hint: Option<(usize, DropZone)>,
     extra_subs: Vec<Subscription>,
+    /// The view ⌥⌘1–5 went to last, and the tab each one had in front.
+    views: ws_views::Views,
     /// Each pane's row of tabs: its scroll, and the tab last scrolled into view.
     /// The row of spaces' scroll, and the space it was last scrolled to.
     pill_row: std::cell::RefCell<(ScrollHandle, Option<(usize, usize)>)>,
@@ -931,6 +943,7 @@ impl Workspace {
             _quit_sub: None,
             drop_hint: None,
             extra_subs: Vec::new(),
+            views: Default::default(),
             pill_row: Default::default(),
             tab_rows: Default::default(),
         };
@@ -1059,6 +1072,7 @@ impl Workspace {
                     cx.notify();
                 }
                 RepoEvent::Message(m) => ws.flash(m.clone(), false, cx),
+                RepoEvent::Ask(a) => ws.open_ask(a.clone(), window, cx),
                 RepoEvent::Undoable(m) => ws.offer_undo(repo.clone(), m.clone(), cx),
                 RepoEvent::Error(e) => ws.flash(e.clone(), true, cx),
                 RepoEvent::CommitFailed(f) => ws.commit_failed(f.clone(), window, cx),
@@ -1126,6 +1140,8 @@ impl Workspace {
             };
             for g in &groups {
                 let root = g.read(cx).root(cx);
+                // Its files' menus and dialogs.
+                subs.push(cx.subscribe_in(&g.read(cx).refs.clone(), window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)));
                 // Its actions are its repository's: it comes to the front (Repository, Graph and
                 // diffs follow), its place in the list stays.
                 subs.push(cx.subscribe_in(g, window, move |ws, _, req: &Request, window, cx| {
@@ -1728,6 +1744,12 @@ impl Workspace {
                 let base = git::gh::default_branch(&root);
                 let other = self.git.read(cx).status.branch.clone().unwrap_or_else(|| base.clone());
                 self.open_compare(root, base, other, window, cx);
+            }
+            Request::SplitCommit { root, sha, path, rows, remove } => {
+                if let Some(repo) = self.repos.iter().find(|r| r.read(cx).root == *root).cloned() {
+                    let (sha, path, rows, remove) = (sha.clone(), path.clone(), rows.clone(), *remove);
+                    repo.update(cx, |r, cx| r.run_op_as(Some(git::undo::Kind::Rebase), "Split commit", cx, move |root| git::more::split_commit(root, &sha, &path, rows, remove)));
+                }
             }
             Request::CompareIn { root, base, other } => {
                 let base = base.clone().unwrap_or_else(|| crate::commit_view::base_for_work(root));
@@ -5860,6 +5882,17 @@ impl Workspace {
             }
             "outline" => self.show_outline(window, cx),
             "compare-clipboard" => self.compare_clipboard(window, cx),
+            "link" => match self.web_link(cx) {
+                Ok(url) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    self.flash(format!("Copied {url}"), false, cx);
+                }
+                Err(e) => self.flash(e.to_string(), true, cx),
+            },
+            "github" => match self.web_link(cx) {
+                Ok(url) => cx.open_url(&url),
+                Err(e) => self.flash(e.to_string(), true, cx),
+            },
             "theme" | "themes" => self.open_theme_picker(window, cx),
             "type" => match (self.active_editor(), Editor::KINDS.iter().find(|(name, ext)| *ext == rest || name.eq_ignore_ascii_case(rest))) {
                 (Some(ed), Some((name, ext))) => {
@@ -8294,6 +8327,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::toggle_pin))
+            .on_action(cx.listener(|ws, _: &ViewCode, w, cx| ws.go_to_view(ws_views::View::Code, w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewReview, w, cx| ws.go_to_view(ws_views::View::Review, w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewHistory, w, cx| ws.go_to_view(ws_views::View::History, w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewData, w, cx| ws.go_to_view(ws_views::View::Data, w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewApi, w, cx| ws.go_to_view(ws_views::View::Api, w, cx)))
             .on_action(cx.listener(Self::open_in_default_app))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(|ws, _: &NewUntitled, window, cx| ws.new_untitled(None, window, cx)))

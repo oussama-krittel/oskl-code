@@ -199,6 +199,13 @@ impl Selection {
         window.refresh();
     }
 
+    /// The lines the selection covers, by the first number of each piece's place: the last one is
+    /// left out when the selection ends at its very start.
+    pub fn lines(&self) -> Option<Range<u64>> {
+        let (a, b) = Self::range(&self.0.borrow())?;
+        Some(a.0.0..if b.1 == 0 && b.0.0 > a.0.0 { b.0.0 } else { b.0.0 + 1 })
+    }
+
     /// The selected text, as it reads.
     pub fn text(&self) -> String {
         let s = self.0.borrow();

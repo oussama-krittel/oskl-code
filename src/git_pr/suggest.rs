@@ -117,7 +117,7 @@ pub fn apply(root: &Path, branch: &str, changes: &[Change], message: &str) -> an
     let mut add = vec!["add", "--"];
     add.extend(paths.iter().copied());
     git::run(root, &add)?;
-    git::commit(root, message, false)
+    git::commit(root, message, false, false)
 }
 
 /// "Apply suggestion from @ann", or "Apply 3 suggestions".

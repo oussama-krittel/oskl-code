@@ -24,6 +24,8 @@ pub enum RepoEvent {
     PushRejected,
     /// Something was done that `Repo::undo` can take back (the text says what).
     Undoable(String),
+    /// A question for the user (answered by a dialog).
+    Ask(crate::dialog::Ask),
 }
 
 impl EventEmitter<RepoEvent> for Repo {}
@@ -379,11 +381,30 @@ impl Repo {
         self.busy = Some(title.clone());
         cx.notify();
         let kind = undo::kind_of_args(&args);
+        let again = args.clone();
         let task = cx.background_executor().spawn(async move { undo::track(&root, kind, || git::run_user(&root, &args), |r| r.0) });
         self.op_task = Some(cx.spawn(async move |this, cx| {
             let ((ok, text), undo) = task.await;
             this.update(cx, |repo, cx| {
                 repo.busy = None;
+                // A switch that local changes stop: offer to carry them along.
+                if !ok && git::more::switch_blocked(&again, &text) {
+                    let (me, target) = (cx.entity().downgrade(), again.last().cloned().unwrap_or_default());
+                    let args = again.clone();
+                    cx.emit(RepoEvent::Ask(crate::dialog::Ask {
+                        title: format!("Your changes are in the way of {target}"),
+                        detail: "Stash them, switch, and put them back on the new branch? If they don't fit there, they stay in the stash.".into(),
+                        buttons: vec!["Stash, Switch and Re-apply".into()],
+                        danger: false,
+                        cancel_default: false,
+                        cancel_label: None,
+                        output: Some(text.trim().to_string()),
+                        on_answer: std::rc::Rc::new(move |_, _, cx| {
+                            let args = args.clone();
+                            me.update(cx, |r, cx| r.run_op("Stash and switch", cx, move |root| git::more::stash_switch(root, &args))).ok();
+                        }),
+                    }));
+                }
                 let rejected = !ok && title.starts_with("git push") && (text.contains("rejected") || text.contains("fetch first") || text.contains("non-fast-forward"));
                 cx.emit(RepoEvent::Output { title, text, ok });
                 repo.remember(undo, cx);

@@ -2,7 +2,7 @@
 //! the history as a table in the middle, and the picked commit's details and diff below it.
 //! "Local changes" at the top of the history stages, discards and commits, like the sidebar.
 
-use super::refs::{Act, FormKind, InlineKind, RefsTree, Reveal, cmd, git_act, item, sep};
+use super::refs::{Act, FormKind, InlineKind, RefsTree, Reveal, git_act};
 use super::{graph_cell_h, in_checkout};
 use crate::commit_view::CommitView;
 use crate::diff_edit::DiffEditView;
@@ -64,6 +64,8 @@ pub struct GitView {
     change: Option<(bool, String)>,
     pub commit_msg: Entity<Editor>,
     amend: bool,
+    /// The user answered the warning about committing on the default branch.
+    branch_ok: bool,
     /// A commit to select once the history (just widened to every branch) has it.
     pending: Option<String>,
     _auto_fetch: Task<()>,
@@ -91,13 +93,15 @@ impl GitView {
         let search = cx.new(|cx| {
             let mut ed = Editor::new(EditorMode::SingleLine, cx);
             ed.font_size = 12.;
-            ed.placeholder = "Search: message, author or hash".into();
+            ed.placeholder = "Search: message, author or hash; text: regex: path:".into();
             ed
         });
+        let coauthors = Rc::new(std::cell::RefCell::new(git::more::CoAuthors::new(repo.read(cx).root.clone(), repo.read(cx).user_email.clone())));
         let commit_msg = cx.new(|cx| {
             let mut ed = Editor::new(EditorMode::MultiLine, cx);
             ed.font_size = 12.;
             ed.placeholder = "Message (⌘Enter to commit)".into();
+            ed.suggest = Some(git::more::CoAuthors::hook(&coauthors));
             ed.wrap = true;
             ed
         });
@@ -146,6 +150,7 @@ impl GitView {
             change: None,
             commit_msg,
             amend: false,
+            branch_ok: false,
             pending: None,
             _auto_fetch: cx.spawn(async move |v, cx| loop {
                 cx.background_executor().timer(AUTO_FETCH).await;
@@ -251,32 +256,7 @@ impl GitView {
 
     /// Right-click on a changed file.
     fn change_menu(&self, staged: bool, conflicted: bool, c: &Change, cx: &App) -> Vec<super::refs::MenuItem> {
-        let root = self.repo.read(cx).root.clone();
-        let (p, abs) = (c.path.as_str(), root.join(&c.path));
-        let mut v = vec![item("Open the file", Act::OpenFile(abs.clone())), item("File history", Act::History(abs.clone()))];
-        if conflicted {
-            v.extend([
-                sep(),
-                item("Resolve in the merge editor", Act::MergeEditor(abs.clone())),
-                item("Take ours (the whole file)", Act::Steps("Take ours".into(), vec![cmd(["checkout", "--ours", "--", p]), cmd(["add", "--", p])])),
-                item("Take theirs (the whole file)", Act::Steps("Take theirs".into(), vec![cmd(["checkout", "--theirs", "--", p]), cmd(["add", "--", p])])),
-                item("Mark as resolved", git_act(["add", "--", p])),
-            ]);
-        } else if staged {
-            v.extend([sep(), item("Unstage", git_act(["restore", "--staged", "--", p]))]);
-        } else {
-            v.push(sep());
-            v.push(item("Stage", git_act(["add", "--", p])));
-            if c.status != FileStatus::Untracked {
-                v.push(super::refs::MenuItem {
-                    label: "Discard changes…".into(),
-                    act: Act::Ask { title: format!("Discard the changes in {}?", ui::file_name(p)), detail: "They can't be brought back.".into(), buttons: vec![("Discard".into(), vec![cmd(["restore", "--worktree", "--", p])])] },
-                    style: super::refs::Style::Danger,
-                });
-            }
-        }
-        v.extend([sep(), item("Copy path", Act::Copy(p.into()))]);
-        v
+        super::refs::change_menu(&self.repo.read(cx).root, staged, conflicted, c)
     }
 
     fn open_commit_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -394,13 +374,36 @@ impl GitView {
 
     /// Commits what's staged (asks first when it looks like it holds secrets).
     pub fn commit(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let msg = self.commit_msg.read(cx).text().trim().to_string();
+        let msg = git::more::tidy_trailers(self.commit_msg.read(cx).text().trim());
         let (amend, root) = (self.amend, self.repo.read(cx).root.clone());
         if msg.is_empty() && !amend {
             return cx.emit(Request::Error("Write a commit message first".into()));
         }
         if self.repo.read(cx).status.staged.is_empty() && !amend {
             return cx.emit(Request::Error("Nothing staged: stage changes first".into()));
+        }
+        if !amend && !std::mem::take(&mut self.branch_ok) && let Some(branch) = git::more::default_branch_checked_out(&root) {
+            let me = cx.entity().downgrade();
+            return cx.emit(Request::Ask(crate::dialog::Ask {
+                title: format!("Commit straight to {branch}?"),
+                detail: format!("{branch} is the repository's main branch. A new branch keeps it clean for a pull request: your staged changes and message come along."),
+                buttons: vec!["Create Branch…".into(), "Commit Anyway".into()],
+                danger: false,
+                cancel_default: false,
+                cancel_label: None,
+                output: None,
+                on_answer: Rc::new(move |ix, window, cx| {
+                    me.update(cx, |v, cx| {
+                        if ix == 0 {
+                            v.run(Act::Form(FormKind::NewBranch { start: "HEAD".into() }), window, cx);
+                        } else {
+                            v.branch_ok = true;
+                            v.commit(confirmed, window, cx);
+                        }
+                    })
+                    .ok();
+                }),
+            }));
         }
         let findings = if confirmed { Vec::new() } else { crate::secrets::scan_staged(&root) };
         if !findings.is_empty() {
@@ -420,7 +423,7 @@ impl GitView {
             }));
         }
         self.repo.update(cx, |r, cx| {
-            r.run_op("Commit", cx, move |root| git::commit(root, &msg, amend))
+            r.run_op("Commit", cx, move |root| git::commit(root, &msg, amend, false))
         });
         self.commit_msg.update(cx, |e, cx| e.set_text("", cx));
         self.amend = false;
@@ -840,6 +843,10 @@ impl GitView {
                     .border_1()
                     .border_color(theme::border_input())
                     .child(ui::small_icon("search", theme::fg_muted()))
+                    // The prefix typed picks what the search looks at: say so.
+                    .when_some(git::search_mode(&self.search.read(cx).text()).0, |d, (_, what)| {
+                        d.child(div().debug_selector(|| "git-search-mode".into()).flex_none().px(px(6.)).rounded(px(4.)).bg(theme::hover()).text_size(px(11.)).text_color(theme::accent()).child(what))
+                    })
                     .child(div().id("git-search").debug_selector(|| "git-search".into()).flex_1().min_w_0().overflow_hidden().child(self.search.clone())),
                 )
                 .child(ui::icon_button("git-refresh", "refresh").debug_selector(|| "git-refresh".into()).tooltip(ui::tooltip("Refresh")).on_click(cx.listener(|v, _, _, cx| v.repo.update(cx, |r, cx| r.refresh_all(cx))))),
@@ -857,8 +864,11 @@ impl GitView {
         let bg = if selected { theme::selected_focused() } else { theme::bg_editor() };
         let badges = ui::ref_labels(&c.refs).into_iter().map(|(r, cloud, ri)| {
             let r2 = r.clone();
+            let (local, name, sel) = (r.kind == git::RefKind::Local, r.name.clone(), format!("git-ref-{ix}-{ri}"));
             ui::ref_chip(r, cloud, 16.)
-                .id(SharedString::from(format!("git-ref-{ix}-{ri}")))
+                .id(SharedString::from(sel.clone()))
+                .debug_selector(move || sel)
+                .when(local, |d| super::refs::branch_drag(d, &self.refs, &name))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     let items = v.refs.read(cx).ref_menu(&r2, cx);
@@ -896,6 +906,7 @@ impl GitView {
                 v.select(ix, cx);
                 v.open_commit_menu(ix, ev.position, cx);
             }))
+            .map(|d| super::refs::commit_drag(d, &self.refs, &c))
             .child(div().flex_none().pl(px(4.)).child(graph_cell_h(&row, is_head, c.parents.len() > 1, contained, above_head, bg, ROW_H)))
             .child(
                 div()
@@ -977,7 +988,7 @@ impl GitView {
         let state = if repo.log_loading() {
             ui::empty_state("refresh", "Loading the history", "Reading the commits.")
         } else if let Some(q) = &repo.graph_search {
-            ui::empty_state("search", format!("No commit matches \"{q}\""), "The search looks at messages, authors and the start of hashes, on every branch.")
+            ui::empty_state("search", format!("No commit matches \"{q}\""), "The search looks at messages, authors and the start of hashes, on every branch. Start with text: for added or removed text, regex: for a pattern in the diff, path: for a file.")
         } else if let Some((f, _)) = &repo.graph_file {
             ui::empty_state("commit", format!("No commit changed {f}"), "It may be new, or untracked.")
         } else {
@@ -1047,6 +1058,7 @@ impl Render for GitView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.repo.read(cx).status.clone();
         let op = st.op.clone().map(|o| (o, st.conflicts.len()));
+        let bisect = self.refs.update(cx, |t, cx| t.render_bisect_banner(cx));
         let b = self.bounds.get();
         let width = if b.size.width > gpui::px(0.) { b.size.width / gpui::px(1.) } else { 1200. };
         let wide = width >= WIDE * ui::scale() + self.left_w;
@@ -1096,6 +1108,7 @@ impl Render for GitView {
             .on_action(cx.listener(|v, _: &Down, _, cx| v.step(1, cx)))
             .on_action(cx.listener(Self::open_selected))
             .child(self.render_toolbar(cx))
+            .when_some(bisect, |d, b| d.child(div().flex().flex_col().flex_none().px(px(8.)).py(px(4.)).border_b_1().border_color(theme::border()).child(b)))
             .when_some(op, |d, (op, n)| d.child(self.render_banner(&op, n, cx)))
             .child(
                 div()

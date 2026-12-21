@@ -94,6 +94,26 @@ impl RefsTree {
         cx.notify();
     }
 
+    /// A commit dragged onto an older one of this branch: the rebase dialog opens with it right
+    /// after that one, to be squashed (or fixed up, with ⌥) into it. Rebase confirms.
+    pub fn squash_into(&mut self, dragged: &str, target: &str, fixup: bool, cx: &mut Context<Self>) {
+        let root = self.repo.read(cx).root.clone();
+        let ancestor = |a: &str, b: &str| git::run(&root, &["merge-base", "--is-ancestor", a, b]).is_ok();
+        if dragged == target {
+            return;
+        }
+        if !ancestor(target, dragged) {
+            return cx.emit(Request::Error("Drop a commit onto an older commit of the same branch to squash it in".into()));
+        }
+        if !ancestor(dragged, "HEAD") {
+            return cx.emit(Request::Error("Only commits of the checked-out branch can be squashed".into()));
+        }
+        self.open_rebase(target, cx);
+        if let Some(from) = self.rebase.as_mut().and_then(|p| p.steps.iter().position(|s| s.sha == dragged).inspect(|&i| p.steps[i].action = if fixup { 3 } else { 2 })) {
+            self.move_rebase_step_to(from, 1, cx);
+        }
+    }
+
     pub fn move_rebase_step(&mut self, ix: usize, up: bool, cx: &mut Context<Self>) {
         let Some(plan) = self.rebase.as_mut() else { return };
         let to = if up { ix.checked_sub(1) } else { Some(ix + 1).filter(|t| *t < plan.steps.len()) };
@@ -262,6 +282,11 @@ impl RefsTree {
 
 #[cfg(test)]
 impl RefsTree {
+    /// What each row of the dialog does, in order.
+    pub fn rebase_actions(&self) -> Vec<&'static str> {
+        self.rebase.iter().flat_map(|p| p.steps.iter().map(|s| ACTIONS[s.action])).collect()
+    }
+
     /// The dialog's count line and the messages in their current order.
     pub fn rebase_state(&self, cx: &App) -> Option<(String, Vec<String>)> {
         let p = self.rebase.as_ref()?;

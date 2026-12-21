@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 #[path = "gh.rs"]
 pub mod gh;
+#[path = "git_more.rs"]
+pub mod more;
 #[path = "git_undo.rs"]
 pub mod undo;
 
@@ -184,6 +186,8 @@ pub struct Status {
     pub ignored: Vec<String>,
     /// A merge / rebase / cherry-pick / revert waiting to be finished.
     pub op: Option<OpState>,
+    /// A bisect in progress.
+    pub bisect: Option<more::Bisect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,6 +417,7 @@ pub fn status(root: &Path) -> Result<Status> {
     )?;
     let mut st = parse_status(&out);
     st.op = op_state(root);
+    st.bisect = more::bisect_state(root);
     Ok(st)
 }
 
@@ -810,7 +815,14 @@ pub struct Blame {
 /// Blame `path`. With `rev`, blames that revision; with `contents`, blames
 /// that text as if it were the working copy (so unsaved edits line up).
 pub fn blame(root: &Path, path: &str, rev: Option<&str>, contents: Option<&str>) -> Result<Blame> {
-    let mut args = vec!["blame", "--porcelain"];
+    // Lines moved or copied keep their first author; whitespace changes don't count; the
+    // commits in .git-blame-ignore-revs (a reformat) are looked past.
+    let mut args = vec!["blame", "--porcelain", "-w", "-M", "-C"];
+    let ignore = root.join(".git-blame-ignore-revs");
+    let ignore_arg = format!("--ignore-revs-file={}", ignore.display());
+    if ignore.is_file() {
+        args.push(&ignore_arg);
+    }
     if contents.is_some() {
         args.extend(["--contents", "-"]);
     }
@@ -963,11 +975,15 @@ impl std::fmt::Display for CommitFailed {
 
 impl std::error::Error for CommitFailed {}
 
-/// Commits the index with `message`. An amend with no message keeps the last one.
+/// Commits the index with `message`. An amend with no message keeps the last one; `no_verify`
+/// skips the hooks.
 /// Waits for the shell's PATH first, so hooks find their tools; a refusal is a `CommitFailed`.
-pub fn commit(root: &Path, message: &str, amend: bool) -> Result<String> {
+pub fn commit(root: &Path, message: &str, amend: bool, no_verify: bool) -> Result<String> {
     crate::tools::init_shell_path();
     let mut args = vec!["commit"];
+    if no_verify {
+        args.push("--no-verify");
+    }
     if amend && message.is_empty() {
         args.extend(["--amend", "--no-edit"]);
     } else {
@@ -1122,6 +1138,20 @@ pub struct Branch {
     /// The upstream was deleted on the remote.
     pub gone: bool,
     pub head: bool,
+    /// Another local branch it is stacked on: that one's tip is in its history, and neither is
+    /// merged into the default branch (see `more::stack_parents`).
+    pub parent: Option<String>,
+}
+
+/// A line of HEAD's reflog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReflogEntry {
+    /// "HEAD@{0}"
+    pub name: String,
+    pub sha: String,
+    /// What happened: "rebase (finish): returning to refs/heads/main", "reset: moving to HEAD~1"…
+    pub action: String,
+    pub time: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1159,6 +1189,8 @@ pub struct RepoRefs {
     /// Newest first.
     pub tags: Vec<String>,
     pub stashes: Vec<Stash>,
+    /// HEAD's reflog, newest first (the last 300 lines).
+    pub reflog: Vec<ReflogEntry>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
     /// The repository tracks files with Git LFS (its `.gitattributes` says so).
@@ -1172,7 +1204,7 @@ pub fn repo_refs(root: &Path) -> RepoRefs {
         let f: Vec<&str> = l.split('\x1f').collect();
         let [name, up, track, head] = f[..] else { continue };
         let num = |key: &str| track.split(key).nth(1).and_then(|s| s.trim_start().split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).unwrap_or(0);
-        refs.local.push(Branch { name: name.into(), upstream: (!up.is_empty()).then(|| up.into()), ahead: num("ahead"), behind: num("behind"), gone: track.contains("gone"), head: head == "*" });
+        refs.local.push(Branch { name: name.into(), upstream: (!up.is_empty()).then(|| up.into()), ahead: num("ahead"), behind: num("behind"), gone: track.contains("gone"), head: head == "*", parent: None });
     }
     let current = refs.local.iter().find(|b| b.head).map(|b| b.name.clone()).unwrap_or_default();
     let names: Vec<String> = refs.local.iter().map(|b| b.name.clone()).collect();
@@ -1181,6 +1213,7 @@ pub fn repo_refs(root: &Path) -> RepoRefs {
     let mut local = names.clone();
     order_branches(&mut local, &mut [], &current, default.as_deref(), &remote_names);
     refs.local.sort_by_key(|b| local.iter().position(|n| *n == b.name));
+    more::stack_parents(root, &mut refs.local, default.as_deref());
     let all_remote = lines(&["for-each-ref", "--format=%(refname:short)", "refs/remotes"]);
     for r in &remote_names {
         let prefix = format!("{r}/");
@@ -1193,6 +1226,13 @@ pub fn repo_refs(root: &Path) -> RepoRefs {
         .filter_map(|l| {
             let mut f = l.splitn(3, '\x1f');
             Some(Stash { name: f.next()?.into(), sha: f.next()?.into(), subject: f.next().unwrap_or("").into() })
+        })
+        .collect();
+    refs.reflog = lines(&["reflog", "-n300", "--format=%gd%x1f%H%x1f%ct%x1f%gs"])
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\x1f');
+            Some(ReflogEntry { name: f.next()?.into(), sha: f.next()?.into(), time: f.next()?.parse().ok()?, action: f.next().unwrap_or("").into() })
         })
         .collect();
     refs.worktrees = parse_worktrees(&lines(&["worktree", "list", "--porcelain"]));
@@ -1249,17 +1289,37 @@ pub fn log_file(root: &Path, path: &str, limit: usize) -> Result<(Vec<Commit>, H
     Ok((commits, names))
 }
 
+/// The history search's prefixes: what each looks for, and its name in the search box.
+const SEARCH_MODES: [(&str, &str); 3] = [("text:", "Added or removed text"), ("regex:", "Regex in the diff"), ("path:", "Touched path")];
+
+/// A search's mode (its prefix: `text:`, `regex:` or `path:`) and what to look for; `None`
+/// is the message, author or hash search.
+pub fn search_mode(query: &str) -> (Option<(&'static str, &'static str)>, &str) {
+    SEARCH_MODES.iter().find_map(|m| query.strip_prefix(m.0).map(|q| (Some(*m), q.trim()))).unwrap_or((None, query))
+}
+
 /// Commits on any branch whose message or author contains `query`, or whose hash starts with
-/// it; newest first.
+/// it; newest first. `text:x` finds those that added or removed x (`git log -S`), `regex:x`
+/// those with a diff line matching x (`-G`), `path:x` those that touched x.
 pub fn search_log(root: &Path, query: &str, limit: usize) -> Result<Vec<Commit>> {
     let n = format!("-n{limit}");
     let mut shas: Vec<String> = Vec::new();
-    // Together, --grep and --author would both have to match.
-    for by in ["--grep", "--author"] {
-        let out = run(root, &["log", "--exclude=refs/stash", "--all", "-i", "--fixed-strings", &n, "--format=%H", &format!("{by}={query}")])?;
-        shas.extend(out.lines().map(String::from));
+    let (mode, query) = search_mode(query);
+    // Together, --grep and --author would both have to match: one pass each.
+    let passes: Vec<Vec<String>> = match mode {
+        None => ["--grep", "--author"].map(|by| vec!["-i".into(), "--fixed-strings".into(), format!("{by}={query}")]).into(),
+        _ if query.is_empty() => Vec::new(),
+        Some(("text:", _)) => vec![vec![format!("-S{query}")]],
+        Some(("regex:", _)) => vec![vec![format!("-G{query}")]],
+        Some(_) => vec![vec!["--".into(), query.into()]],
+    };
+    for pass in passes {
+        let mut args = vec!["log", "--exclude=refs/stash", "--all", &n, "--format=%H"];
+        args.extend(pass.iter().map(String::as_str));
+        shas.extend(run(root, &args)?.lines().map(String::from));
     }
-    if query.len() >= 4
+    if mode.is_none()
+        && query.len() >= 4
         && query.bytes().all(|b| b.is_ascii_hexdigit())
         && let Ok(sha) = run(root, &["rev-parse", "--verify", "-q", &format!("{query}^{{commit}}")])
     {
@@ -1419,6 +1479,26 @@ mod tests {
         paths.sort();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(paths, ["a.txt", "b.txt", "c.txt"], "edited, committed, and not yet added");
+    }
+
+    #[test]
+    fn history_search_by_what_changed_and_the_reflog_lists_a_reset() {
+        let dir = std::env::temp_dir().join(format!("oskl-search-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |c: &str| assert!(std::process::Command::new("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false && echo base > a.txt && git add . && git commit -qm base");
+        sh("echo 'needle here' > b.txt && git add . && git commit -qm second && echo more >> a.txt && git add . && git commit -qm third");
+        let subjects = |q: &str| super::search_log(&dir, q, 50).unwrap().into_iter().map(|c| c.subject).collect::<Vec<_>>();
+        assert_eq!(subjects("text:needle"), ["second"], "added the word");
+        assert_eq!(subjects("regex:nee+dle"), ["second"], "a diff line matches");
+        assert_eq!(subjects("path:b.txt"), ["second"], "touched the path");
+        assert_eq!(subjects("text:"), Vec::<String>::new(), "nothing typed after the prefix");
+        assert_eq!(subjects("needle"), Vec::<String>::new(), "no message says it");
+        sh("git reset -q --hard HEAD~1");
+        let reflog = super::repo_refs(&dir).reflog;
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(reflog[0].action.starts_with("reset: moving to HEAD~1"), "{reflog:?}");
+        assert_eq!(reflog.len(), 4, "base, second, third, the reset");
     }
 
     #[test]

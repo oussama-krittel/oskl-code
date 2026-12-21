@@ -2023,3 +2023,314 @@ fn source_control_sections_open_in_tabs_of_their_own(cx: &mut gpui::TestAppConte
     assert_eq!(panes(cx), before + 1);
     assert!(title(cx).starts_with("Repository: "));
 }
+
+// ---- bisect, stacks, drags, several files
+
+fn open_git_page(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    settle(ws, cx);
+    let dir = root(ws, cx);
+    ws.update_in(cx, |ws, w, cx| ws.handle_request(&Request::OpenGitTab(dir), w, cx));
+    settle(ws, cx);
+}
+
+fn drag(cx: &mut VisualTestContext, from: &str, to: &str, mods: Modifiers) {
+    let (grip, target) = (at(cx, from), at(cx, to));
+    cx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
+    for step in 1..=4 {
+        let t = step as f32 / 4.;
+        cx.simulate_mouse_move(gpui::point(grip.x + (target.x - grip.x) * t, grip.y + (target.y - grip.y) * t), MouseButton::Left, Modifiers::none());
+    }
+    cx.simulate_mouse_up(target, MouseButton::Left, mods);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn bisect_is_started_from_a_commit_marked_in_the_banner_and_ends_on_the_first_bad_one(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo 0 > f.txt && git add . && git commit -qm c0 && for i in 1 2 3 4; do echo $i > f.txt && git commit -qam c$i; done");
+    });
+    let dir = root(&ws, cx);
+    open_git_page(&ws, cx);
+    assert!(cx.debug_bounds("bisect-banner").is_none());
+    let head = short(&dir, "HEAD");
+    menu(cx, &format!("git-row-{head}"), "Start bisect: this is bad");
+    settle(&ws, cx);
+    assert!(cx.debug_bounds("bisect-banner").is_some(), "bisecting");
+    let first = short(&dir, "HEAD~4");
+    menu(cx, &format!("git-row-{first}"), "Bisect: this is good");
+    settle(&ws, cx);
+    // c3 is where it broke: the file says which commit is checked out.
+    for _ in 0..4 {
+        if cx.debug_bounds("bisect-open").is_some() {
+            break;
+        }
+        let n: u32 = std::fs::read_to_string(dir.join("f.txt")).unwrap().trim().parse().unwrap();
+        click(cx, if n >= 3 { "bisect-bad" } else { "bisect-good" });
+        settle(&ws, cx);
+    }
+    assert!(cx.debug_bounds("bisect-open").is_some(), "the answer is in the banner");
+    click(cx, "bisect-stop");
+    settle(&ws, cx);
+    assert!(cx.debug_bounds("bisect-banner").is_none());
+    assert_eq!(git_out(&dir, &["branch", "--show-current"]), "main");
+}
+
+#[gpui::test]
+fn a_commit_dragged_onto_an_older_one_is_squashed_in_through_the_rebase_dialog(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        for i in 1..=4 {
+            sh(dir, &format!("echo {i} > f{i}.txt && git add . && git commit -qm c{i}"));
+        }
+    });
+    let dir = root(&ws, cx);
+    open_git_page(&ws, cx);
+    let refs = git_tab(&ws, cx).read_with(cx, |v, _| v.refs.clone());
+    let (c1, c3) = (format!("git-row-{}", short(&dir, "HEAD~3")), format!("git-row-{}", short(&dir, "HEAD~1")));
+    drag(cx, &c3, &c1, Modifiers::none());
+    assert_eq!(refs.read_with(cx, |t, cx| t.rebase_state(cx)), Some(("4 commits become 3".to_string(), vec!["c1".into(), "c3".into(), "c2".into(), "c4".into()])), "c3 moved right after c1");
+    assert_eq!(refs.read_with(cx, |t, _| t.rebase_actions()), ["pick", "squash", "pick", "pick"]);
+    click(cx, "rebase-cancel");
+    // With ⌥ it is a fixup.
+    drag(cx, &c3, &c1, Modifiers::alt());
+    assert_eq!(refs.read_with(cx, |t, _| t.rebase_actions()), ["pick", "fixup", "pick", "pick"]);
+    click(cx, "rebase-start");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["log", "--format=%s"]).lines().collect::<Vec<_>>(), ["c4", "c2", "c1"], "c3 is folded into c1");
+    // Onto a newer commit: refused.
+    let (c2, c4) = (format!("git-row-{}", short(&dir, "HEAD~1")), format!("git-row-{}", short(&dir, "HEAD")));
+    drag(cx, &c2, &c4, Modifiers::none());
+    assert!(refs.read_with(cx, |t, _| t.rebase_actions()).is_empty());
+    assert!(flashed(&ws, cx).contains("older commit"), "{}", flashed(&ws, cx));
+}
+
+#[gpui::test]
+fn a_branch_label_dragged_onto_another_merges_and_a_commit_dropped_on_one_cherry_picks(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo 1 > a.txt && git add . && git commit -qm one && git branch other && git switch -qc topic && echo t > t.txt && git add . && git commit -qm topic && git switch -q main && echo m > m.txt && git add . && git commit -qm main-two");
+    });
+    let dir = root(&ws, cx);
+    open_git_page(&ws, cx);
+    click(cx, "git-all");
+    settle(&ws, cx);
+    let view = git_tab(&ws, cx);
+    let chip = |cx: &mut VisualTestContext, name: &str| -> String {
+        view.read_with(cx, |v, cx| {
+            let commits = v.repo.read(cx).commits.clone();
+            let (ix, c) = commits.iter().enumerate().find(|(_, c)| c.refs.iter().any(|r| r.name == name)).expect("a commit has the label");
+            let ri = crate::ui::ref_labels(&c.refs).into_iter().find(|(r, ..)| r.name == name).map(|(_, _, ri)| ri).unwrap();
+            format!("git-ref-{ix}-{ri}")
+        })
+    };
+    // topic onto other: merge topic into other (other is checked out first), after asking.
+    let (from, to) = (chip(cx, "topic"), chip(cx, "other"));
+    drag(cx, &from, &to, Modifiers::none());
+    assert_eq!(git_out(&dir, &["branch", "--show-current"]), "main", "it asks first");
+    click(cx, "dialog-button-Merge");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["branch", "--show-current"]), "other");
+    assert_eq!(git_out(&dir, &["rev-parse", "other"]), git_out(&dir, &["rev-parse", "topic"]), "fast-forwarded to topic");
+    // The commit of main's second row dropped on the label `topic`: cherry-picked there.
+    let (row, to) = (format!("git-row-{}", short(&dir, "main")), chip(cx, "topic"));
+    drag(cx, &row, &to, Modifiers::none());
+    click(cx, "dialog-button-Cherry-pick");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["log", "-1", "--format=%s", "topic"]), "main-two");
+}
+
+#[gpui::test]
+fn stale_branches_are_ticked_and_deleted_and_an_unmerged_one_asks_first(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
+        sh(dir, "git switch -qc merged && echo m > m.txt && git add . && git commit -qm m && git switch -q main && git merge -q --ff-only merged && echo x > x.txt && git add . && git commit -qm x && git push -q origin main");
+        sh(dir, "git switch -qc gone && echo g > g.txt && git add . && git commit -qm g && git push -q -u origin gone && git switch -q main && git push -q origin --delete gone && git fetch -q --prune");
+        sh(dir, "git switch -qc open2 && echo o > o.txt && git add . && git commit -qm o && git switch -q main");
+    });
+    let dir = root(&ws, cx);
+    open_git_page(&ws, cx);
+    menu(cx, "refs-group-local", "Clean up branches…");
+    assert!(cx.debug_bounds("form-check-merged (merged into main)").is_some() && cx.debug_bounds("form-check-gone (upstream gone, not merged)").is_some());
+    assert!(cx.debug_bounds("form-check-open2 (merged into main)").is_none(), "open work isn't offered");
+    // Only the merged one: no questions.
+    click(cx, "form-check-gone (upstream gone, not merged)");
+    click(cx, "form-submit");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["branch", "--format=%(refname:short)"]).lines().filter(|b| *b != "main").collect::<Vec<_>>(), ["gone", "open2"]);
+    // The unmerged one needs the second yes.
+    menu(cx, "refs-group-local", "Clean up branches…");
+    click(cx, "form-submit");
+    settle(&ws, cx);
+    assert!(git_out(&dir, &["branch", "--list", "gone"]).contains("gone"), "waiting for the answer");
+    click(cx, "dialog-button-Delete Anyway");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["branch", "--list", "gone"]), "");
+}
+
+#[gpui::test]
+fn committing_on_the_default_branch_warns_when_there_is_a_remote_and_skip_hooks_skips_them(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
+        sh(dir, "printf '#!/bin/sh\\necho no >&2\\nexit 1\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && echo b > b.txt && git add b.txt");
+    });
+    let dir = root(&ws, cx);
+    settle(&ws, cx);
+    show_git(&ws, cx);
+    click(cx, "commit-text");
+    cx.simulate_input("add b");
+    cx.simulate_keystrokes("cmd-enter");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["rev-list", "--count", "HEAD"]), "1", "asked first");
+    click(cx, "dialog-button-Commit Anyway");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["rev-list", "--count", "HEAD"]), "1", "the hook refused");
+    click(cx, "dialog-button-Show in Output");
+    // Skip hooks, once.
+    click(cx, "commit-menu");
+    click(cx, "commit-menu-skip-hooks");
+    click(cx, "commit-text");
+    cx.simulate_keystrokes("cmd-enter");
+    settle(&ws, cx);
+    click(cx, "dialog-button-Commit Anyway");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "add b");
+}
+
+#[gpui::test]
+fn a_file_is_stashed_alone_or_ignored_from_its_menu(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo 1 > a.txt && echo 1 > b.txt && git add . && git commit -qm base && echo 2 > a.txt && echo 2 > b.txt && echo n > notes.log");
+    });
+    let dir = root(&ws, cx);
+    settle(&ws, cx);
+    open_git_page(&ws, cx);
+    click(cx, "git-local");
+    menu(cx, "unstaged-a.txt", "Stash this file");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["status", "--porcelain"]).lines().map(|l| l.trim().to_string()).collect::<Vec<_>>(), ["M b.txt", "?? notes.log"], "only a.txt went");
+    assert!(git_out(&dir, &["stash", "list"]).contains("a.txt"));
+    menu(cx, "unstaged-notes.log", "Add to .gitignore");
+    settle(&ws, cx);
+    assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), "/notes.log\n");
+}
+
+#[gpui::test]
+fn checked_files_are_staged_or_stashed_together(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo 1 > a.txt && echo 1 > b.txt && echo 1 > c.txt && git add . && git commit -qm base && echo 2 > a.txt && echo 2 > b.txt && echo 2 > c.txt");
+    });
+    let dir = root(&ws, cx);
+    cx.run_until_parked();
+    show_git(&ws, cx);
+    settle(&ws, cx);
+    assert!(cx.debug_bounds("bulk-bar").is_none(), "nothing selected: no bar");
+    // As in Finder: a click picks one file, ⌘-click adds another.
+    click(cx, "change-row-a.txt");
+    assert!(cx.debug_bounds("bulk-bar").is_none(), "one file: no bar");
+    let p = at(cx, "change-row-b.txt");
+    cx.simulate_click(p, Modifiers::command());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("bulk-bar").is_some());
+    click(cx, "bulk-stage");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["diff", "--cached", "--name-only"]).trim(), "a.txt\nb.txt");
+    assert!(cx.debug_bounds("bulk-bar").is_none(), "done: the selection clears");
+
+    // ⇧-click: the range from the file picked to this one (the whole Staged group), then stashed.
+    click(cx, "change-row-a.txt");
+    let p = at(cx, "change-row-b.txt");
+    cx.simulate_click(p, Modifiers::shift());
+    cx.run_until_parked();
+    click(cx, "bulk-stash");
+    settle(&ws, cx);
+    assert!(git_out(&dir, &["stash", "list"]).contains("2 selected files"));
+    assert_eq!(git_out(&dir, &["status", "--porcelain"]).trim(), "M c.txt");
+}
+
+#[gpui::test]
+fn switching_over_local_changes_offers_to_stash_switch_and_reapply(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && git add . && git commit -qm one && git switch -qc other && echo o > a.txt && git commit -qam other && git switch -q main && echo mine > a.txt");
+    });
+    let dir = root(&ws, cx);
+    open_git_page(&ws, cx);
+    menu(cx, "ref-local-other", "Checkout other");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["branch", "--show-current"]), "main", "git refused");
+    click(cx, "dialog-button-Stash, Switch and Re-apply");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["branch", "--show-current"]), "other");
+    assert!(git_out(&dir, &["stash", "list"]).contains("Before switching to other"), "it clashes with other's a.txt, so it stays stashed");
+    assert!(flashed(&ws, cx).contains("didn't apply cleanly"), "{}", flashed(&ws, cx));
+}
+
+#[gpui::test]
+fn a_commits_picked_lines_are_split_from_its_menu_and_stacks_are_restacked(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo base > b.txt && git add . && git commit -qm base && printf 'one\\ntwo\\n' > f.txt && git add . && git commit -qm feature");
+        sh(dir, "git switch -qc low && echo l > l.txt && git add . && git commit -qm low && git switch -qc high && echo h > h.txt && git add . && git commit -qm high && git switch -q low && git commit -q --amend -m low2 && git switch -q main");
+    });
+    let dir = root(&ws, cx);
+    // The stack: high sits on low, which was amended since.
+    open_git_page(&ws, cx);
+    menu(cx, "ref-local-high", "Restack high onto low");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["rev-list", "--count", "low..high"]), "1", "{}", flashed(&ws, cx));
+    let _ = at(cx, "refs-group-reflog");
+    // A commit's diff in a tab, its first line picked: moved to a commit of its own.
+    let (sha, parent) = (git_out(&dir, &["rev-parse", "main"]), git_out(&dir, &["rev-parse", "main^"]));
+    let _ = parent;
+    let spec = DiffSpec { path: "f.txt".into(), old_path: None, left: Rev::Empty, right: Rev::Commit(sha.clone()), back: Some(crate::request::Back::Commit(sha)) };
+    ws.update_in(cx, |ws, w, cx| ws.handle_request(&Request::OpenDiff { spec, preview: false }, w, cx));
+    settle(&ws, cx);
+    let mid = at(cx, "diff-text-0-new");
+    let left = gpui::point(cx.debug_bounds("diff-text-0-new").unwrap().left() + gpui::px(1.), mid.y);
+    cx.simulate_mouse_down(left, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(left + gpui::point(gpui::px(20.), gpui::px(0.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(left + gpui::point(gpui::px(20.), gpui::px(0.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    menu(cx, "diff-text-0-new", "Move These Lines to a New Commit");
+    settle(&ws, cx);
+    assert_eq!(git_out(&dir, &["log", "--format=%s", "main"]).lines().collect::<Vec<_>>(), ["feature (2/2)", "feature (1/2)", "base"], "{}", flashed(&ws, cx));
+}
+
+#[gpui::test]
+fn views_come_back_to_the_tab_they_had(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && echo b > b.txt && git add . && git commit -qm one");
+    });
+    let dir = root(&ws, cx);
+    settle(&ws, cx);
+    let front = |cx: &mut VisualTestContext| {
+        settle(&ws, cx);
+        ws.read_with(cx, |ws, cx| (ws.side, ws.active.map(|ix| ws.tab_title(&ws.tabs[ix], cx).0).unwrap_or_default()))
+    };
+    for f in ["a.txt", "b.txt"] {
+        ws.update_in(cx, |ws, w, cx| ws.open_file(dir.join(f), None, false, w, cx));
+    }
+    cx.simulate_keystrokes("alt-cmd-5");
+    ws.update_in(cx, |ws, w, cx| ws.open_api(crate::api_view::ApiOpen::New { coll: None, folder: None, req: None }, w, cx));
+    let api = front(cx);
+    assert_eq!(api.0, Side::Api);
+    cx.simulate_keystrokes("alt-cmd-1");
+    assert_eq!(front(cx), (Side::Files, "b.txt".to_string()));
+    cx.simulate_keystrokes("alt-cmd-3");
+    let history = front(cx);
+    assert!(history.0 == Side::Git && history.1.starts_with("Git"), "{history:?}");
+    cx.simulate_keystrokes("alt-cmd-5");
+    assert_eq!(front(cx), api);
+    cx.simulate_keystrokes("alt-cmd-1");
+    assert_eq!(front(cx).1, "b.txt");
+    cx.simulate_keystrokes("alt-cmd-4");
+    assert_eq!(front(cx).0, Side::Databases);
+}

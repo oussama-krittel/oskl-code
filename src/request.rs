@@ -83,6 +83,9 @@ pub enum Request {
     OpenTerminal(PathBuf),
     /// A file in the app macOS uses for it (an HTML page: the browser).
     OpenDefault(PathBuf),
+    /// Split a commit by these lines (0-based, of the file as the commit left it): into two, or
+    /// (`remove`) take them out of it, back to the working tree.
+    SplitCommit { root: PathBuf, sha: String, path: String, rows: std::ops::Range<usize>, remove: bool },
     /// Compare in this repository: `other` (`git::WORK`: the files as they are now) with `base`
     /// (None: the branch picked last for it, else the default one).
     CompareIn { root: PathBuf, base: Option<String>, other: String },
