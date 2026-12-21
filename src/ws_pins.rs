@@ -324,7 +324,7 @@ impl Workspace {
     pub(super) fn render_pin_strip(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let pin = self.pin()?;
         Some(
-            div()
+            self.moves_window(div(), cx)
                 .flex()
                 .flex_none()
                 .items_center()

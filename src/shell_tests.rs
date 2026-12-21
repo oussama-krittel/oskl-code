@@ -311,3 +311,32 @@ fn window_color_is_picked_in_the_switcher_typed_as_hex_and_kept_with_the_project
     ws.update_in(cx, |ws, window, cx| ws.run_command("window-color off", window, cx));
     assert_eq!(ws.read_with(cx, |ws, _| ws.shell.color), None);
 }
+
+#[gpui::test]
+fn a_double_click_on_the_top_bar_is_the_windows_only_where_nothing_is_clicked(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    ws.update(cx, |ws, cx| {
+        ws.settings.nav_top = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let twice = |cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+        ws.update(cx, |ws, _| ws.shell.bar_doubled = false);
+        for n in 1..=2 {
+            cx.simulate_event(gpui::MouseDownEvent { position: at, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count: n, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { position: at, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count: n });
+        }
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| ws.shell.bar_doubled)
+    };
+    let (api, cmd) = (cx.debug_bounds("nav-api").unwrap(), cx.debug_bounds("title-cmd").unwrap());
+    let empty = gpui::point((api.right() + cmd.left()) / 2., api.center().y);
+    let project = cx.debug_bounds("title-project").unwrap();
+    if !project.contains(&empty) {
+        assert!(twice(cx, empty), "the empty part");
+    }
+    assert!(!twice(cx, cmd.center()), "the file finder");
+    assert!(!twice(cx, api.center()), "a view's tab");
+}

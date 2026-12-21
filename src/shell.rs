@@ -6,6 +6,14 @@ use super::*;
 
 /// The title bar's height, a little past the window buttons.
 pub(super) const TITLE_H: f32 = 30.;
+
+/// For what is clicked in a bar that moves the window: a double click on it is its own. (Dragged,
+/// it moves the window like the rest of the bar.)
+pub(super) fn own_double_click(ev: &MouseDownEvent, _: &mut Window, cx: &mut App) {
+    if ev.click_count > 1 {
+        cx.stop_propagation();
+    }
+}
 /// Below this width (interface pixels) the sidebar lies over the editor instead of beside it.
 const OVERLAY_W: f32 = 860.;
 /// Below this width side-by-side splits stack.
@@ -22,6 +30,10 @@ pub(super) struct Shell {
     /// The window is narrow enough for the sidebar to lie over the editor / for splits to stack.
     pub overlay: bool,
     pub stack: bool,
+    /// The mouse is down on a bar that moves the window, not moved yet.
+    bar_pressed: bool,
+    /// A double click just went to the window.
+    pub bar_doubled: bool,
     /// The project switcher is open.
     pub project_menu: bool,
     /// The bottom panel shows the problems instead of a command's output.
@@ -222,6 +234,25 @@ impl Workspace {
         self.settings.recent_folders.iter().filter(|f| f.is_dir() && !is_temp(f) && **f != current).cloned().collect()
     }
 
+    /// A bar along the window's top does what macOS's own does: dragged, it moves the window (to a
+    /// screen's edge to fill that part of it); clicked twice, what System Settings says a title
+    /// bar's double click does (zoom, fill, minimize or nothing).
+    pub(super) fn moves_window(&self, bar: Div, cx: &mut Context<Self>) -> Div {
+        bar.on_mouse_down(MouseButton::Left, cx.listener(|ws, ev: &MouseDownEvent, window, _| {
+            ws.shell.bar_pressed = ev.click_count == 1 && !window.is_fullscreen();
+            ws.shell.bar_doubled = ev.click_count == 2;
+            if ev.click_count == 2 && !window.is_fullscreen() {
+                window.titlebar_double_click();
+            }
+        }))
+        .on_mouse_up(MouseButton::Left, cx.listener(|ws, _, _, _| ws.shell.bar_pressed = false))
+        .on_mouse_move(cx.listener(|ws, ev: &MouseMoveEvent, window, _| {
+            if std::mem::take(&mut ws.shell.bar_pressed) && ev.dragging() {
+                window.start_window_move();
+            }
+        }))
+    }
+
     pub(super) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.shell.zen || self.pin().is_some() {
             return None;
@@ -241,6 +272,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
                 .tooltip(ui::tooltip(tip))
+                .on_mouse_down(MouseButton::Left, own_double_click)
                 .child(ui::small_icon(icon, if on { theme::accent() } else { theme::fg_muted() }))
         };
         let find_label = shortcut("FindFile", "⌘P");
@@ -248,7 +280,7 @@ impl Workspace {
             return Some(self.render_top_bar(window, name, compact, cx));
         }
         Some(
-            div()
+            self.moves_window(div(), cx)
                 .id("title-bar")
                 .debug_selector(|| "title-bar".into())
                 .flex()
@@ -317,6 +349,7 @@ impl Workspace {
                             .child(ui::small_icon("search", theme::fg_muted()).size(px(12.)))
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Go to file or command"))
                             .when(!compact, |d| d.child(kbd(find_label)))
+                            .on_mouse_down(MouseButton::Left, own_double_click)
                             .on_click(cx.listener(|ws, _, w, cx| ws.open_cmd(CmdMode::Files, "", w, cx))),
                     ),
                 )
@@ -373,7 +406,7 @@ impl Workspace {
         let divider = || div().flex_none().w(gpui::px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border());
         let docked = self.bar_over_main() && !self.settings.sidebar_right;
         let find_label = shortcut("FindFile", "⌘P");
-        div()
+        self.moves_window(div(), cx)
             .id("title-bar")
             .debug_selector(|| "title-bar".into())
             .relative()
@@ -449,7 +482,8 @@ impl Workspace {
                     .child(ui::small_icon("search", theme::fg_muted()).size(px(12.)))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Open file"))
                     .when(!compact, |d| d.child(kbd(find_label)))
-                    .on_click(cx.listener(|ws, _, w, cx| ws.open_cmd(CmdMode::Files, "", w, cx))),
+                    .on_mouse_down(MouseButton::Left, own_double_click)
+                            .on_click(cx.listener(|ws, _, w, cx| ws.open_cmd(CmdMode::Files, "", w, cx))),
             )
             .child(div().w(px(6.)))
             .child(button("tb-open", "folder", "Open Folder here (⌘O)", false).on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx))))

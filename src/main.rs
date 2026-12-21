@@ -39,6 +39,7 @@ mod md_export;
 mod md_links;
 mod md_write;
 mod merge_view;
+mod native_bar;
 mod office;
 mod pdf;
 mod pdf_text;
@@ -119,6 +120,8 @@ pub fn open_window_with(root: PathBuf, file: Option<PathBuf>, cx: &mut App) {
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.), px(9.))),
         }),
+        // The bar drawn at the top moves the window and takes the double click (`moves_window`).
+        app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(600.), px(400.))),
         focus: true,
         show: true,

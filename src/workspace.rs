@@ -724,6 +724,7 @@ pub struct Workspace {
     /// This window's display, size and full-screen state, saved with the session.
     place: Option<crate::session::WindowPlace>,
     window_handle: AnyWindowHandle,
+    native_bar_task: Option<Task<()>>,
     tool_task: Option<Task<()>>,
     format_save_task: Option<Task<()>>,
     watch_task: Option<Task<()>>,
@@ -902,6 +903,7 @@ impl Workspace {
             graph_scopes: Vec::new(),
             place: Some(window_place(window, cx)),
             window_handle: window.window_handle(),
+            native_bar_task: None,
             tool_task: None,
             format_save_task: None,
             watch_task: None,
@@ -977,7 +979,11 @@ impl Workspace {
         }
         // Full screen on or off: the window buttons come or go, and what's beside them makes room
         // (or takes it back) at once, not on the next click.
-        ws.extra_subs.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        ws.extra_subs.push(cx.observe_window_bounds(window, |ws, _, cx| {
+            ws.clear_native_bar(cx);
+            cx.notify();
+        }));
+        ws.extra_subs.push(cx.observe_window_activation(window, |ws, _, cx| ws.clear_native_bar(cx)));
         // What had the keyboard left the screen (a view that isn't shown in this space, a closed
         // box): the window takes it, so shortcuts go on working without a click.
         ws.extra_subs.push(cx.on_focus_lost(window, |ws, window, cx| window.focus(&ws.focus, cx)));
@@ -4201,6 +4207,17 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
+    /// Once the window has settled (going in and out of full screen takes a moment).
+    fn clear_native_bar(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        self.native_bar_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(900)).await;
+            this.update(cx, |_, _| crate::native_bar::clear()).ok();
+        }));
+    }
+
     fn on_focus_sidebar(&mut self, _: &FocusSidebar, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_sidebar(window, cx);
     }
@@ -6533,6 +6550,7 @@ impl Workspace {
     /// the space's color and its name written downwards.
     fn render_space_rail(&self, right: bool, outer: bool, top: f32, cx: &mut Context<Self>) -> AnyElement {
         let open = self.rail_open;
+        let under_bar = top > 0. && self.side_visible;
         let marks = div().flex().flex_col().items_center().gap(px(5.)).pt(px(38.)).children(self.spaces.iter().enumerate().map(|(i, sp)| {
             let on = i == self.space;
             div()
@@ -6754,8 +6772,10 @@ impl Workspace {
             .flex_col()
             .items_center()
             .bg(theme::bg_side())
-            .when(!right, |d| d.border_r_1())
-            .when(right, |d| d.border_l_1())
+            // Beside the bar along the window's top, its edge stops under that bar.
+            .when(!under_bar && !right, |d| d.border_r_1())
+            .when(!under_bar && right, |d| d.border_l_1())
+            .when(under_bar, |d| d.child(edge_under_bar(right)))
             .border_color(theme::border())
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover()))
@@ -6766,7 +6786,7 @@ impl Workspace {
             }))
             .child(marks)
             // Beside the sidebar's top strip, in its color.
-            .when(top > 0. && self.side_visible && self.shell.color.is_some(), |d| d.child(div().absolute().top_0().left_0().w_full().h(px(crate::workspace::shell::TITLE_H)).bg(self.chrome_bg()).border_b_1().border_color(self.chrome_border())))
+            .when(under_bar, |d| d.child(div().absolute().top_0().left_0().w_full().h(px(crate::workspace::shell::TITLE_H)).bg(self.chrome_bg()).border_b_1().border_color(self.chrome_border())))
             .child(toggle)
             .children(panel)
             .into_any_element()
@@ -6973,8 +6993,9 @@ impl Workspace {
         let header = div()
             .id(SharedString::from(format!("pane-header-{id}")))
             .on_click(cx.listener(move |ws, ev: &ClickEvent, _, cx| {
-                // Double-click a pane's title bar to maximize / restore it.
-                if ev.click_count() == 2 {
+                // Double-click a pane's title bar to maximize / restore it (unless it stands in for
+                // the window's own).
+                if ev.click_count() == 2 && !std::mem::take(&mut ws.shell.bar_doubled) {
                     ws.set_focused_pane(id);
                     ws.zoomed = !ws.zoomed;
                     cx.notify();
@@ -7107,7 +7128,12 @@ impl Workspace {
                     )
                 })),
             )
-            .child(div().flex_1().min_w(px(4.)))
+            .child({
+                // With no title bar (zen, a pinned space), the free part of the top panes' bars is it.
+                let top = (self.shell.zen || self.pin().is_some()) && self.pane_bounds.borrow().get(&id).is_some_and(|b| b.top() < px(shell::TITLE_H / 2.));
+                let free = div().flex_1().min_w(px(4.)).h_full();
+                if top { self.moves_window(free, cx) } else { free }
+            })
             .when(count > 1 && roomy, |d| {
                 d.child(glyph("prev", "chevron-left", "Previous file in pane (⌃⇧Tab)").on_click(cx.listener(move |ws, _, w, cx| {
                     ws.set_focused_pane(id);
@@ -8120,6 +8146,12 @@ impl Focusable for Workspace {
     }
 }
 
+/// The line at a side strip's edge (its left one, or the right), from under the window's top bar
+/// down: the bar goes over it in one piece.
+fn edge_under_bar(left: bool) -> Div {
+    div().absolute().top(px(shell::TITLE_H)).bottom_0().w(gpui::px(1.)).when(left, |d| d.left_0()).when(!left, |d| d.right_0()).bg(theme::border())
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.ask.is_none() && let Some(ask) = self.pending_ask.take() {
@@ -8212,7 +8244,8 @@ impl Render for Workspace {
                 .min_w_0()
                 .overflow_hidden()
                 .px(px(5.))
-                .when(!right, |d| d.border_r_1())
+                .when(!right && !self.bar_over_main(), |d| d.border_r_1())
+                .when(!right && self.bar_over_main(), |d| d.relative().child(edge_under_bar(false)))
                 .when(right, |d| d.border_l_1())
                 .border_color(theme::border())
                 .text_size(px(11.))
@@ -8222,7 +8255,7 @@ impl Render for Workspace {
             // buttons and the sidebar's button on its first strip.
             let lights = (self.bar_over_main() && !right).then(|| {
                 let name = if self.has_project { self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { "No folder".into() };
-                div()
+                self.moves_window(div(), cx)
                     .flex()
                     .flex_none()
                     .items_center()
@@ -8278,6 +8311,7 @@ impl Render for Workspace {
                             .cursor_pointer()
                             .hover(|s| s.bg(theme::hover()))
                             .tooltip(ui::tooltip("Show or hide the sidebar (⌘B)"))
+                            .on_mouse_down(MouseButton::Left, shell::own_double_click)
                             .on_click(cx.listener(|ws, _, w, cx| ws.toggle_sidebar(&ToggleSidebar, w, cx)))
                             .child(ui::small_icon("sidebar", theme::accent())),
                     )
@@ -12867,4 +12901,3 @@ fn window_place(window: &Window, cx: &App) -> crate::session::WindowPlace {
     let display = window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.to_string());
     crate::session::WindowPlace::new(window.window_bounds(), display)
 }
-
