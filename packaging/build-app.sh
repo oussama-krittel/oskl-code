@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Builds "OSKL Code.app" and installs it to /Applications (or $1).
 # Usage: packaging/build-app.sh [install-dir]
+# PROFILE=local skips LTO and rebuilds only what changed: much faster, for installs while working.
 # OSKL_UNIVERSAL=1 builds one binary for Apple Silicon and Intel (what the release workflow ships).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,6 +12,7 @@ BIN_NAME="oskl-code"
 DEST="${1:-/Applications}"
 BUILD="target/app"
 APP="$BUILD/$APP_NAME.app"
+PROFILE="${PROFILE:-release}"
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
 
 if [[ -n "${OSKL_UNIVERSAL:-}" ]]; then
@@ -23,14 +25,14 @@ if [[ -n "${OSKL_UNIVERSAL:-}" ]]; then
     target/aarch64-apple-darwin/release/oskl target/x86_64-apple-darwin/release/oskl
   BIN_PATH="target/universal/oskl"
 else
-  echo "→ building release binary"
-  cargo build --release
-  BIN_PATH="target/release/oskl"
+  echo "→ building ($PROFILE profile)"
+  cargo build --profile "$PROFILE" --bin oskl
+  BIN_PATH="target/$PROFILE/oskl"
 fi
 
 echo "→ rendering icon"
 rm -rf "$BUILD/icon" "$BUILD/AppIcon.iconset"
-cargo run -q --release --example render_icon -- "$BUILD/icon"
+cargo run -q --profile "$PROFILE" --example render_icon -- "$BUILD/icon"
 cp "$BUILD/icon/wordmark.png" packaging/wordmark.png
 ICONSET="$BUILD/AppIcon.iconset"
 mkdir -p "$ICONSET"

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-actions!(diff_view, [NextRow, PrevRow, NextHunk, PrevHunk, ToggleBlame, ToggleInline, OpenFile, CopyRow, SelectAllNew, Top, Bottom, PageDownRows, PageUpRows]);
+actions!(diff_view, [NextRow, PrevRow, NextHunk, PrevHunk, ToggleBlame, ToggleInline, ToggleSpaces, OpenFile, CopyRow, SelectAllNew, Top, Bottom, PageDownRows, PageUpRows]);
 
 pub fn bind_keys() {
     // Not while typing a comment on a line: n, p, b and v are letters there.
@@ -31,6 +31,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("shift-f7", PrevHunk, c),
         crate::keybindings::kb("b", ToggleBlame, c),
         crate::keybindings::kb("v", ToggleInline, c),
+        crate::keybindings::kb("w", ToggleSpaces, c),
         crate::keybindings::kb("enter", OpenFile, c),
         crate::keybindings::kb("o", OpenFile, c),
         crate::keybindings::kb("cmd-c", CopyRow, c),
@@ -61,6 +62,18 @@ struct Row {
     l_hl: Vec<Range<usize>>,
     r_hl: Vec<Range<usize>>,
     hidden: usize,
+}
+
+/// Diffs ignore spaces: the last choice, for the diffs opened next (not kept over a restart, so
+/// a change is never hidden without someone having asked today).
+static IGNORE_SPACES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn ignoring_spaces() -> bool {
+    IGNORE_SPACES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_ignoring_spaces(on: bool) {
+    IGNORE_SPACES.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 type BlameLines = Vec<Option<Arc<BlameCommit>>>;
@@ -115,6 +128,8 @@ pub struct DiffView {
     pub review: Option<bool>,
     /// Comments on the new side only (a part of a pull request's changes).
     pub new_side_only: bool,
+    /// Lines that differ only in spaces count as the same.
+    ignore_spaces: bool,
     /// The file's history button (off in a pull request, where it has no place).
     pub history: bool,
     /// What shows under a row: (old line, new line), 1-based, as the row shows them.
@@ -174,6 +189,7 @@ impl DiffView {
             commentable: false,
             review: None,
             new_side_only: false,
+            ignore_spaces: ignoring_spaces(),
             history,
             annotate: None,
             marked: None,
@@ -235,6 +251,7 @@ impl DiffView {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let spec = self.spec.clone();
+        let spaces = self.ignore_spaces;
         let load = cx.background_executor().spawn(async move {
             let left_path = spec.old_path.clone().unwrap_or(spec.path.clone());
             let left = git::read_rev(&root, &spec.left, &left_path);
@@ -242,11 +259,11 @@ impl DiffView {
             let read = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                (&left, &right).hash(&mut h);
+                (&left, &right, spaces).hash(&mut h);
                 h.finish()
             };
             (read, match (left, right) {
-                (Some(l), Some(r)) => Ok(prepare(&l, &r, &spec.path)),
+                (Some(l), Some(r)) => Ok(prepare(&l, &r, &spec.path, spaces)),
                 _ => Err("Binary file or missing revision — nothing to show.".to_string()),
             })
         });
@@ -264,7 +281,6 @@ impl DiffView {
                 }
                 match result {
                     Ok(data) => {
-                        let first_hunk = data.side.iter().position(|r| r.kind != Kind::Equal);
                         let top = view.list.logical_scroll_top();
                         view.data = Some(Arc::new(data));
                         if again {
@@ -274,8 +290,9 @@ impl DiffView {
                         view.error = None;
                         view.collect_hits();
                         if view.selected.is_none()
-                            && let Some(ix) = first_hunk
+                            && let Some(ix) = view.find_hits.first().map(|h| h.0).or_else(|| view.hunk_starts().first().copied())
                         {
+                            view.find_current = (!view.find_hits.is_empty()).then_some(0);
                             view.selected = Some(ix);
                             view.sync_list();
                             view.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(5), offset_in_item: gpui::px(0.) });
@@ -468,18 +485,39 @@ impl DiffView {
             .collect()
     }
 
+    /// Which change the selected row is at (1-based; 0 before the first) and how many there are.
+    pub fn hunk_position(&self) -> (usize, usize) {
+        let starts = self.hunk_starts();
+        (self.selected.map_or(0, |s| starts.partition_point(|&h| h <= s)), starts.len())
+    }
+
+    /// Selects a change and scrolls it up with a few lines of context above it.
+    fn go_to_hunk(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.select(ix, cx);
+        self.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(5), offset_in_item: gpui::px(0.) });
+    }
+
+    /// The button or `w`: lines that differ only in spaces count as the same, or not.
+    fn toggle_spaces(&mut self, _: &ToggleSpaces, _: &mut Window, cx: &mut Context<Self>) {
+        self.ignore_spaces = !self.ignore_spaces;
+        set_ignoring_spaces(self.ignore_spaces);
+        self.selected = None;
+        self.reload(cx);
+        cx.notify();
+    }
+
     fn next_hunk(&mut self, _: &NextHunk, _: &mut Window, cx: &mut Context<Self>) {
         let cur = self.selected.unwrap_or(0);
         let hunks = self.hunk_starts();
         if let Some(&h) = hunks.iter().find(|&&h| h > cur).or(hunks.first()) {
-            self.select(h, cx);
+            self.go_to_hunk(h, cx);
         }
     }
     fn prev_hunk(&mut self, _: &PrevHunk, _: &mut Window, cx: &mut Context<Self>) {
         let cur = self.selected.unwrap_or(0);
         let hunks = self.hunk_starts();
         if let Some(&h) = hunks.iter().rev().find(|&&h| h < cur).or(hunks.last()) {
-            self.select(h, cx);
+            self.go_to_hunk(h, cx);
         }
     }
 
@@ -595,6 +633,7 @@ impl DiffView {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let added = self.data.as_ref().map(|d| d.side.iter().filter(|r| r.r.is_some() && r.kind != Kind::Equal).count()).unwrap_or(0);
         let removed = self.data.as_ref().map(|d| d.side.iter().filter(|r| r.l.is_some() && r.kind != Kind::Equal).count()).unwrap_or(0);
+        let (at, changes) = self.hunk_position();
         div()
             .flex()
             .flex_none()
@@ -625,10 +664,10 @@ impl DiffView {
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::hover()))
                         .tooltip(ui::tooltip(tip))
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |v, _, _, cx| {
                             cx.emit(match &back {
                                 Back::Commit(sha) => Request::OpenCommit(sha.clone()),
-                                Back::Compare(base, other) => Request::Compare { base: Some(base.clone()), other: other.clone() },
+                                Back::Compare(base, other) => Request::CompareIn { root: v.root.clone(), base: Some(base.clone()), other: other.clone() },
                             })
                         }))
                         .child(ui::small_icon("chevron-left", theme::accent()).size(px(12.)))
@@ -653,8 +692,9 @@ impl DiffView {
             .when(self.is_staged_diff(), |d| {
                 d.child(ui::icon_button("unstage-hunk", "minus").debug_selector(|| "unstage-hunk".into()).tooltip(ui::tooltip("Unstage the selected change")).on_click(cx.listener(|v, _, _, cx| v.unstage_part(cx))))
             })
-            .child(ui::icon_button("prev-hunk", "arrow-up").on_click(cx.listener(|v, _, w, cx| v.prev_hunk(&PrevHunk, w, cx))))
-            .child(ui::icon_button("next-hunk", "arrow-down").on_click(cx.listener(|v, _, w, cx| v.next_hunk(&NextHunk, w, cx))))
+            .child(ui::icon_button("prev-hunk", "arrow-up").debug_selector(|| "prev-hunk".into()).tooltip(ui::tooltip("Previous change (P)")).on_click(cx.listener(|v, _, w, cx| v.prev_hunk(&PrevHunk, w, cx))))
+            .child(ui::icon_button("next-hunk", "arrow-down").debug_selector(|| "next-hunk".into()).tooltip(ui::tooltip("Next change (N)")).on_click(cx.listener(|v, _, w, cx| v.next_hunk(&NextHunk, w, cx))))
+            .when(changes > 0, |d| d.child(ui::count(format!("{at} / {changes}")).debug_selector(|| "diff-position".into()).min_w(px(30.)).text_center()))
             .child(
                 ui::icon_button("toggle-changes-only", if self.changes_only { "unfold-changes" } else { "fold-changes" })
                     .debug_selector(|| "toggle-changes-only".into())
@@ -670,6 +710,13 @@ impl DiffView {
                         .on_click(cx.listener(|v, _, w, cx| v.toggle_inline(&ToggleInline, w, cx))),
                 )
             })
+            .child(
+                ui::icon_button("toggle-spaces", "space")
+                    .debug_selector(|| "toggle-spaces".into())
+                    .tooltip(ui::tooltip(if self.ignore_spaces { "Show changes in spaces too (W)" } else { "Ignore changes in spaces (W)" }))
+                    .when(self.ignore_spaces, |b| b.bg(theme::selected()))
+                    .on_click(cx.listener(|v, _, w, cx| v.toggle_spaces(&ToggleSpaces, w, cx))),
+            )
             .child(
                 ui::icon_button("toggle-blame", "blame")
                     .tooltip(ui::tooltip("Blame: who wrote each line, on both sides (B)"))
@@ -721,8 +768,8 @@ fn blame_side(root: &std::path::Path, rev: &Rev, path: &str) -> Option<BlameLine
 
 /// The diff of two versions, with `.env` values hidden (the diff itself is computed on the real
 /// text) and syntax colours for both sides.
-fn prepare(left: &str, right: &str, path: &str) -> Loaded {
-    let mut d = compute(left, right);
+fn prepare(left: &str, right: &str, path: &str, ignore_spaces: bool) -> Loaded {
+    let mut d = compute(left, right, ignore_spaces);
     let path = std::path::Path::new(path);
     if crate::secrets::is_env_path(path) {
         for line in d.left.iter_mut().chain(d.right.iter_mut()) {
@@ -736,10 +783,18 @@ fn prepare(left: &str, right: &str, path: &str) -> Loaded {
     d
 }
 
-fn compute(left: &str, right: &str) -> Loaded {
+/// `s` with every space and tab taken out but its line breaks kept: the same lines, for `git diff -w`.
+pub fn without_spaces(s: &str) -> String {
+    s.chars().filter(|c| *c == '\n' || !c.is_whitespace()).collect()
+}
+
+fn compute(left: &str, right: &str, ignore_spaces: bool) -> Loaded {
     let left_lines: Vec<String> = left.split('\n').map(String::from).collect();
     let right_lines: Vec<String> = right.split('\n').map(String::from).collect();
-    let diff = TextDiff::configure().timeout(Duration::from_secs(2)).diff_lines(left, right);
+    // Ignoring spaces: the same lines, each with its spaces taken out.
+    let bare = |s: &str| if ignore_spaces { without_spaces(s) } else { s.to_string() };
+    let (l, r) = (bare(left), bare(right));
+    let diff = TextDiff::configure().timeout(Duration::from_secs(2)).diff_lines(&*l, &*r);
     let mut side = Vec::new();
     let mut inline = Vec::new();
     let row = |kind, l, r| Row { kind, l, r, l_hl: Vec::new(), r_hl: Vec::new(), hidden: 0 };
@@ -1188,6 +1243,7 @@ impl Render for DiffView {
             .on_action(cx.listener(Self::prev_hunk))
             .on_action(cx.listener(Self::on_toggle_blame))
             .on_action(cx.listener(Self::toggle_inline))
+            .on_action(cx.listener(Self::toggle_spaces))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::copy_row))
             .on_action(cx.listener(Self::select_all_new))
@@ -1260,7 +1316,7 @@ mod tests {
     fn only_lines_near_a_change_take_comments_and_far_changes_are_apart() {
         let old: String = (1..=30).map(|i| format!("line {i}\n")).collect();
         let new = old.replace("line 10\n", "ten\n").replace("line 25\n", "twenty-five\n");
-        let d = prepare(&old, &new, "a.txt");
+        let d = prepare(&old, &new, "a.txt", false);
         let ids = super::hunk_ids(&d.side);
         let at = |line: usize| ids[d.side.iter().position(|r| r.r == Some(line - 1)).unwrap()];
         assert_eq!(at(1), 0, "far from any change");
@@ -1271,11 +1327,19 @@ mod tests {
 
     #[test]
     fn both_sides_get_syntax_colours() {
-        let d = prepare("fn a() {}\n", "fn a() {}\nlet x = \"hi\";\n", "src/main.rs");
+        let d = prepare("fn a() {}\n", "fn a() {}\nlet x = \"hi\";\n", "src/main.rs", false);
         let (l, r) = (d.left_syn.expect("left coloured"), d.right_syn.expect("right coloured"));
         assert!(!l[0].is_empty() && !r[1].is_empty(), "keywords and strings get spans");
-        assert!(prepare("a\n", "b\n", "notes.unknownext").right_syn.is_none());
-        let env = prepare("KEY=old\n", "KEY=new\n", ".env");
+        assert!(prepare("a\n", "b\n", "notes.unknownext", false).right_syn.is_none());
+        let env = prepare("KEY=old\n", "KEY=new\n", ".env", false);
         assert_eq!(env.right[0], "KEY=***", "env values stay hidden");
+    }
+
+    #[test]
+    fn ignoring_spaces_leaves_only_the_other_changes() {
+        let (old, new) = ("if a {\nb\n}\nlast\n", "if a {\n    b\n}\nend\n");
+        let changed = |on| prepare(old, new, "a.txt", on).side.iter().filter(|r| r.kind != super::Kind::Equal).count();
+        assert_eq!((changed(false), changed(true)), (2, 1));
+        assert_eq!(prepare(old, new, "a.txt", true).right[1], "    b", "the real text shows");
     }
 }

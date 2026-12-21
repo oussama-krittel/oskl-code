@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod compare;
+pub use compare::base_for_work;
+
 /// Files shown as a folder tree instead of a flat list (remembered for every commit page).
 static AS_TREE: AtomicBool = AtomicBool::new(false);
 
@@ -66,7 +69,7 @@ pub(crate) fn file_rows(files: &[git::Change], tree: bool, collapsed: &HashSet<S
     rows
 }
 
-actions!(commit_view, [Next, Prev, OpenSelected, CopySha]);
+actions!(commit_view, [Next, Prev, OpenSelected, CopySha, ToggleReviewed]);
 
 pub fn bind_keys() {
     // Not while typing a pull request's title or description: o and y are letters there.
@@ -79,13 +82,14 @@ pub fn bind_keys() {
         crate::keybindings::kb("enter", OpenSelected, c),
         crate::keybindings::kb("o", OpenSelected, c),
         crate::keybindings::kb("y", CopySha, c),
+        crate::keybindings::kb("v", ToggleReviewed, c),
         crate::keybindings::kb("cmd-c", CopySha, c),
     ]);
 }
 
 pub struct CommitView {
     focus: FocusHandle,
-    root: PathBuf,
+    pub root: PathBuf,
     pub sha: String,
     details: Option<CommitDetails>,
     error: Option<String>,
@@ -103,6 +107,8 @@ pub struct CommitView {
     pushing: Option<String>,
     /// The open branch picker: true for the base side.
     picker: Option<bool>,
+    /// Comparing branches: the files beside the diff of the one picked, and what's picked.
+    pub side: compare::Side,
     /// Collapsed folders of the tree view.
     collapsed: HashSet<String>,
     /// Shown beside the history in the Git tab: a smaller title and less padding.
@@ -168,6 +174,7 @@ impl CommitView {
             pr_branches: Vec::new(),
             pushing: None,
             picker: None,
+            side: compare::Side::new(cx),
             collapsed: HashSet::new(),
             compact: false,
             create: None,
@@ -400,7 +407,7 @@ impl CommitView {
     }
 
     fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.create.as_ref().is_some_and(|f| [&f.title, &f.body].into_iter().any(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx)))
+        self.create.iter().flat_map(|f| [&f.title, &f.body]).chain(self.side.inputs()).any(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
     }
 
     /// What `other` changed since it split from `base` (like comparing branches on GitHub).
@@ -410,55 +417,14 @@ impl CommitView {
         view
     }
 
-    /// Compares another pair of branches in this page.
-    pub fn set_compare(&mut self, base: String, other: String, cx: &mut Context<Self>) {
-        self.sha = compare_key(&base, &other);
-        self.compare = Some((base.clone(), other.clone()));
-        self.picker = None;
-        self.error = None;
-        self.selected = 0;
-        let r = self.root.clone();
-        let pr = self.create.is_some();
-        let load = cx.background_executor().spawn(async move {
-            // A pull request: the base as origin has it, the branch as it is here.
-            let (b, o) = if pr { git::gh::pr_refs(&r, &base, &other) } else { (base.clone(), other.clone()) };
-            let result = if other.is_empty() { None } else { Some(git::compare(&r, &b, &o)) };
-            (result, git::branches(&r), if pr { git::gh::pr_branches(&r) } else { Vec::new() })
-        });
-        self._task = cx.spawn(async move |this, cx| {
-            let (result, branches, pr_branches) = load.await;
-            this.update(cx, |view, cx| {
-                view.branches = branches;
-                view.pr_branches = pr_branches;
-                let Some(result) = result else {
-                    // Nothing picked to compare yet.
-                    view.details = None;
-                    view.ahead_behind = None;
-                    return cx.notify();
-                };
-                view.suggest_pr_text(cx);
-                match result {
-                    Ok(c) => {
-                        view.details = Some(c.details);
-                        view.ahead_behind = Some((c.ahead, c.behind));
-                    }
-                    Err(e) => {
-                        view.details = None;
-                        view.error = Some(e.to_string());
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        cx.notify();
-    }
-
     pub fn title(&self) -> String {
         if let (Some(_), Some((_, b))) = (&self.create, &self.compare) {
             return if b.is_empty() { "New pull request".into() } else { format!("New pull request: {b}") };
         }
         if let Some((a, b)) = &self.compare {
+            if b == git::WORK {
+                return format!("My changes ↔ {a}");
+            }
             return format!("{a} ↔ {b}");
         }
         match &self.details {
@@ -471,31 +437,46 @@ impl CommitView {
         self.focus.clone()
     }
 
-    fn open(&self, ix: usize, preview: bool, cx: &mut Context<Self>) {
-        let Some(d) = &self.details else { return };
-        let Some(file) = d.files.get(ix) else { return };
+    /// File `ix`'s diff: against the commit's parent (or, comparing, the split point).
+    fn spec(&self, ix: usize) -> Option<DiffSpec> {
+        let d = self.details.as_ref()?;
+        let file = d.files.get(ix)?;
         let left = match (d.parents.first(), file.status) {
             (_, FileStatus::Added) | (None, _) => Rev::Empty,
             (Some(p), _) => Rev::Commit(p.clone()),
         };
-        let right = if file.status == FileStatus::Deleted { Rev::Empty } else { Rev::Commit(d.sha.clone()) };
-        cx.emit(Request::OpenDiff {
-            spec: DiffSpec {
-                path: file.path.clone(),
-                old_path: file.orig_path.clone(),
-                left,
-                right,
-                back: Some(match &self.compare {
-                    Some((base, other)) => Back::Compare(base.clone(), other.clone()),
-                    None => Back::Commit(d.sha.clone()),
-                }),
-            },
-            preview,
-        });
+        let right = match file.status {
+            FileStatus::Deleted => Rev::Empty,
+            _ if d.sha == git::WORK => Rev::Working,
+            _ => Rev::Commit(d.sha.clone()),
+        };
+        Some(DiffSpec {
+            path: file.path.clone(),
+            old_path: file.orig_path.clone(),
+            left,
+            right,
+            back: Some(match &self.compare {
+                Some((base, other)) => Back::Compare(base.clone(), other.clone()),
+                None => Back::Commit(d.sha.clone()),
+            }),
+        })
+    }
+
+    /// In a tab of its own.
+    fn open(&self, ix: usize, preview: bool, cx: &mut Context<Self>) {
+        if let Some(spec) = self.spec(ix) {
+            cx.emit(Request::OpenDiff { spec, preview });
+        }
     }
 
     fn rows(&self) -> Vec<FileRow> {
-        self.details.as_ref().map(|d| file_rows(&d.files, AS_TREE.load(Ordering::Relaxed), &self.collapsed)).unwrap_or_default()
+        let Some(d) = &self.details else { return Vec::new() };
+        let tree = AS_TREE.load(Ordering::Relaxed);
+        match &self.side.found {
+            // Searching: the files found, in their folders, folded or not.
+            Some(found) => compare::found_rows(file_rows(&d.files, tree, &HashSet::new()), |ix| found.contains_key(&ix)),
+            None => file_rows(&d.files, tree, &self.collapsed),
+        }
     }
 
     /// Moves through the files in the order they're shown (folded ones skipped).
@@ -505,7 +486,12 @@ impl CommitView {
             return;
         }
         let at = shown.iter().position(|ix| *ix == self.selected).unwrap_or(0) as isize;
-        self.selected = shown[(at + by).clamp(0, shown.len() as isize - 1) as usize];
+        let to = shown[(at + by).clamp(0, shown.len() as isize - 1) as usize];
+        if to != self.selected && self.split() {
+            self.show(to, cx);
+        }
+        self.selected = to;
+        self.keep_in_view();
         cx.notify();
     }
 
@@ -526,196 +512,6 @@ impl CommitView {
 }
 
 impl CommitView {
-    /// `base ← compared` pickers, a swap button, and how far apart the branches are.
-    fn render_compare_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (base, other) = self.compare.clone().unwrap_or_default();
-        let counts = self.ahead_behind.map(|(ahead, behind)| {
-            let commits = |n: usize| if n == 1 { "1 commit".to_string() } else { format!("{n} commits") };
-            let text = match (ahead, behind) {
-                (0, 0) => format!("{other} and {base} point at the same history"),
-                (a, 0) => format!("{other} is {} ahead of {base}", commits(a)),
-                (0, b) => format!("{other} is {} behind {base}", commits(b)),
-                (a, b) => format!("{other} is {} ahead and {} behind {base}", commits(a), commits(b)),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(div().text_color(theme::git_added()).child(format!("↑{ahead}")))
-                .child(div().text_color(theme::git_deleted()).child(format!("↓{behind}")))
-                .child(div().text_color(theme::fg_dim()).child(text))
-        });
-        let (b1, b2) = (base.clone(), other.clone());
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(div().text_color(theme::fg_muted()).child("base"))
-                    .child(self.branch_chip(true, &base, cx))
-                    .child(div().text_color(theme::fg_muted()).child("←"))
-                    .child(div().text_color(theme::fg_muted()).child("compare"))
-                    .child(self.branch_chip(false, &other, cx))
-                    .child(
-                        div()
-                            .id("compare-swap")
-                            .debug_selector(|| "compare-swap".into())
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .px(px(8.))
-                            .h(px(24.))
-                            .rounded(px(4.))
-                            .text_color(theme::accent())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::hover()))
-                            .tooltip(ui::tooltip("Swap base and compare"))
-                            .on_click(cx.listener(move |v, _, _, cx| v.set_compare(b2.clone(), b1.clone(), cx)))
-                            .child("⇄ Swap"),
-                    ),
-            )
-            .children(counts)
-            .children(self.render_unpushed(cx))
-    }
-
-    fn branch_chip(&self, base_side: bool, name: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.picker == Some(base_side);
-        let id = if base_side { "compare-base" } else { "compare-other" };
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .h(px(24.))
-                    .rounded(px(4.))
-                    .bg(theme::bg_input())
-                    .border_1()
-                    .border_color(if open { theme::focus_border() } else { theme::border_input() })
-                    .font_family(theme::MONO_FONT)
-                    .text_color(theme::fg_bright())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::hover()))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.picker = if open { None } else { Some(base_side) };
-                        cx.notify();
-                    }))
-                    .child(ui::small_icon("git", theme::fg_dim()))
-                    .child(if name.is_empty() { "choose a branch".to_string() } else { name.to_string() })
-                    .child(ui::small_icon("chevron-down", theme::fg_dim())),
-            )
-            .when(open, |d| d.child(deferred(anchored().snap_to_window().child(self.render_picker(base_side, cx))).with_priority(2)))
-    }
-
-    fn render_picker(&self, base_side: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (base, other) = self.compare.clone().unwrap_or_default();
-        let current = if base_side { &base } else { &other };
-        div()
-            .id("compare-picker")
-            .occlude()
-            .mt(px(4.))
-            .min_w(px(220.))
-            .max_h(px(360.))
-            .py(px(4.))
-            .bg(theme::bg_popup())
-            .border_1()
-            .border_color(theme::border_input())
-            .rounded(px(6.))
-            .shadow_lg()
-            .overflow_y_scroll()
-            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
-                v.picker = None;
-                cx.notify();
-            }))
-            .when(self.create.is_some(), |d| {
-                // A pull request goes between branches on origin: the base is one, the branch
-                // compared one (or one only here, pushed on Create); never both the same.
-                let skip = if base_side { other.clone() } else { base.clone() };
-                d.children(self.pr_branches.iter().filter(|b| b.name != skip && (b.on_remote || !base_side)).enumerate().map(|(ix, b)| {
-                    let active = &b.name == current;
-                    let pick = b.name.clone();
-                    let (base, other) = (base.clone(), other.clone());
-                    let note = if !b.on_remote {
-                        Some("not on GitHub yet".to_string())
-                    } else if b.unpushed > 0 {
-                        Some(format!("{} {} behind", b.unpushed, if b.unpushed == 1 { "commit" } else { "commits" }))
-                    } else {
-                        None
-                    };
-                    let name = b.name.clone();
-                    div()
-                        .id(("pr-branch", ix))
-                        .debug_selector(move || format!("compare-branch-{name}"))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .py(px(4.))
-                        .px(px(8.))
-                        .mx(px(4.))
-                        .rounded(px(3.))
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(theme::selected()))
-                        .hover(|s| s.bg(theme::selected_focused()))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            if base_side {
-                                v.set_compare(pick.clone(), other.clone(), cx);
-                            } else {
-                                v.set_compare(base.clone(), pick.clone(), cx);
-                            }
-                        }))
-                        .child(div().w(px(10.)).text_color(theme::frame_focused()).child(if active { "●" } else { "" }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(div().font_family(theme::MONO_FONT).child(b.name.clone()))
-                                .children(note.map(|n| div().text_size(px(10.5)).text_color(theme::git_modified()).child(n))),
-                        )
-                }))
-            })
-            .when(self.create.is_none(), |d| d.children(self.branches.iter().enumerate().map(|(ix, b)| {
-                let active = b == current;
-                let pick = b.clone();
-                let (base, other) = (base.clone(), other.clone());
-                div()
-                    .id(("compare-branch", ix))
-                    .debug_selector({
-                        let b = b.clone();
-                        move || format!("compare-branch-{b}")
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .mx(px(4.))
-                    .rounded(px(3.))
-                    .font_family(theme::MONO_FONT)
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(theme::selected()))
-                    .hover(|s| s.bg(theme::selected_focused()))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if base_side {
-                            v.set_compare(pick.clone(), other.clone(), cx);
-                        } else {
-                            v.set_compare(base.clone(), pick.clone(), cx);
-                        }
-                    }))
-                    .child(div().w(px(10.)).text_color(theme::frame_focused()).child(if active { "●" } else { "" }))
-                    .child(b.clone())
-            })))
-    }
-
     /// Pushes `branch` from the form (origin is behind it, or doesn't have it), then reads the
     /// branches again.
     fn push_branch(&mut self, branch: String, cx: &mut Context<Self>) {
@@ -830,6 +626,9 @@ impl Focusable for CommitView {
 
 impl Render for CommitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.side.refocus) {
+            window.focus(&self.focus, cx);
+        }
         let focused = self.focus.is_focused(window);
         let root = div()
             .key_context(if self.typing(window, cx) { "CommitView typing" } else { "CommitView" })
@@ -838,7 +637,9 @@ impl Render for CommitView {
             .on_action(cx.listener(Self::prev))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::copy_sha))
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, _, w, cx| w.focus(&v.focus, cx)))
+            .on_action(cx.listener(Self::toggle_reviewed))
+            // (Beside a diff, a press inside it is its own.)
+            .when(!self.split(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(|v, _, w, cx| w.focus(&v.focus, cx))))
             .size_full()
             .bg(theme::bg_editor());
 
@@ -856,6 +657,10 @@ impl Render for CommitView {
                     .child(div().text_color(theme::fg_muted()).child(msg)),
             );
         };
+
+        if self.split() {
+            return root.child(self.render_split(window, cx));
+        }
 
         let sha = d.sha.clone();
         let refs = div().flex().gap(px(6.)).children(ui::ref_labels(&d.refs).into_iter().map(|(r, cloud, _)| ui::ref_chip(r, cloud, 18.)));

@@ -96,6 +96,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "list-tree" => r#"<path d="M2.5 3h4M5 6.5h4M5 10h4M5 13.5h4M3.5 3v10.5M3.5 6.5H5M3.5 10H5M3.5 13.5H5"/><path d="M10.5 6.5h3M10.5 10h3M10.5 13.5h3"/>"#,
         "grip" => r#"<path d="M5.5 3.5v.01M10.5 3.5v.01M5.5 8v.01M10.5 8v.01M5.5 12.5v.01M10.5 12.5v.01" stroke-width="2.2"/>"#,
         // Lines folding toward a middle line: hide the unchanged parts; apart: show them again.
+        "space" => r#"<path d="M3 6.5v3.5h10V6.5"/>"#,
         "fold-changes" => r#"<path d="M2.5 8h11"/><path d="M5.5 2.5L8 5l2.5-2.5M5.5 13.5L8 11l2.5 2.5"/>"#,
         "unfold-changes" => r#"<path d="M2.5 8h11"/><path d="M5.5 5L8 2.5 10.5 5M5.5 11L8 13.5l2.5-2.5"/>"#,
         "list-flat" => r#"<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>"#,

@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-actions!(diff_edit, [NextChange, PrevChange, ToggleInlineDiff]);
+actions!(diff_edit, [NextChange, PrevChange, ToggleInlineDiff, ToggleSpacesEdit]);
 
 pub fn bind_keys() {
     let c = Some("DiffEdit");
@@ -21,6 +21,8 @@ pub fn bind_keys() {
         crate::keybindings::kb("alt-f5", NextChange, c),
         crate::keybindings::kb("shift-alt-f5", PrevChange, c),
         crate::keybindings::kb("cmd-k i", ToggleInlineDiff, c),
+        // `w` is a letter in an editor, so the chord.
+        crate::keybindings::kb("cmd-k s", ToggleSpacesEdit, c),
     ]);
 }
 
@@ -47,6 +49,7 @@ impl DiffEditView {
             let mut ed = Editor::new(EditorMode::Full, cx);
             ed.diff_role = DiffRole::Right { inline: crate::editor::diff_inline() };
             ed.changes_only = crate::editor::diff_changes_only();
+            ed.ignore_spaces = crate::diff_view::ignoring_spaces();
             ed.scroll_link = Some(link.clone());
             ed.font_size = font_size;
             ed.blame_gutter = blame;
@@ -135,6 +138,24 @@ impl DiffEditView {
         self.right.update(cx, |r, cx| r.set_changes_only(on, cx));
         cx.emit(Request::ChangesOnlyShown(on));
         cx.notify();
+    }
+
+    /// Lines that differ only in spaces count as the same, or not. Staging and discarding still
+    /// work on the real text, so a change next to a spaces-only one takes that along.
+    pub fn toggle_spaces(&mut self, cx: &mut Context<Self>) {
+        let on = !self.right.read(cx).ignore_spaces;
+        crate::diff_view::set_ignoring_spaces(on);
+        self.right.update(cx, |r, cx| r.set_ignore_spaces(on, cx));
+        cx.notify();
+    }
+
+    /// Which change the cursor is at (1-based; 0 before the first) and how many there are.
+    pub fn position(&self, cx: &App) -> (usize, usize) {
+        let right = self.right.read(cx);
+        let Some(d) = &right.decors else { return (0, 0) };
+        let hunks = if self.inline { &d.inline.hunks } else { &d.right.hunks };
+        let row = right.cursor_rc().0;
+        (hunks.iter().filter(|h| **h <= row).count(), hunks.len())
     }
 
     /// The button or the key: every diff follows, and the choice is saved.
@@ -234,6 +255,8 @@ impl Render for DiffEditView {
         let path = self.root.join(&self.spec.path);
         let blame_on = self.right.read(cx).blame_gutter;
         let changes_only = self.right.read(cx).changes_only;
+        let spaces = self.right.read(cx).ignore_spaces;
+        let (at, changes) = self.position(cx);
         let header = div()
             .flex()
             .flex_none()
@@ -253,8 +276,9 @@ impl Render for DiffEditView {
             .child(div().flex_1())
             .child(ui::icon_button("de-stage", "plus").debug_selector(|| "de-stage".into()).tooltip(ui::tooltip("Stage the change at the cursor, or the selected lines")).on_click(cx.listener(|v, _, _, cx| v.stage_part(cx))))
             .child(ui::icon_button("de-discard", "discard").debug_selector(|| "de-discard".into()).tooltip(ui::tooltip("Discard the change at the cursor, or the selected lines (⌘Z undoes)")).on_click(cx.listener(|v, _, _, cx| v.discard_part(cx))))
-            .child(ui::icon_button("de-prev", "arrow-up").on_click(cx.listener(|v, _, w, cx| v.step(false, w, cx))))
-            .child(ui::icon_button("de-next", "arrow-down").on_click(cx.listener(|v, _, w, cx| v.step(true, w, cx))))
+            .child(ui::icon_button("de-prev", "arrow-up").tooltip(ui::tooltip("Previous change (⇧F7)")).on_click(cx.listener(|v, _, w, cx| v.step(false, w, cx))))
+            .child(ui::icon_button("de-next", "arrow-down").tooltip(ui::tooltip("Next change (F7)")).on_click(cx.listener(|v, _, w, cx| v.step(true, w, cx))))
+            .when(changes > 0, |d| d.child(ui::count(format!("{at} / {changes}")).debug_selector(|| "de-position".into()).min_w(px(30.)).text_center()))
             .child(
                 ui::icon_button("de-changes-only", if changes_only { "unfold-changes" } else { "fold-changes" })
                     .debug_selector(|| "de-changes-only".into())
@@ -263,6 +287,13 @@ impl Render for DiffEditView {
                     .on_click(cx.listener(|v, _, _, cx| v.toggle_changes_only(cx))),
             )
             .when(!one_sided, |d| d.child(ui::icon_button("de-inline", if self.inline { "split" } else { "inline" }).debug_selector(|| "de-inline".into()).tooltip(ui::tooltip(if self.inline { "Show side by side" } else { "Show in one column" })).on_click(cx.listener(|v, _, _, cx| v.toggle_inline(cx)))))
+            .child(
+                ui::icon_button("de-spaces", "space")
+                    .debug_selector(|| "de-spaces".into())
+                    .tooltip(ui::tooltip(if spaces { "Show changes in spaces too (⌘K S)" } else { "Ignore changes in spaces (⌘K S)" }))
+                    .when(spaces, |b| b.bg(theme::selected()))
+                    .on_click(cx.listener(|v, _, _, cx| v.toggle_spaces(cx))),
+            )
             .child(
                 ui::icon_button("de-blame", "blame")
                     .tooltip(ui::tooltip("Blame: who wrote each line, on both sides"))
@@ -283,6 +314,7 @@ impl Render for DiffEditView {
             .on_action(cx.listener(|v, _: &NextChange, w, cx| v.step(true, w, cx)))
             .on_action(cx.listener(|v, _: &PrevChange, w, cx| v.step(false, w, cx)))
             .on_action(cx.listener(|v, _: &ToggleInlineDiff, _, cx| v.toggle_inline(cx)))
+            .on_action(cx.listener(|v, _: &ToggleSpacesEdit, _, cx| v.toggle_spaces(cx)))
             .size_full()
             .flex()
             .flex_col()

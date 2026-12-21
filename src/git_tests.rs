@@ -764,7 +764,7 @@ fn the_git_tab_fetches_quietly_and_counts_the_subject(cx: &mut gpui::TestAppCont
 const FAKE_GH: &str = r#"#!/bin/sh
 echo "$*" >> "$(dirname "$0")/gh.log"
 case "$1 $2" in
-  "pr list") case "$*" in *"--head newwork"*) echo '[]' ; exit 0 ;; esac; echo '[{"number":7,"title":"Login page","author":{"login":"ann"},"headRefName":"login","baseRefName":"main","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}],"updatedAt":"2026-11-14T10:00:00Z"}]' ;;
+  "pr list") case "$*" in *"--head newwork"*|*review-requested*) echo '[]' ; exit 0 ;; esac; echo '[{"number":7,"title":"Login page","author":{"login":"ann"},"headRefName":"login","baseRefName":"main","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}],"updatedAt":"2026-11-14T10:00:00Z"}]' ;;
   "pr view") case "$*" in *"pr view 9 "*) echo '{"number":9,"title":"Feature","body":"","author":{"login":"ann"},"state":"MERGED","url":"https://example.invalid/pr/9","headRefName":"feat","baseRefName":"main","headRepositoryOwner":{"login":"ann"},"headRefOid":"'"$(git --git-dir=../$(basename $PWD)-remote.git rev-parse refs/pull/9/head)"'","baseRefOid":"'"$(git --git-dir=../$(basename $PWD)-remote.git rev-parse main^1)"'","additions":1,"deletions":0,"isDraft":false,"mergeable":"UNKNOWN","comments":[],"reviews":[],"statusCheckRollup":[],"commits":[{"oid":"'"$(git --git-dir=../$(basename $PWD)-remote.git rev-parse refs/pull/9/head)"'","messageHeadline":"Feature","authors":[{"login":"ann"}],"committedDate":"2026-11-14T10:00:00Z"}]}'; exit 0 ;; esac; echo '{"number":7,"title":"Login page","body":"Adds the login page.","author":{"login":"ann"},"state":"OPEN","url":"https://example.invalid/pr/7","headRefName":"login","baseRefName":"main","headRepositoryOwner":{"login":"ann"},"headRefOid":"'"$(git rev-parse refs/oskl/pr/7 2>/dev/null)"'","additions":1,"deletions":0,"isDraft":false,"reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","comments":[{"id":"IC_1","author":{"login":"bob"},"body":"Thanks!","createdAt":"2026-11-14T11:00:00Z"},{"id":"IC_2","author":{"login":"me"},"body":"Mine","createdAt":"2026-11-14T11:30:00Z"}],"reviews":[{"id":"R_1","author":{"login":"bob"},"state":"CHANGES_REQUESTED","body":"Needs work","submittedAt":"2026-11-14T12:00:00Z"}],"statusCheckRollup":[{"name":"build","workflowName":"CI","conclusion":"SUCCESS","status":"COMPLETED","detailsUrl":"https://example.invalid/run/1"},{"name":"lint","workflowName":"CI","conclusion":"","status":"IN_PROGRESS","detailsUrl":"https://example.invalid/run/2"}],"commits":[{"oid":"'"$(git --git-dir=../$(basename $PWD)-remote.git rev-parse refs/pull/7/head)"'","messageHeadline":"Login page","authors":[{"login":"ann"}],"committedDate":"2026-11-14T10:00:00Z"}]}' ;;
   "api repos/{owner}/{repo}/pulls/7/comments?per_page=100") echo '[{"id":101,"pull_request_review_id":55,"path":"login.txt","line":1,"body":"Nice","user":{"login":"bob"},"created_at":"2026-11-14T12:00:00Z","diff_hunk":"@@ -0,0 +1,3 @@\\n+login"}]' ;;
   "api repos/{owner}/{repo}/pulls/7/reviews?per_page=100") echo '[{"id":55,"node_id":"R_1"}]' ;;
@@ -1812,6 +1812,144 @@ fn compare_branches_from_the_pull_requests_panel(cx: &mut gpui::TestAppContext) 
     });
     assert_eq!(compare, Some(("main".to_string(), "feature".to_string())), "the branch checked out against the default one");
     assert!(cx.debug_bounds("compare-base").is_some() && cx.debug_bounds("compare-other").is_some(), "both sides can be picked");
+}
+
+/// The comparison in front.
+fn comparison(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<crate::commit_view::CommitView> {
+    settle(ws, cx);
+    ws.read_with(cx, |ws, _| match &ws.tabs[ws.active.unwrap()].kind {
+        TabKind::Commit(c) => c.clone(),
+        _ => panic!("a comparison"),
+    })
+}
+
+#[gpui::test]
+fn my_changes_are_compared_with_a_branch_up_to_the_commit_ticked(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo base > base.txt && git add . && git commit -qm base && git branch dev && git switch -qc feature");
+        for n in ["one", "two", "three"] {
+            sh(dir, &format!("printf 'a\\nb\\n' > {n}.txt && git add . && git commit -qm {n}"));
+        }
+        sh(dir, "echo new > new.txt && echo more >> base.txt");
+    });
+    settle(&ws, cx);
+    show_git(&ws, cx);
+    click(cx, "compare-work");
+    let page = comparison(&ws, cx);
+    assert_eq!(page.read_with(cx, |p, _| p.compare.clone()), Some(("main".into(), crate::git::WORK.into())), "with the default branch at first");
+    let files = |cx: &mut VisualTestContext| {
+        settle(&ws, cx);
+        page.read_with(cx, |p, _| p.file_paths())
+    };
+    assert_eq!(files(cx), ["base.txt", "one.txt", "three.txt", "two.txt", "new.txt"], "commits, edits and files not added yet");
+    // The first file's diff is beside the list; another replaces it, in the same tab.
+    let shown = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.side.diff.as_ref().map(|d| d.read(cx).spec.path.clone()));
+    assert_eq!(shown(cx).as_deref(), Some("base.txt"));
+    let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
+    click(cx, "commit-file-new.txt");
+    assert_eq!((shown(cx).as_deref(), ws.read_with(cx, |ws, _| ws.tabs.len())), (Some("new.txt"), tabs));
+
+    // Ticking a commit takes it and all below it; unticking leaves out it and all above it.
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    let row = |rev: &str| format!("pick-{}", short(&root, rev));
+    click(cx, "compare-commits");
+    click(cx, &row("HEAD~1"));
+    assert_eq!(files(cx), ["one.txt"], "two unticked: three and the uncommitted changes go too");
+    click(cx, &row("HEAD"));
+    assert_eq!(files(cx), ["one.txt", "three.txt", "two.txt"], "three ticked: two comes with it");
+    click(cx, &row("HEAD~2"));
+    assert!(files(cx).is_empty(), "the oldest unticked: nothing left");
+    click(cx, "pick-work");
+    assert_eq!(files(cx).len(), 5, "everything again");
+    click(cx, "pick-all");
+    assert!(files(cx).is_empty());
+    click(cx, "pick-all");
+    assert_eq!(files(cx).len(), 5);
+
+    // Another base, remembered for the next time.
+    page.update(cx, |p, cx| p.close_menus(cx));
+    click(cx, "compare-base");
+    cx.simulate_input("dev");
+    cx.simulate_keystrokes("enter");
+    settle(&ws, cx);
+    assert_eq!(page.read_with(cx, |p, _| p.compare.clone().unwrap().0), "dev");
+    assert_eq!(crate::commit_view::base_for_work(&root), "dev");
+
+    // The search looks in names and in changed lines; what's found stays.
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("new");
+    settle(&ws, cx);
+    let _ = at(cx, "commit-file-new.txt");
+    assert!(cx.debug_bounds("commit-file-one.txt").is_none(), "not in it");
+    cx.simulate_keystrokes("escape");
+
+    // An edit on disk shows by itself, the file in front stays.
+    click(cx, "commit-file-two.txt");
+    std::fs::write(root.join("late.txt"), "x\n").unwrap();
+    ws.update(cx, |ws, cx| ws.on_fs_change([root.join("late.txt")].into_iter().collect(), cx));
+    assert!(files(cx).contains(&"late.txt".to_string()));
+    assert_eq!(shown(cx).as_deref(), Some("two.txt"));
+    // Checked off, it goes to the next one.
+    click(cx, "pr-mark-reviewed");
+    assert_ne!(shown(cx).as_deref(), Some("two.txt"));
+    assert!(page.read_with(cx, |p, _| p.side.reviewed.contains("two.txt")));
+}
+
+#[gpui::test]
+fn a_diff_counts_its_changes_and_can_ignore_spaces(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "seq 1 40 > a.txt && git add . && git commit -qm one && git switch -qc feature");
+        sh(dir, "sed -i '' -e 's/^5$/  5/' -e 's/^20$/twenty/' -e 's/^35$/thirty/' a.txt && git commit -qam two");
+    });
+    settle(&ws, cx);
+    ws.update_in(cx, |ws, w, cx| ws.handle_request(&Request::Compare { base: Some("main".into()), other: "feature".into() }, w, cx));
+    let page = comparison(&ws, cx);
+    let place = |cx: &mut VisualTestContext| {
+        settle(&ws, cx);
+        page.read_with(cx, |p, cx| p.side.diff.as_ref().unwrap().read(cx).hunk_position())
+    };
+    assert_eq!(place(cx), (1, 3));
+    let _ = at(cx, "diff-position");
+    click(cx, "next-hunk");
+    assert_eq!(place(cx), (2, 3));
+    click(cx, "prev-hunk");
+    click(cx, "prev-hunk");
+    assert_eq!(place(cx), (3, 3), "round to the last");
+    click(cx, "toggle-spaces");
+    assert_eq!(place(cx), (1, 2), "the one that only moved in is out");
+    // The next diff opened ignores them too; back on for the other tests.
+    assert!(crate::diff_view::ignoring_spaces());
+    click(cx, "toggle-spaces");
+    assert_eq!(place(cx).1, 3);
+}
+
+#[gpui::test]
+fn pull_requests_are_searched_and_filtered_by_whose_they_are(cx: &mut gpui::TestAppContext) {
+    let log = fake_gh().with_file_name("gh.log");
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && git add . && git commit -qm one");
+    });
+    settle(&ws, cx);
+    click(cx, "act-prs");
+    settle(&ws, cx);
+    let _ = at(cx, "pr-row-7");
+    click(cx, "pr-whose-ToReview");
+    settle(&ws, cx);
+    assert!(cx.debug_bounds("pr-row-7").is_none(), "nothing to review");
+    click(cx, "pr-show-all");
+    settle(&ws, cx);
+    let _ = at(cx, "pr-row-7");
+    click(cx, "pr-whose-Mine");
+    settle(&ws, cx);
+    click(cx, "pr-search");
+    cx.simulate_input("sign in form");
+    cx.simulate_keystrokes("enter");
+    settle(&ws, cx);
+    let calls = std::fs::read_to_string(log).unwrap();
+    assert!(calls.contains("--search author:@me sign in form"), "{calls}");
 }
 
 #[gpui::test]

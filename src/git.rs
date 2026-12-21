@@ -334,14 +334,28 @@ pub struct Comparison {
 }
 
 pub fn compare(root: &Path, base: &str, other: &str) -> Result<Comparison> {
-    let mb = run(root, &["merge-base", base, other])?.trim().to_string();
-    let tip = run(root, &["rev-parse", other])?.trim().to_string();
-    let files = run(root, &["diff", "-z", "-M", "--name-status", &mb, &tip])?;
+    let work = other == WORK;
+    let mb = run(root, &["merge-base", base, if work { "HEAD" } else { other }])?.trim().to_string();
+    let tip = run(root, &["rev-parse", if work { "HEAD" } else { other }])?.trim().to_string();
     let count = |range: String| run(root, &["rev-list", "--count", &range]).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let (ahead, behind) = (count(format!("{mb}..{tip}")), count(format!("{tip}..{base}")));
-    let details = CommitDetails {
-        sha: tip,
-        parents: vec![mb],
+    let details = range_details(root, &mb, if work { WORK } else { &tip }, format!("{other} compared with {base}"))?;
+    Ok(Comparison { details, ahead, behind })
+}
+
+/// What changed from `from` to `to` (a commit, a tree, or WORK: the files on disk, new ones too),
+/// commit-like: `from` is the "parent".
+fn range_details(root: &Path, from: &str, to: &str, message: String) -> Result<CommitDetails> {
+    let work = to == WORK;
+    let mut files = if work { run(root, &["diff", "-z", "-M", "--name-status", from])? } else { run(root, &["diff", "-z", "-M", "--name-status", from, to])? };
+    if work {
+        for new in run(root, &["ls-files", "-z", "--others", "--exclude-standard"])?.split('\0').filter(|p| !p.is_empty()) {
+            files.push_str(&format!("A\0{new}\0"));
+        }
+    }
+    Ok(CommitDetails {
+        sha: to.into(),
+        parents: vec![from.into()],
         author: String::new(),
         email: String::new(),
         date: String::new(),
@@ -349,10 +363,30 @@ pub fn compare(root: &Path, base: &str, other: &str) -> Result<Comparison> {
         committer: String::new(),
         signature: 'N',
         refs: Vec::new(),
-        message: format!("{other} compared with {base}"),
+        message,
         files: parse_name_status(&files),
-    };
-    Ok(Comparison { details, ahead, behind })
+    })
+}
+
+/// A commit of a compared range, to pick how far to look.
+#[derive(Clone, Debug)]
+pub struct RangeCommit {
+    pub sha: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+/// The commits after `from` up to `to`, newest first.
+pub fn commits_between(root: &Path, from: &str, to: &str) -> Result<Vec<RangeCommit>> {
+    let out = run(root, &["log", "--topo-order", "--format=%H%x1f%an%x1f%at%x1f%s", &format!("{from}..{to}")])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\x1f');
+            Some(RangeCommit { sha: f.next()?.into(), author: f.next()?.into(), time: f.next()?.parse().ok()?, subject: f.next().unwrap_or("").into() })
+        })
+        .collect())
 }
 
 impl Status {
@@ -1003,10 +1037,20 @@ pub fn strip_ansi(text: &str) -> String {
     out
 }
 
+/// Every branch: the main one and the current one first (here, then on the remote), then the
+/// rest, local before remote.
 pub fn branches(root: &Path) -> Vec<String> {
-    run(root, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])
-        .map(|s| s.lines().filter(|l| !l.ends_with("/HEAD")).map(String::from).collect())
-        .unwrap_or_default()
+    let remotes = remotes(root);
+    let main = default_branch(root, &remotes);
+    let current = run(root, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    let (local, remote) = branches_split(root);
+    let rank = |b: &str| {
+        let short = remotes.iter().find_map(|r| b.strip_prefix(&format!("{r}/"))).unwrap_or(b);
+        if Some(short) == main.as_deref() { 0 } else if short == current { 1 } else { 2 }
+    };
+    let mut all: Vec<String> = local.into_iter().chain(remote).collect();
+    all.sort_by_key(|b| rank(b));
+    all
 }
 
 /// Local and remote branches for the graph's filter, most useful first: the current branch,
@@ -1362,6 +1406,19 @@ mod tests {
     fn git_is_run_by_its_full_path() {
         assert!(super::program().is_absolute() && super::program() != std::path::Path::new("/usr/bin/git"), "{:?}", super::program());
         assert!(super::run(&std::env::temp_dir(), &["--version"]).unwrap().starts_with("git version"));
+    }
+
+    #[test]
+    fn comparing_my_work_counts_commits_edits_and_new_files() {
+        let dir = std::env::temp_dir().join(format!("oskl-work-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |c: &str| assert!(std::process::Command::new("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false && echo a > a.txt && git add . && git commit -qm base");
+        sh("git switch -qc topic && echo b > b.txt && git add . && git commit -qm b && echo aa > a.txt && echo c > c.txt");
+        let mut paths: Vec<String> = super::compare(&dir, "main", super::WORK).unwrap().details.files.into_iter().map(|c| c.path).collect();
+        paths.sort();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(paths, ["a.txt", "b.txt", "c.txt"], "edited, committed, and not yet added");
     }
 
     #[test]

@@ -562,6 +562,7 @@ impl GitPanel {
                     .items_center()
                     .invisible()
                     .group_hover("group-head", |s| s.visible())
+                    .child(self.compare_button(format!("compare-work-{name}"), cx))
                     .child(ui::icon_button(SharedString::from(format!("group-refresh-{name}")), "refresh").tooltip(ui::tooltip("Refresh")).on_click(cx.listener(|p, _, _, cx| {
                         cx.stop_propagation();
                         p.repo.update(cx, |r, cx| r.refresh_all(cx));
@@ -578,6 +579,17 @@ impl GitPanel {
                     }),
             )
             .into_any_element()
+    }
+
+    /// Compares this repository's changes, committed or not, with a branch.
+    fn compare_button(&self, id: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        ui::icon_button(SharedString::from(id.clone()), "compare")
+            .debug_selector(move || id)
+            .tooltip(ui::tooltip("Compare my changes with a branch"))
+            .on_click(cx.listener(|p, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(Request::CompareIn { root: p.repo.read(cx).root.clone(), base: None, other: git::WORK.into() });
+            }))
     }
 
     /// The list of branches the graph shows (from Graph's … menu).
@@ -2370,6 +2382,8 @@ impl Render for GitPanel {
                                 cx.notify();
                             }))
                     })
+                    // (Several repositories: each has its own, in its header.)
+                    .when(self.groups.len() < 2, |d| d.child(self.compare_button("compare-work".into(), cx)))
                     .child(ui::icon_button("hdr-refresh", "refresh").on_click(cx.listener(|p, _, _, cx| {
                         cx.stop_propagation();
                         p.repo.update(cx, |r, cx| r.refresh_all(cx));

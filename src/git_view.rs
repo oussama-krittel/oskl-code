@@ -817,6 +817,9 @@ impl GitView {
                         })
                     })),
             )
+            .child(tool("git-compare", "compare", "Compare", None, "Compare my changes with a branch: the files beside their diffs").on_click(cx.listener(|v, _, _, cx| {
+                cx.emit(Request::CompareIn { root: v.repo.read(cx).root.clone(), base: None, other: crate::git::WORK.into() });
+            })))
             .child(tool("git-patch", "paperclip", "Apply patch", None, "Apply a .patch or .diff file").on_click(cx.listener(|v, ev: &ClickEvent, w, cx| {
                 v.refs.update(cx, |t, cx| t.open_menu(Vec::new(), ev.position(), cx));
                 v.run(Act::Form(FormKind::PatchApply), w, cx);

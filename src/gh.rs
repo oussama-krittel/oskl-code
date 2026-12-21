@@ -327,7 +327,6 @@ fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
 
 /// Which pull requests to list, besides their state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[allow(dead_code)] // Used by the inbox and web links, not brought over.
 pub enum Whose {
     #[default]
     All,

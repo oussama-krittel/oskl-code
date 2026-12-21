@@ -83,6 +83,9 @@ pub enum Request {
     OpenTerminal(PathBuf),
     /// A file in the app macOS uses for it (an HTML page: the browser).
     OpenDefault(PathBuf),
+    /// Compare in this repository: `other` (`git::WORK`: the files as they are now) with `base`
+    /// (None: the branch picked last for it, else the default one).
+    CompareIn { root: PathBuf, base: Option<String>, other: String },
     /// Compare branches: the branch checked out against the default one, both changeable in the view.
     CompareBranches,
     /// A command's output in the Output panel (a database backup: its tool's words).

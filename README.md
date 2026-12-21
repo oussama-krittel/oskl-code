@@ -130,7 +130,7 @@ cd oskl-code
 ./packaging/build-app.sh
 ```
 
-The script builds a release binary, makes the icon, wraps everything in `OSKL Code.app`, signs it for your Mac (ad-hoc) and copies it to `/Applications`. To install somewhere else, pass the folder: `./packaging/build-app.sh ~/Applications`.
+The script builds a release binary, makes the icon, wraps everything in `OSKL Code.app`, signs it for your Mac (ad-hoc) and copies it to `/Applications`. To install somewhere else, pass the folder: `./packaging/build-app.sh ~/Applications`. While working on the code, `PROFILE=local ./packaging/build-app.sh` is much faster: it skips the last optimizations and builds again only what changed.
 
 The first build takes a few minutes; later builds are quick. To update, `git pull` and run the script again.
 
@@ -212,6 +212,8 @@ Works like VS Code's:
   - **A merge, rebase or cherry-pick that stopped** shows a banner: Continue once nothing is conflicted, Skip this commit, or Abort.
   - **Undo** (the toast, or `:undo-git`) takes back the last commit, amend, cherry-pick, revert, merge, pull, rebase, reset, discard, stash, pop or branch delete. A commit or amend goes back to staged changes (the first commit of a branch too), a pull or merge goes back to where the branch was (it asks first when you have uncommitted changes), and undoing a pop puts the stash back and takes its changes out of the files, as long as you haven't edited them since. It never drops newer commits: if the branch moved on, it stops.
   - Drag the edges to resize. On a narrow screen the table drops its author and date, the details stack, and the tree makes room.
+- **Compare my changes** (the arrows in Changes, one per repository, or Compare in the Git tab): everything since you split from a branch, committed or not. The files are beside the diff of the one you pick, with a search over names and changed lines, and a check for the ones you've reviewed (V). The commits menu says how far to look: ticking a commit takes it and all below it, unticking leaves out it and all above it. Two branches compare the same way (the arrows in Pull requests).
+- **In a diff:** ↑ ↓ go through the changes and say which one you're at; `w` (⌘K S in an editable one) ignores changes in spaces.
 - **Pull request review** (GitHub, through the `gh` CLI and its sign-in): the Pull requests item of the sidebar (apart from Source Control) lists them with their checks (✓ ✗ •), filtered as Open, Merged, Closed or All; the current branch's shows as a chip in the Git tab's toolbar.
   - Click one to review it in its own tab: Conversation (the description and comments drawn as Markdown, with Mermaid diagrams), Commits, and Files changed.
   - While a review is in front, the sidebar is its files as a tree (like GitHub's), with a filter; a file picked shows its diff. Picking a commit narrows the tree to what it changed. The tree draws only what's on screen, so a pull request of 30 000 files lists at once.

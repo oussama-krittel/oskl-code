@@ -1716,7 +1716,7 @@ impl Workspace {
             }
             Request::Compare { base, other } => {
                 let base = base.clone().unwrap_or_else(|| self.git.read(cx).branch_label());
-                self.open_compare(base, other.clone(), window, cx);
+                self.open_compare(self.git_root(cx), base, other.clone(), window, cx);
             }
             Request::OpenGitTab(root) => self.open_git_tab(root.clone(), window, cx),
             Request::OpenPr(root, n) => self.open_pr_tab(root.clone(), *n, window, cx),
@@ -1727,7 +1727,11 @@ impl Workspace {
                 let root = self.git_root(cx);
                 let base = git::gh::default_branch(&root);
                 let other = self.git.read(cx).status.branch.clone().unwrap_or_else(|| base.clone());
-                self.open_compare(base, other, window, cx);
+                self.open_compare(root, base, other, window, cx);
+            }
+            Request::CompareIn { root, base, other } => {
+                let base = base.clone().unwrap_or_else(|| crate::commit_view::base_for_work(root));
+                self.open_compare(root.clone(), base, other.clone(), window, cx);
             }
             Request::OpenMergeEditor(path) => self.open_merge_editor(path.clone(), window, cx),
             Request::FileHistory(path) => {
@@ -3628,13 +3632,17 @@ impl Workspace {
         }
     }
 
-    fn open_compare(&mut self, base: String, other: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_compare(&mut self, root: PathBuf, base: String, other: String, window: &mut Window, cx: &mut Context<Self>) {
         let key = crate::commit_view::compare_key(&base, &other);
-        if let Some(ix) = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Commit(c) if c.read(cx).sha == key && c.read(cx).create.is_none())) {
+        if let Some(ix) = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Commit(c) if c.read(cx).sha == key && c.read(cx).root == root && c.read(cx).create.is_none())) {
             return self.activate(ix, window, cx);
         }
-        let root = self.git_root(cx);
-        let view = cx.new(|cx| CommitView::new_compare(root, base, other, cx));
+        let (font, email) = (self.font_size, self.repos.iter().find(|r| r.read(cx).root == root).and_then(|r| r.read(cx).user_email.clone()));
+        let view = cx.new(|cx| {
+            let mut v = CommitView::new_compare(root, base, other, cx);
+            (v.side.font_size, v.side.email) = (font, email);
+            v
+        });
         let sub = cx.subscribe_in(&view, window, |ws, view, req: &Request, window, cx| {
             if let Request::OpenDiff { .. } = req
                 && let Some(tab) = ws.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Commit(c) if c == view))
@@ -4140,6 +4148,11 @@ impl Workspace {
                 TabKind::Diff(d) => d.update(cx, |d, cx| d.set_changes_only(on, cx)),
                 TabKind::DiffEdit(d) => d.update(cx, |d, cx| d.right.update(cx, |r, cx| r.set_changes_only(on, cx))),
                 TabKind::Pr(p) => p.update(cx, |p, cx| p.diff_changes_only(on, cx)),
+                TabKind::Commit(c) => {
+                    if let Some(d) = c.read(cx).side.diff.clone() {
+                        d.update(cx, |d, cx| d.set_changes_only(on, cx));
+                    }
+                }
                 _ => {}
             }
         }
@@ -4151,6 +4164,11 @@ impl Workspace {
                 TabKind::Diff(d) => d.update(cx, |d, cx| d.set_inline(on, cx)),
                 TabKind::DiffEdit(d) => d.update(cx, |d, cx| d.set_inline(on, cx)),
                 TabKind::Pr(p) => p.update(cx, |p, cx| p.diff_inline(on, cx)),
+                TabKind::Commit(c) => {
+                    if let Some(d) = c.read(cx).side.diff.clone() {
+                        d.update(cx, |d, cx| d.set_inline(on, cx));
+                    }
+                }
                 _ => {}
             }
         }
@@ -4197,6 +4215,19 @@ impl Workspace {
                         d.font_size = size;
                         cx.notify();
                     });
+                    vec![]
+                }
+                TabKind::Commit(c) => {
+                    let diff = c.update(cx, |c, _| {
+                        c.side.font_size = size;
+                        c.side.diff.clone()
+                    });
+                    if let Some(d) = diff {
+                        d.update(cx, |d, cx| {
+                            d.font_size = size;
+                            cx.notify();
+                        });
+                    }
                     vec![]
                 }
                 TabKind::Pr(v) => {
@@ -5059,6 +5090,12 @@ impl Workspace {
     }
 
     fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A comparison has its own search, over every file's changes.
+        if let Some(TabKind::Commit(c)) = self.active.map(|ix| &self.tabs[ix].kind)
+            && c.read(cx).side.diff.is_some()
+        {
+            return c.clone().update(cx, |c, cx| c.focus_search(window, cx));
+        }
         let diff = self.active.and_then(|ix| match &self.tabs[ix].kind {
             TabKind::Diff(d) => Some(d.clone()),
             _ => None,
@@ -5538,7 +5575,7 @@ impl Workspace {
                 let other = self.compare_from.take();
                 self.close_cmd(window, cx);
                 if let (Some(base), Some(other)) = (base, other) {
-                    self.open_compare(base, other, window, cx);
+                    self.open_compare(self.git_root(cx), base, other, window, cx);
                 }
             }
             CmdMode::Files => {
@@ -5955,7 +5992,7 @@ impl Workspace {
                     [base, other] => (base.to_string(), other),
                     _ => return self.flash("compare <branch> or compare <base> <branch>".into(), true, cx),
                 };
-                self.open_compare(base, other.to_string(), window, cx);
+                self.open_compare(self.git_root(cx), base, other.to_string(), window, cx);
             }
             "undo-git" => self.undo_git(window, cx),
             "abort" => match self.git.read(cx).status.op.clone() {
@@ -6145,7 +6182,13 @@ impl Workspace {
                         v.update(cx, |v, cx| v.mark_stale(cx));
                     }
                 }
-                TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
+                TabKind::Commit(c) => {
+                    let root = c.read(cx).root.clone();
+                    if touched.iter().chain(&meta_repos).any(|r| r.read(cx).root == root) {
+                        c.update(cx, |c, cx| c.work_changed(cx));
+                    }
+                }
+                TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
             }
         }
         for r in &meta_repos {
@@ -6588,6 +6631,8 @@ impl Workspace {
                 cx.notify();
             }))
             .child(marks)
+            // Beside the sidebar's top strip, in its color.
+            .when((top > 0. || self.bar_over_main()) && self.shell.color.is_some(), |d| d.child(div().absolute().top_0().left_0().w_full().h(px(crate::workspace::shell::TITLE_H)).bg(self.chrome_bg()).border_b_1().border_color(self.chrome_border())))
             .child(toggle)
             .children(panel)
             .into_any_element()
@@ -8049,8 +8094,14 @@ impl Render for Workspace {
                     .items_center()
                     .gap(px(4.))
                     .h(px(crate::workspace::shell::TITLE_H))
+                    // In the project's color, like the title bar beside it: out to the panel's edges.
+                    .mx(px(-5.))
+                    .pr(px(5.))
+                    .bg(self.chrome_bg())
+                    .border_b_1()
+                    .border_color(self.chrome_border())
                     // Beside the window buttons: the project, which opens the project switcher.
-                    .pl(if window.is_fullscreen() { px(4.) } else { gpui::px(LIGHTS_W) - px(5.) })
+                    .pl(if window.is_fullscreen() { px(9.) } else { gpui::px(LIGHTS_W) })
                     .child(
                         div()
                             .id("title-project")
@@ -9823,8 +9874,11 @@ mod ui_tests {
         assert_eq!(page(cx), Some(("feature...dev".into(), Some((0, 2)))), "swapped: dev is 2 behind feature");
         click(cx, "compare-swap");
 
-        // A file opens its diff, which links back to this comparison.
+        // A file shows its diff beside the files; Enter opens it in a tab, which links back here.
         click(cx, "commit-file-c.txt");
+        assert!(page(cx).is_some() && cx.debug_bounds("open-file").is_some(), "beside the files");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         assert!(page(cx).is_none(), "the diff is showing");
         click(cx, "back-to-commit");
         assert_eq!(page(cx).map(|p| p.0), Some("dev...feature".into()), "back on the same comparison");
@@ -9835,8 +9889,7 @@ mod ui_tests {
         click(cx, "files-as-tree");
         click(cx, "files-as-tree");
         click(cx, "commit-file-c.txt");
-        assert!(page(cx).is_none(), "files still open in either view");
-        click(cx, "back-to-commit");
+        assert!(page(cx).is_some(), "files still open in either view");
 
         // "Compare to…": pick the other branch in a popup, the current one listed first.
         ws.update_in(cx, |ws, window, cx| ws.handle_request(&crate::request::Request::CompareTo("main".into()), window, cx));

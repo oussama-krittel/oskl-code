@@ -1,7 +1,8 @@
 //! The Pull requests sidebar: the repository's pull requests (read with `gh`), filtered by
 //! state; a click reviews one in its own tab (its files' tree is in the tab, beside the diff).
 
-use crate::git::gh;
+use crate::editor::{Editor, EditorEvent, EditorMode};
+use crate::git::gh::{self, Whose};
 use crate::git_panel::pr::PrView;
 use crate::request::Request;
 use crate::theme;
@@ -12,6 +13,11 @@ use std::path::PathBuf;
 
 const STATES: [(&str, &str); 4] = [("open", "Open"), ("merged", "Merged"), ("closed", "Closed"), ("all", "All")];
 
+const WHOSE: [(Whose, &str); 3] = [(Whose::All, "Everyone's"), (Whose::ToReview, "To review"), (Whose::Mine, "Mine")];
+
+/// What a list was read for: a repository, the state, whose, the words searched.
+type Key = (PathBuf, &'static str, Whose, String);
+
 pub struct PrPanel {
     focus: FocusHandle,
     /// The repository in front (New pull request is for it).
@@ -21,9 +27,14 @@ pub struct PrPanel {
     roots: Vec<PathBuf>,
     /// One of `STATES`' keys.
     pub state: &'static str,
-    /// Each repository's list of each state as last read (switching back shows it at once while
+    pub whose: Whose,
+    /// The search box, and the words listed now (a moment after they're typed).
+    search: Entity<Editor>,
+    query: String,
+    _typing: Option<Task<()>>,
+    /// Each repository's list of each choice as last read (switching back shows it at once while
     /// it's read again).
-    lists: std::collections::HashMap<(PathBuf, &'static str), Result<Vec<gh::Pr>, String>>,
+    lists: std::collections::HashMap<Key, Result<Vec<gh::Pr>, String>>,
     /// The state being read with gh.
     loading: Option<&'static str>,
     selected: Option<(PathBuf, u64)>,
@@ -44,11 +55,36 @@ impl EventEmitter<Request> for PrPanel {}
 
 impl PrPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            let mut e = Editor::new(EditorMode::SingleLine, cx);
+            e.placeholder = "Search, or a number".into();
+            e.ui_size = Some(12.);
+            e
+        });
+        let subs = vec![cx.subscribe(&search, |p, _, ev: &EditorEvent, cx| match ev {
+            // A moment after the last letter.
+            EditorEvent::Changed => {
+                p._typing = Some(cx.spawn(async move |p, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                    p.update(cx, |p, cx| p.search_now(cx)).ok();
+                }));
+            }
+            EditorEvent::Submit => p.search_now(cx),
+            EditorEvent::Cancel => {
+                p.search.update(cx, |e, cx| e.set_text("", cx));
+                p.search_now(cx);
+            }
+            _ => {}
+        })];
         Self {
             focus: cx.focus_handle(),
             root: None,
             roots: Vec::new(),
             state: "open",
+            whose: Whose::All,
+            search,
+            query: String::new(),
+            _typing: None,
             lists: Default::default(),
             loading: None,
             selected: None,
@@ -59,8 +95,29 @@ impl PrPanel {
             repo_menu: false,
             repo_several: false,
             folded: Default::default(),
-            _subs: Vec::new(),
+            _subs: subs,
         }
+    }
+
+    fn key(&self, root: &std::path::Path) -> Key {
+        (root.to_path_buf(), self.state, self.whose, self.query.clone())
+    }
+
+    /// Lists what the search box says now.
+    fn search_now(&mut self, cx: &mut Context<Self>) {
+        self._typing = None;
+        let q = self.search.read(cx).text().trim().to_string();
+        if q != self.query {
+            // Lists of earlier searches aren't kept.
+            self.lists.retain(|k, _| k.3.is_empty());
+            self.query = q;
+            self.reload(cx);
+        }
+    }
+
+    fn pick(&mut self, state: &'static str, whose: Whose, cx: &mut Context<Self>) {
+        (self.state, self.whose) = (state, whose);
+        self.reload(cx);
     }
 
     pub fn focus_target(&self, _: &App) -> FocusHandle {
@@ -71,7 +128,7 @@ impl PrPanel {
     pub fn set_roots(&mut self, roots: Vec<PathBuf>, front: PathBuf, cx: &mut Context<Self>) {
         self.root = Some(front);
         if self.roots != roots {
-            let new = roots.iter().any(|r| !self.lists.contains_key(&(r.clone(), self.state)));
+            let new = roots.iter().any(|r| !self.lists.contains_key(&self.key(r)));
             self.roots = roots;
             if new {
                 self.reload(cx);
@@ -108,15 +165,25 @@ impl PrPanel {
         let state = self.state;
         self.loading = Some(state);
         // Each repository at the same time.
-        let tasks: Vec<_> = self.roots.iter().cloned().map(|root| cx.background_executor().spawn(async move { (root.clone(), gh::list(&root, state, gh::Whose::All, "", 100).map_err(|e| e.to_string())) })).collect();
+        let tasks: Vec<_> = self
+            .roots
+            .iter()
+            .map(|root| {
+                let (key, whose) = (self.key(root), self.whose);
+                cx.background_executor().spawn(async move {
+                    let prs = gh::list(&key.0, state, whose, &key.3, 100).map_err(|e| e.to_string());
+                    (key, prs)
+                })
+            })
+            .collect();
         self._load = Some(cx.spawn(async move |p, cx| {
             let mut got = Vec::new();
             for t in tasks {
                 got.push(t.await);
             }
             p.update(cx, |p, cx| {
-                for (root, prs) in got {
-                    p.lists.insert((root, state), prs);
+                for (key, prs) in got {
+                    p.lists.insert(key, prs);
                 }
                 p.loading = None;
                 cx.notify();
@@ -202,12 +269,12 @@ impl PrPanel {
             .iter()
             .map(|root| {
                 let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let list = self.lists.get(&(root.clone(), self.state));
+                let list = self.lists.get(&self.key(root));
                 let note = |text: String| div().pl(px(22.)).pr(px(10.)).py(px(3.)).text_color(theme::fg_muted()).child(text).into_any_element();
                 let rows: Vec<AnyElement> = match list {
                     None => vec![note("Fetching…".into())],
                     Some(Err(e)) => vec![note(e.lines().next().unwrap_or("Couldn't list them").to_string())],
-                    Some(Ok(l)) if l.is_empty() => vec![note(format!("No {state_name} pull requests"))],
+                    Some(Ok(l)) if l.is_empty() => vec![note(self.nothing(state_name).1)],
                     Some(Ok(l)) => l.clone().iter().map(|p| self.render_row(p, root, cx).into_any_element()).collect(),
                 };
                 let count = list.and_then(|l| l.as_ref().ok()).map(|l| l.len()).unwrap_or(0);
@@ -253,11 +320,24 @@ impl PrPanel {
         div().id("pr-list").flex().flex_col().pb(px(8.)).flex_1().min_h_0().overflow_y_scroll().children(groups).into_any_element()
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let segment = |key: &'static str, label: &'static str, on: bool| {
+    /// An empty list's icon, title and hint.
+    fn nothing(&self, state_name: &str) -> (&'static str, String, String) {
+        if !self.query.is_empty() {
+            ("search", "Nothing found".into(), format!("No pull request here matches “{}”.", self.query))
+        } else if self.whose == Whose::ToReview {
+            ("check", "Nothing to review".into(), "No pull request is waiting for your review.".into())
+        } else if self.state == "all" {
+            ("pull-request", "No pull requests".into(), "Pick another choice above.".into())
+        } else {
+            ("pull-request", format!("No {state_name} pull requests"), "Pick another state above.".into())
+        }
+    }
+
+    fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let segment = |sel: String, label: &'static str, on: bool| {
             div()
-                .id(key)
-                .debug_selector(move || format!("pr-filter-{key}"))
+                .id(SharedString::from(sel.clone()))
+                .debug_selector(move || sel)
                 .flex_1()
                 .h(px(20.))
                 .flex()
@@ -270,12 +350,13 @@ impl PrPanel {
                 .when(!on, |d| d.text_color(theme::fg_dim()).hover(|s| s.text_color(theme::fg_bright())))
                 .child(label)
         };
+        let track = || div().flex().flex_none().mx(px(12.)).mb(px(6.)).p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(theme::hover());
         let name = STATES.iter().find(|(k, _)| *k == self.state).map_or("", |s| s.1).to_lowercase();
         let several = self.roots.len() > 1;
-        let shown = if several { None } else { self.roots.first().and_then(|r| self.lists.get(&(r.clone(), self.state))) };
+        let shown = if several { None } else { self.roots.first().and_then(|r| self.lists.get(&self.key(r))) };
         let loading = self.loading.is_some();
         let count = if several {
-            let lists: Vec<_> = self.roots.iter().filter_map(|r| self.lists.get(&(r.clone(), self.state))?.as_ref().ok()).collect();
+            let lists: Vec<_> = self.roots.iter().filter_map(|r| self.lists.get(&self.key(r))?.as_ref().ok()).collect();
             (!lists.is_empty()).then(|| lists.iter().map(|l| l.len()).sum())
         } else {
             shown.and_then(|p| p.as_ref().ok()).map(|p| p.len())
@@ -300,7 +381,32 @@ impl PrPanel {
             }
             Some(Err(e)) if e.contains("auth") => ui::empty_state("pull-request", "Sign in to GitHub", "Run gh auth login in a terminal, then refresh.").into_any_element(),
             Some(Err(e)) => ui::empty_state("warning", "Couldn't list the pull requests", e.lines().next().unwrap_or("").to_string()).into_any_element(),
-            Some(Ok(list)) if list.is_empty() => ui::empty_state("pull-request", if self.state == "all" { "No pull requests".to_string() } else { format!("No {name} pull requests") }, "Pick another state above.").into_any_element(),
+            Some(Ok(list)) if list.is_empty() => {
+                let (icon, title, hint) = self.nothing(&name);
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .child(div().flex_none().child(ui::empty_state(icon, title, hint)))
+                    .when(self.state != "all" || self.whose != Whose::All, |d| {
+                        d.child(
+                            ui::button("pr-show-all", "Show all", None, ui::Btn::Secondary)
+                                .debug_selector(|| "pr-show-all".into())
+                                .h(px(24.))
+                                .text_size(px(11.5))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|p, _, _, cx| {
+                                    p.search.update(cx, |e, cx| e.set_text("", cx));
+                                    p.query.clear();
+                                    p.pick("all", Whose::All, cx);
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }
             Some(Ok(list)) => div()
                 .id("pr-list")
                 .flex()
@@ -346,30 +452,22 @@ impl PrPanel {
             // Read again with a list shown: a thin bar running under the header.
             .child(div().flex_none().h(px(2.)).w_full().when(loading && count.is_some(), |d| d.debug_selector(|| "pr-refreshing".into()).child(progress_bar("pr-refresh-bar", None))))
             .child(
-                div()
-                    .flex()
+                ui::field(self.search.clone(), self.search.read(cx).focus_handle(cx).contains_focused(window, cx))
+                    .debug_selector(|| "pr-search".into())
                     .flex_none()
                     .mx(px(12.))
-                    .mb(px(6.))
-                    .p(px(2.))
-                    .gap(px(2.))
-                    .rounded(px(6.))
-                    .bg(theme::hover())
-                    .children(STATES.map(|(key, label)| {
-                        segment(key, label, self.state == key).on_click(cx.listener(move |p, _, _, cx| {
-                            p.state = key;
-                            p.reload(cx);
-                        }))
-                    })),
+                    .mb(px(6.)),
             )
+            .child(track().children(WHOSE.map(|(w, label)| segment(format!("pr-whose-{w:?}"), label, self.whose == w).on_click(cx.listener(move |p, _, _, cx| p.pick(p.state, w, cx))))))
+            .child(track().children(STATES.map(|(key, label)| segment(format!("pr-filter-{key}"), label, self.state == key).on_click(cx.listener(move |p, _, _, cx| p.pick(key, p.whose, cx))))))
             .child(body)
             .into_any_element()
     }
 }
 
 impl Render for PrPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = self.render_list(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.render_list(window, cx);
         div().key_context("PrPanel").track_focus(&self.focus).relative().size_full().text_size(px(12.)).child(body)
     }
 }

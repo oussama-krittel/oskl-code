@@ -490,6 +490,8 @@ pub struct Editor {
     pub decors: Option<Arc<DiffDecors>>,
     /// The diff shows only the changes and a few lines around them.
     pub changes_only: bool,
+    /// Lines that differ only in spaces count as the same in the diff.
+    pub ignore_spaces: bool,
     pub scroll_link: Option<Rc<Cell<(f32, u64)>>>,
     link_gen: u64,
     /// The problems card: the row it's for, where it hangs, and whether the keyboard opened it.
@@ -585,6 +587,7 @@ impl Editor {
             decor: None,
             decors: None,
             changes_only: false,
+            ignore_spaces: false,
             scroll_link: None,
             link_gen: 0,
             hover_diag: None,
@@ -881,7 +884,7 @@ impl Editor {
     fn schedule_marks(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if let DiffRole::Right { inline } = self.diff_role {
             let base = self.base_text.clone().unwrap_or_default();
-            let decors = compute_decors(base, &self.buf.text());
+            let decors = compute_decors_ws(base, &self.buf.text(), self.ignore_spaces);
             let decors = Arc::new(if self.changes_only { changes_only(decors, DIFF_CONTEXT) } else { decors });
             self.decor = Some(if inline { decors.inline.clone() } else { decors.right.clone() });
             self.decors = Some(decors);
@@ -926,6 +929,13 @@ impl Editor {
     pub fn set_changes_only(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.changes_only != on {
             self.changes_only = on;
+            self.schedule_marks(Duration::ZERO, cx);
+        }
+    }
+
+    pub fn set_ignore_spaces(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.ignore_spaces != on {
+            self.ignore_spaces = on;
             self.schedule_marks(Duration::ZERO, cx);
         }
     }
@@ -3449,7 +3459,14 @@ pub fn changes_only(d: DiffDecors, context: usize) -> DiffDecors {
 }
 
 /// Aligns `base` (left) against `current` (right) for side-by-side and inline diffs.
+#[cfg(test)]
 pub fn compute_decors(base: Arc<String>, current: &str) -> DiffDecors {
+    compute_decors_ws(base, current, false)
+}
+
+/// `ignore_spaces`: lines that differ only in spaces are matched as unchanged (both sides still
+/// show the real text).
+pub fn compute_decors_ws(base: Arc<String>, current: &str, ignore_spaces: bool) -> DiffDecors {
     use similar::{DiffOp, TextDiff};
     let base_lines: Vec<&str> = base.split('\n').collect();
     let cur_lines: Vec<&str> = current.split('\n').collect();
@@ -3458,7 +3475,8 @@ pub fn compute_decors(base: Arc<String>, current: &str) -> DiffDecors {
     let mut right = DiffDecor { tint: vec![LineTint::None; cur_count], disp_of_line: vec![0; cur_count], ..Default::default() };
     let mut inline = DiffDecor { tint: vec![LineTint::None; cur_count], disp_of_line: vec![0; cur_count], ..Default::default() };
     let (mut added, mut removed) = (0, 0);
-    let diff = TextDiff::configure().timeout(Duration::from_millis(300)).diff_lines(base.as_str(), current);
+    let (b, c) = if ignore_spaces { (crate::diff_view::without_spaces(&base), crate::diff_view::without_spaces(current)) } else { (base.to_string(), current.to_string()) };
+    let diff = TextDiff::configure().timeout(Duration::from_millis(300)).diff_lines(&*b, &*c);
     fn push_line(d: &mut DiffDecor, row: usize, tint: LineTint) {
         if row < d.disp_of_line.len() {
             d.disp_of_line[row] = d.rows.len();
