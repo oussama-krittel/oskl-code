@@ -809,6 +809,8 @@ impl Workspace {
         .detach();
         let has_project = root_is_project(&repo.read(cx).root);
         let mut settings = Settings::load();
+        // The menus' colors follow the theme just loaded.
+        theme::sync_kit(cx);
         crate::editor::set_word_wrap(settings.word_wrap);
         crate::editor::set_minimap(settings.minimap);
         crate::editor::set_sticky_scroll(settings.sticky_scroll);
@@ -1130,6 +1132,8 @@ impl Workspace {
                             cx.new(|cx| {
                                 let mut g = GitPanel::new(r, window, cx);
                                 g.set_embedded(cx);
+                                // A long list starts folded, to see them all.
+                                g.set_group_open(picked.len() <= 3, cx);
                                 g
                             })
                         })
@@ -10857,6 +10861,18 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         }
         let boxes = ws.read_with(cx, |ws, cx| ws.git_panel.read(cx).groups().iter().map(|g| g.read(cx).commit_input.entity_id()).collect::<std::collections::HashSet<_>>().len());
         assert_eq!(boxes, 3, "a commit box each");
+        // Each has a menu of its own, named; the shared one is gone. All fold and open at once.
+        assert!(cx.debug_bounds("scm-menu").is_none(), "which one would it act on?");
+        click(cx, "group-menu-web");
+        assert!(cx.debug_bounds("menu-Pull").is_some() && cx.debug_bounds("menu-Stage all changes").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let height = |cx: &mut VisualTestContext| cx.debug_bounds("changes-group-docs").unwrap().top() - cx.debug_bounds("changes-group-api").unwrap().top();
+        let before = height(cx);
+        click(cx, "changes-fold-all");
+        assert!(height(cx) < before, "folded");
+        click(cx, "changes-fold-all");
+        assert_eq!(height(cx), before, "open again");
         // Repository and Graph show one of them, picked in their header; the sections stay put.
         click(cx, "graph-pick");
         click(cx, "graph-pick-item-api");
@@ -10891,6 +10907,11 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click(cx, "pr-repo-picker");
         click(cx, "pr-repo-item-docs");
         assert_eq!((picked(cx), front(cx)), (vec!["docs".to_string()], "docs".to_string()));
+        // One repository: the plain panel, no card, and the shared menu.
+        ws.update_in(cx, |ws, window, cx| ws.select_side(super::Side::Git, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("changes-group-docs").is_none() && cx.debug_bounds("changes-fold-all").is_none());
+        assert!(cx.debug_bounds("scm-menu").is_some() && cx.debug_bounds("commit-button").is_some());
     }
 
     #[gpui::test]

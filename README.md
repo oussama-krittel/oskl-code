@@ -244,7 +244,7 @@ Works like VS Code's:
 - **File history:** `:history` for the current file, the clock in a diff, or File History in the explorer's menu. The graph lists the commits that changed it, following renames; click one for that change. The ✕ goes back.
 - **Patches:** `:patch-save <commit> [folder]` and `:patch-apply <file>` (a `git format-patch` file becomes its commit; a plain diff only changes files).
 - **Signing:** `:sign on|off` signs commits and tags in this repository (gpg or ssh, as git is set up). A commit's page says whether its signature checks out.
-- **Several repositories:** if your folder (or an added folder) holds more than one git repository, the picker at the top of Source Control chooses which ones you see, and Pull requests shows the same ones.
+- **Several repositories:** if your folder (or an added folder) holds more than one git repository, the picker at the top of Source Control chooses which ones you see, and Pull requests shows the same ones. Two or more show as cards in Changes, each with its own color, commit box and menu (`…`, or right-click its header); the header stays on top while you scroll through its files, and one button folds or opens them all.
   - Click a name to see only that repository; **Select several** gives the list checkboxes. A project starts with one, and the ones picked come back with the project.
   - With several picked, each is its own section in Changes, like VS Code: its own commit box, staged and unstaged lists, fold it or close it (×). Drag a section's header to reorder them. Working in one brings it to the front without moving it.
   - Repository and Graph show one repository at a time; the chip in their header switches it.

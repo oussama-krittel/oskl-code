@@ -851,6 +851,37 @@ pub fn link(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful
     div().id(id).flex_none().cursor_pointer().text_color(theme::accent_text()).hover(|s| s.underline()).child(text.into())
 }
 
+/// A repository's own color, wherever it's listed: the next one of a few for each new repository
+/// (by its folder), so the ones shown together differ.
+pub fn repo_color(root: &std::path::Path) -> Hsla {
+    const COLORS: [u32; 8] = [0x3b82f6, 0x10a37f, 0xd97706, 0x8b5cf6, 0xdb2777, 0x0891b2, 0x65a30d, 0xc2570c];
+    static SEEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let ix = seen.iter().position(|r| r == root).unwrap_or_else(|| {
+        seen.push(root.to_path_buf());
+        seen.len() - 1
+    });
+    theme::c(COLORS[ix % COLORS.len()])
+}
+
+/// A repository's mark: its first letter on its color.
+pub fn repo_badge(root: &std::path::Path, dim: bool) -> Div {
+    let letter = root.file_name().and_then(|n| n.to_string_lossy().chars().find(|c| c.is_alphanumeric())).unwrap_or('?').to_uppercase().to_string();
+    let color = repo_color(root);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(5.))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::BOLD)
+        .when(!dim, |d| d.bg(color).text_color(gpui::white()))
+        .when(dim, |d| d.bg(color.opacity(0.18)).text_color(color))
+        .child(letter)
+}
+
 /// "Reviewed": the same mark in Review, a commit or comparison, and a pull request's files.
 /// A green check when reviewed; a faint one to click when not.
 pub fn reviewed_mark(on: bool) -> Div {

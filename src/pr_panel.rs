@@ -308,7 +308,7 @@ impl PrPanel {
                                 cx.notify();
                             }))
                             .child(ui::small_icon(if open { "chevron-down" } else { "chevron-right" }, theme::fg_muted()).size(px(10.)))
-                            .child(ui::small_icon("repo", theme::fg_dim()))
+                            .child(ui::repo_badge(root, count == 0))
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(name))
                             .when(count > 0, |d| d.child(ui::badge(count.to_string(), theme::accent()).text_size(px(10.)).h(px(16.)).min_w(px(16.)))),
                     )
