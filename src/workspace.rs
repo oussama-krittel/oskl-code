@@ -733,6 +733,8 @@ pub struct Workspace {
     live_menu: Option<Point<Pixels>>,
     _subs: Vec<Subscription>,
     diff_rights: Vec<(Entity<DiffEditView>, Entity<Editor>)>,
+    /// The file shown to edit in each comparison tab.
+    compare_rights: Vec<(Entity<CommitView>, WeakEntity<Editor>)>,
     /// Result editor of each merge editor tab.
     merge_results: Vec<(Entity<crate::merge_view::MergeView>, Entity<Editor>)>,
     autosave_tasks: std::collections::HashMap<EntityId, Task<()>>,
@@ -906,6 +908,7 @@ impl Workspace {
             live_menu: None,
             _subs: subs,
             diff_rights: Vec::new(),
+            compare_rights: Vec::new(),
             merge_results: Vec::new(),
             autosave_tasks: Default::default(),
             lint_diags: Default::default(),
@@ -2179,6 +2182,9 @@ impl Workspace {
             if let TabKind::DiffEdit(d) = &removed.kind {
                 self.diff_rights.retain(|(v, _)| v != d);
             }
+            if let TabKind::Commit(c) = &removed.kind {
+                self.compare_rights.retain(|(v, _)| v != c);
+            }
             if let TabKind::Merge(m) = &removed.kind {
                 self.merge_results.retain(|(v, _)| v != m);
             }
@@ -2785,6 +2791,7 @@ impl Workspace {
             TabKind::Editor(e) if e.read(cx).untitled.is_some() => !e.read(cx).buf.text().is_empty(),
             TabKind::Editor(e) => e.read(cx).buf.is_dirty(),
             TabKind::DiffEdit(d) => d.read(cx).right.read(cx).buf.is_dirty(),
+            TabKind::Commit(c) => c.read(cx).is_dirty(cx),
             TabKind::Merge(m) => m.read(cx).result.read(cx).buf.is_dirty(),
             TabKind::Api(v) => v.read(cx).is_dirty(),
             TabKind::Db(v) => v.read(cx).has_changes(),
@@ -3195,7 +3202,7 @@ impl Workspace {
     fn active_editor(&self) -> Option<Entity<Editor>> {
         match &self.tabs.get(self.active?)?.kind {
             TabKind::Editor(e) => Some(e.clone()),
-            TabKind::DiffEdit(_) => self.diff_edit_right(self.active?),
+            TabKind::DiffEdit(_) | TabKind::Commit(_) => self.diff_edit_right(self.active?),
             TabKind::Merge(m) => self.merge_results.iter().find(|(v, _)| v == m).map(|(_, e)| e.clone()),
             _ => None,
         }
@@ -3205,6 +3212,7 @@ impl Workspace {
         match &self.tabs.get(ix)?.kind {
             // The right side of an editable diff behaves exactly like a file editor.
             TabKind::DiffEdit(d) => self.diff_rights.iter().find(|(v, _)| v == d).map(|(_, e)| e.clone()),
+            TabKind::Commit(c) => self.compare_rights.iter().find(|(v, _)| v == c).and_then(|(_, e)| e.upgrade()),
             _ => None,
         }
     }
@@ -3474,6 +3482,41 @@ impl Workspace {
         }
     }
 
+    /// The editable side of a diff is saved, checked and followed like a file's own editor.
+    fn follow_diff_editor(right: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_in(right, window, |ws, editor, ev: &EditorEvent, window, cx| match ev {
+            EditorEvent::Changed => {
+                if let Some(tab) = ws.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::DiffEdit(d) if &d.read(cx).right == editor)) {
+                    tab.preview = false;
+                }
+                ws.schedule_autosave(editor.clone(), cx);
+                ws.check_data_file(editor.clone(), Duration::from_millis(250), cx);
+                cx.notify();
+            }
+            EditorEvent::OpenCommit(sha) => ws.open_commit(sha.clone(), window, cx),
+            EditorEvent::Saved => {
+                if let Some(p) = editor.read(cx).path.clone() {
+                    ws.check_file(p, cx);
+                }
+                ws.after_save(editor, cx);
+            }
+            EditorEvent::CompareConflict => {
+                if let Some(p) = editor.read(cx).path.clone() {
+                    ws.compare_conflict(p, window, cx);
+                }
+            }
+            EditorEvent::OpenMergeEditor => {
+                if let Some(p) = editor.read(cx).path.clone() {
+                    ws.open_merge_editor(p, window, cx);
+                }
+            }
+            EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
+            EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
+            EditorEvent::Cancel if ws.shell.zen => ws.set_zen(false, window, cx),
+            _ => {}
+        })
+    }
+
     fn open_diff(&mut self, spec: DiffSpec, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Pictures, PDFs and documents have no lines to compare: show the file as it is on the
         // diff's new side (the old one when it was deleted).
@@ -3492,41 +3535,11 @@ impl Workspace {
             let root = self.git_root(cx);
             let email = self.git.read(cx).user_email.clone();
             let (blame, font) = (self.blame_default, self.font_size);
-            let view = cx.new(|cx| DiffEditView::new(root, spec, email, blame, font, window, cx));
+            let view = cx.new(|cx| DiffEditView::new(root, spec, email, blame, font, cx));
             let right = view.read(cx).right.clone();
             self.diff_rights.push((view.clone(), right.clone()));
             let sub = cx.subscribe_in(&view, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx));
-            let sub2 = cx.subscribe_in(&right, window, |ws, editor, ev: &EditorEvent, window, cx| match ev {
-                EditorEvent::Changed => {
-                    if let Some(tab) = ws.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::DiffEdit(d) if &d.read(cx).right == editor)) {
-                        tab.preview = false;
-                    }
-                    ws.schedule_autosave(editor.clone(), cx);
-                    ws.check_data_file(editor.clone(), Duration::from_millis(250), cx);
-                    cx.notify();
-                }
-                EditorEvent::OpenCommit(sha) => ws.open_commit(sha.clone(), window, cx),
-                EditorEvent::Saved => {
-                    if let Some(p) = editor.read(cx).path.clone() {
-                        ws.check_file(p, cx);
-                    }
-                    ws.after_save(editor, cx);
-                }
-                EditorEvent::CompareConflict => {
-                    if let Some(p) = editor.read(cx).path.clone() {
-                        ws.compare_conflict(p, window, cx);
-                    }
-                }
-                EditorEvent::OpenMergeEditor => {
-                    if let Some(p) = editor.read(cx).path.clone() {
-                        ws.open_merge_editor(p, window, cx);
-                    }
-                }
-                EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
-                EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
-                EditorEvent::Cancel if ws.shell.zen => ws.set_zen(false, window, cx),
-                _ => {}
-            });
+            let sub2 = Self::follow_diff_editor(&right, window, cx);
             self.extra_subs.push(sub2);
             self.push_diagnostics(cx);
             return self.add_tab(TabKind::DiffEdit(view), sub, preview, window, cx);
@@ -3677,6 +3690,17 @@ impl Workspace {
             }
             ws.handle_request(req, window, cx)
         });
+        let edits = cx.subscribe_in(&view, window, |ws, view, ev: &crate::commit_view::EditShown, window, cx| {
+            ws.compare_rights.retain(|(v, _)| v != view);
+            let Some(editor) = &ev.editor else { return };
+            ws.compare_rights.push((view.clone(), editor.downgrade()));
+            if !ev.again {
+                let sub = Self::follow_diff_editor(editor, window, cx);
+                ws.extra_subs.push(sub);
+                ws.push_diagnostics(cx);
+            }
+        });
+        self.extra_subs.push(edits);
         self.add_tab(TabKind::Commit(view), sub, false, window, cx);
     }
 
@@ -3851,7 +3875,7 @@ impl Workspace {
                 let d = d.read(cx);
                 (d.title(), d.spec.path.clone(), d.right.read(cx).buf.is_dirty())
             }
-            TabKind::Commit(c) => (c.read(cx).title(), String::new(), false),
+            TabKind::Commit(c) => (c.read(cx).title(), String::new(), c.read(cx).is_dirty(cx)),
             TabKind::Git(v) => (v.read(cx).title(cx), String::new(), false),
             TabKind::GitPart(v) => {
                 let v = v.read(cx);
@@ -4178,6 +4202,9 @@ impl Workspace {
                     if let Some(d) = c.read(cx).side.diff.clone() {
                         d.update(cx, |d, cx| d.set_changes_only(on, cx));
                     }
+                    for e in c.read(cx).editors(cx) {
+                        e.update(cx, |e, cx| e.set_changes_only(on, cx));
+                    }
                 }
                 _ => {}
             }
@@ -4192,6 +4219,9 @@ impl Workspace {
                 TabKind::Pr(p) => p.update(cx, |p, cx| p.diff_inline(on, cx)),
                 TabKind::Commit(c) => {
                     if let Some(d) = c.read(cx).side.diff.clone() {
+                        d.update(cx, |d, cx| d.set_inline(on, cx));
+                    }
+                    if let Some(d) = c.read(cx).side.edit.clone() {
                         d.update(cx, |d, cx| d.set_inline(on, cx));
                     }
                 }
@@ -4244,9 +4274,9 @@ impl Workspace {
                     vec![]
                 }
                 TabKind::Commit(c) => {
-                    let diff = c.update(cx, |c, _| {
+                    let (diff, edit) = c.update(cx, |c, _| {
                         c.side.font_size = size;
-                        c.side.diff.clone()
+                        (c.side.diff.clone(), c.side.edit.clone())
                     });
                     if let Some(d) = diff {
                         d.update(cx, |d, cx| {
@@ -4254,7 +4284,7 @@ impl Workspace {
                             cx.notify();
                         });
                     }
-                    vec![]
+                    edit.map(|e| vec![e.read(cx).left.clone(), e.read(cx).right.clone()]).unwrap_or_default()
                 }
                 TabKind::Pr(v) => {
                     let diff = v.update(cx, |v, _| {
@@ -4833,6 +4863,7 @@ impl Workspace {
         let dirty = self.tabs.iter().any(|t| match &t.kind {
             TabKind::Editor(e) => e.read(cx).buf.is_dirty(),
             TabKind::DiffEdit(d) => d.read(cx).right.read(cx).buf.is_dirty(),
+            TabKind::Commit(c) => c.read(cx).is_dirty(cx),
             _ => false,
         });
         if dirty {
@@ -4852,6 +4883,7 @@ impl Workspace {
             let open: Option<Entity<Editor>> = self.tabs.iter().find_map(|t| match &t.kind {
                 TabKind::Editor(e) if e.read(cx).path.as_ref() == Some(path) => Some(e.clone()),
                 TabKind::DiffEdit(d) if d.read(cx).right.read(cx).path.as_ref() == Some(path) => Some(d.read(cx).right.clone()),
+                TabKind::Commit(c) => c.read(cx).editors(cx).into_iter().find(|e| e.read(cx).path.as_ref() == Some(path)),
                 _ => None,
             });
             let result = match open {
@@ -5066,10 +5098,11 @@ impl Workspace {
         let editors: Vec<Entity<Editor>> = self
             .tabs
             .iter()
-            .filter_map(|t| match &t.kind {
-                TabKind::Editor(e) => Some(e.clone()),
-                TabKind::DiffEdit(d) => Some(d.read(cx).right.clone()),
-                _ => None,
+            .flat_map(|t| match &t.kind {
+                TabKind::Editor(e) => vec![e.clone()],
+                TabKind::DiffEdit(d) => vec![d.read(cx).right.clone()],
+                TabKind::Commit(c) => c.read(cx).editors(cx),
+                _ => Vec::new(),
             })
             .collect();
         for e in editors {
@@ -5118,7 +5151,7 @@ impl Workspace {
     fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A comparison has its own search, over every file's changes.
         if let Some(TabKind::Commit(c)) = self.active.map(|ix| &self.tabs[ix].kind)
-            && c.read(cx).side.diff.is_some()
+            && (c.read(cx).side.diff.is_some() || c.read(cx).side.edit.is_some())
         {
             return c.clone().update(cx, |c, cx| c.focus_search(window, cx));
         }
@@ -6101,6 +6134,7 @@ impl Workspace {
             .filter(|t| match &t.kind {
                 TabKind::Editor(e) => e.read(cx).buf.is_dirty(),
                 TabKind::DiffEdit(d) => d.read(cx).right.read(cx).buf.is_dirty(),
+            TabKind::Commit(c) => c.read(cx).is_dirty(cx),
                 _ => false,
             })
             .count();
@@ -6669,7 +6703,7 @@ impl Workspace {
             }))
             .child(marks)
             // Beside the sidebar's top strip, in its color.
-            .when((top > 0. || self.bar_over_main()) && self.shell.color.is_some(), |d| d.child(div().absolute().top_0().left_0().w_full().h(px(crate::workspace::shell::TITLE_H)).bg(self.chrome_bg()).border_b_1().border_color(self.chrome_border())))
+            .when(top > 0. && self.side_visible && self.shell.color.is_some(), |d| d.child(div().absolute().top_0().left_0().w_full().h(px(crate::workspace::shell::TITLE_H)).bg(self.chrome_bg()).border_b_1().border_color(self.chrome_border())))
             .child(toggle)
             .children(panel)
             .into_any_element()
@@ -8244,8 +8278,10 @@ impl Render for Workspace {
             main
         };
         let outer = spaces_at == crate::settings::SpacesAt::Outer;
-        // On the window's left edge the window buttons are over its top: it starts under them.
-        let rail_top = if !right && (outer || (pin.is_some() && !self.side_visible)) { crate::workspace::shell::TITLE_H } else { 0. };
+        // It starts under the title bar's height, whether that bar is above it or only beside it
+        // (the sidebar shown, a pinned space): the spaces stay in one place from space to space.
+        let bar_above = !over_main && pin.is_none() && !self.shell.zen;
+        let rail_top = if bar_above { 0. } else { crate::workspace::shell::TITLE_H };
         // Pinned terminals have no sidebar to hold the row of spaces: it's along the bottom.
         let row = pin == Some(ws_pins::Pin::Terminal) && spaces_at == crate::settings::SpacesAt::Bottom && !self.shell.zen;
         let rail = (!strip && !row).then(|| self.render_space_rail(right, outer, rail_top, cx));
@@ -9881,7 +9917,7 @@ mod ui_tests {
     }
 
     #[gpui::test]
-    fn compare_any_two_branches_and_come_back_from_a_diff(cx: &mut TestAppContext) {
+    fn compare_any_two_branches(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
                 std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
@@ -9916,14 +9952,12 @@ mod ui_tests {
         assert_eq!(page(cx), Some(("feature...dev".into(), Some((0, 2)))), "swapped: dev is 2 behind feature");
         click(cx, "compare-swap");
 
-        // A file shows its diff beside the files; Enter opens it in a tab, which links back here.
+        // A file shows its diff beside the files, and Enter opens nothing more.
         click(cx, "commit-file-c.txt");
         assert!(page(cx).is_some() && cx.debug_bounds("open-file").is_some(), "beside the files");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert!(page(cx).is_none(), "the diff is showing");
-        click(cx, "back-to-commit");
-        assert_eq!(page(cx).map(|p| p.0), Some("dev...feature".into()), "back on the same comparison");
+        assert_eq!(page(cx).map(|p| p.0), Some("dev...feature".into()), "still the comparison");
         let tabs = ws.read_with(cx, |ws, _| ws.tabs.iter().filter(|t| matches!(t.kind, TabKind::Commit(_))).count());
         assert_eq!(tabs, 1, "no second compare tab");
 

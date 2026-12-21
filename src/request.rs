@@ -21,6 +21,11 @@ pub enum Back {
 }
 
 impl DiffSpec {
+    /// The old version and the file's path in it.
+    pub fn old_side(&self) -> (Rev, String) {
+        (self.left.clone(), self.old_path.clone().unwrap_or(self.path.clone()))
+    }
+
     /// The side shown on its own (a picture, a rendered document): the new one, or the old one
     /// when the file was deleted.
     pub fn shown_side(&self) -> (Rev, String) {

@@ -482,6 +482,8 @@ pub struct Editor {
     center_on_next_layout: bool,
     layout_scrollbar: Option<ScrollbarGeom>,
     pub diff_role: DiffRole,
+    /// The version a diff compares this file with, and its path there (None: what's staged).
+    pub diff_base: Option<(git::Rev, String)>,
     lang: Option<Lang>,
     spans: Option<Arc<LineSpans>>,
     hl_task: Option<Task<()>>,
@@ -580,6 +582,7 @@ impl Editor {
             center_on_next_layout: false,
             layout_scrollbar: None,
             diff_role: DiffRole::None,
+            diff_base: None,
             lang: None,
             spans: None,
             hl_task: None,
@@ -848,7 +851,8 @@ impl Editor {
 
     pub fn refresh_base(&mut self, cx: &mut Context<Self>) {
         let (Some(root), Some(rel)) = (self.root.clone(), self.rel_path()) else { return };
-        let task = cx.background_executor().spawn(async move { git::read_rev(&root, &git::Rev::Index, &rel) });
+        let (rev, rel) = self.diff_base.clone().unwrap_or((git::Rev::Index, rel));
+        let task = cx.background_executor().spawn(async move { git::read_rev(&root, &rev, &rel) });
         self.marks_task = Some(cx.spawn(async move |this, cx| {
             let base = task.await;
             this.update(cx, |ed, cx| {

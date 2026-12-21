@@ -1844,7 +1844,7 @@ fn my_changes_are_compared_with_a_branch_up_to_the_commit_ticked(cx: &mut gpui::
     };
     assert_eq!(files(cx), ["base.txt", "one.txt", "three.txt", "two.txt", "new.txt"], "commits, edits and files not added yet");
     // The first file's diff is beside the list; another replaces it, in the same tab.
-    let shown = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.side.diff.as_ref().map(|d| d.read(cx).spec.path.clone()));
+    let shown = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| Some(p.place(cx).1).filter(|p| !p.is_empty()));
     assert_eq!(shown(cx).as_deref(), Some("base.txt"));
     let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
     click(cx, "commit-file-new.txt");
@@ -2333,4 +2333,138 @@ fn views_come_back_to_the_tab_they_had(cx: &mut gpui::TestAppContext) {
     assert_eq!(front(cx).1, "b.txt");
     cx.simulate_keystrokes("alt-cmd-4");
     assert_eq!(front(cx).0, Side::Databases);
+}
+
+/// Comparing my changes: a.txt differs by a commit and by an edit not committed.
+fn my_changes(cx: &mut gpui::TestAppContext) -> (Entity<Workspace>, Entity<crate::commit_view::CommitView>, &mut VisualTestContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "mkdir -p lib/deep src && for f in a.txt lib/one.txt lib/two.txt lib/deep/in.txt src/s.txt; do echo base > $f; done && git add . && git commit -qm base && git switch -qc feature");
+        sh(dir, "for f in a.txt lib/one.txt lib/two.txt lib/deep/in.txt src/s.txt; do echo committed >> $f; done && git commit -qam work && echo edited >> a.txt");
+    });
+    settle(&ws, cx);
+    ws.update_in(cx, |ws, w, cx| ws.handle_request(&Request::Compare { base: Some("main".into()), other: crate::git::WORK.into() }, w, cx));
+    let page = comparison(&ws, cx);
+    settle(&ws, cx);
+    (ws, page, cx)
+}
+
+#[gpui::test]
+fn my_changes_are_edited_in_the_comparison_while_uncommitted_ones_are_in(cx: &mut gpui::TestAppContext) {
+    let (ws, page, cx) = my_changes(cx);
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    let disk = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+    let edit = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.side.edit.clone());
+    click(cx, "commit-file-a.txt");
+    settle(&ws, cx);
+    let d = edit(cx).expect("editable");
+    d.read_with(cx, |d, cx| {
+        let now = d.right.read(cx).decors.clone().unwrap();
+        assert_eq!((d.left.read(cx).text().as_str(), now.added, now.removed), ("base\n", 2, 0), "against the split point, not the index");
+        assert_eq!(d.right.read(cx).cursor_rc().0, 1, "at the first change");
+    });
+
+    // Enter in the list, or a double click, opens nothing.
+    let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
+    cx.simulate_keystrokes("enter o");
+    settle(&ws, cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), tabs);
+    assert_eq!(disk("a.txt"), "base\ncommitted\nedited\n");
+
+    // Typing goes to the file (letters that are keys in the list too), and ⌘S saves it.
+    let right = d.read_with(cx, |d, _| d.right.clone());
+    cx.update(|w, cx| w.focus(&right.read(cx).focus_target(cx), cx));
+    settle(&ws, cx);
+    cx.simulate_input("voyo ");
+    settle(&ws, cx);
+    assert!(ws.read_with(cx, |ws, cx| ws.tab_dirty(ws.active.unwrap(), cx)));
+    // Another file, and back: what isn't saved is still there.
+    click(cx, "commit-file-s.txt");
+    settle(&ws, cx);
+    assert_ne!(edit(cx), Some(d.clone()));
+    assert!(ws.read_with(cx, |ws, cx| ws.tab_dirty(ws.active.unwrap(), cx)));
+    click(cx, "commit-file-a.txt");
+    settle(&ws, cx);
+    assert_eq!(edit(cx), Some(d.clone()));
+    cx.simulate_keystrokes("cmd-s");
+    settle(&ws, cx);
+    assert_eq!(disk("a.txt"), "base\nvoyo committed\nedited\n");
+    assert!(!ws.read_with(cx, |ws, cx| ws.tab_dirty(ws.active.unwrap(), cx)));
+
+    // Staged, an edit is one more change that isn't: the index keeps what was staged.
+    sh(&root, "git add a.txt");
+    cx.update(|w, cx| w.focus(&right.read(cx).focus_target(cx), cx));
+    settle(&ws, cx);
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("cmd-s");
+    settle(&ws, cx);
+    assert_eq!(crate::git::run(&root, &["status", "--porcelain", "a.txt"]).unwrap(), "MM a.txt\n");
+    ws.update(cx, |ws, cx| ws.on_fs_change([root.join("a.txt")].into_iter().collect(), cx));
+    settle(&ws, cx);
+    assert_eq!(edit(cx), Some(d), "read again, the same editor stays");
+
+    // Back as it was at the base while typing: off the list, the editor stays.
+    right.update(cx, |e, cx| {
+        e.apply_format("base\n", cx);
+        e.save(cx).unwrap();
+    });
+    ws.update(cx, |ws, cx| ws.on_fs_change([root.join("a.txt")].into_iter().collect(), cx));
+    settle(&ws, cx);
+    assert!(!page.read_with(cx, |p, _| p.file_paths()).contains(&"a.txt".to_string()));
+    assert_eq!(edit(cx).map(|d| d.read_with(cx, |d, _| d.spec.path.clone())).as_deref(), Some("a.txt"));
+
+    // Without the uncommitted changes the files compared aren't the ones on disk: read-only.
+    click(cx, "compare-commits");
+    click(cx, "pick-work");
+    settle(&ws, cx);
+    assert!(page.read_with(cx, |p, _| p.side.edit.is_none() && p.side.diff.is_some()));
+    assert!(ws.read_with(cx, |ws, _| ws.active_editor().is_none()));
+}
+
+#[gpui::test]
+fn a_comparisons_search_marks_the_editable_diff_and_leaves_the_cursor_on_a_reload(cx: &mut gpui::TestAppContext) {
+    let (ws, page, cx) = my_changes(cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("edited");
+    settle(&ws, cx);
+    let right = page.read_with(cx, |p, cx| p.side.edit.as_ref().unwrap().read(cx).right.clone());
+    assert_eq!(right.read_with(cx, |e, _| (e.path.clone().unwrap().ends_with("a.txt"), e.cursor_rc().0)), (true, 2));
+    right.update(cx, |e, cx| e.go_to(0, 0, cx));
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    ws.update(cx, |ws, cx| ws.on_fs_change([root.join("lib/one.txt")].into_iter().collect(), cx));
+    settle(&ws, cx);
+    assert_eq!(right.read_with(cx, |e, _| e.cursor_rc().0), 0);
+}
+
+#[gpui::test]
+fn arrows_go_through_files_and_closed_folders_and_fold_them(cx: &mut gpui::TestAppContext) {
+    let (ws, page, cx) = my_changes(cx);
+    if cx.debug_bounds("commit-folder-lib").is_none() {
+        click(cx, "files-as-tree");
+        settle(&ws, cx);
+    }
+    // lib/ (deep/ in.txt, one.txt, two.txt), src/ (s.txt), a.txt
+    let at = |cx: &mut VisualTestContext| {
+        settle(&ws, cx);
+        page.read_with(cx, |p, cx| p.place(cx))
+    };
+    let press = |cx: &mut VisualTestContext, keys: &str| {
+        cx.simulate_keystrokes(keys);
+        at(cx)
+    };
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    click(cx, "commit-file-one.txt");
+    assert_eq!(at(cx), s("lib/one.txt", "lib/one.txt"));
+    assert_eq!(press(cx, "up"), s("lib/deep/in.txt", "lib/deep/in.txt"), "open folders are passed over");
+    assert_eq!(press(cx, "left"), s("lib/deep/", "lib/deep/in.txt"), "its folder closes, the diff stays");
+    assert_eq!(press(cx, "down"), s("lib/one.txt", "lib/one.txt"));
+    assert_eq!(press(cx, "up"), s("lib/deep/", "lib/one.txt"), "a closed folder is stopped at");
+    assert_eq!(press(cx, "right"), s("lib/deep/in.txt", "lib/deep/in.txt"), "opened, on its first file");
+    click(cx, "commit-file-two.txt");
+    assert_eq!(press(cx, "left"), s("lib/", "lib/two.txt"));
+    assert_eq!(press(cx, "left"), s("lib/", "lib/two.txt"), "nothing around it");
+    assert_eq!(press(cx, "right"), s("lib/two.txt", "lib/two.txt"), "back on the file that was open");
+    assert_eq!(press(cx, "left down"), s("src/s.txt", "src/s.txt"));
+    assert_eq!(press(cx, "up right"), s("lib/deep/in.txt", "lib/deep/in.txt"), "another file open: the first one inside");
+    click(cx, "files-as-tree");
 }

@@ -3,6 +3,7 @@
 
 use super::ui_tests::setup_with;
 use super::{Side, TabKind, Workspace};
+use crate::settings::SpacesAt;
 use gpui::{TestAppContext, VisualTestContext};
 
 /// Runs the executor until `done`, sleeping between rounds (searches run on real threads).
@@ -341,7 +342,6 @@ fn files_search_and_outline_are_tabs_of_one_sidebar_item(cx: &mut TestAppContext
 
 #[gpui::test]
 fn the_views_can_sit_in_the_title_bar_and_the_spaces_in_three_places(cx: &mut TestAppContext) {
-    use crate::settings::SpacesAt;
     let (ws, cx) = setup_with(cx, |_| {});
     let set = |cx: &mut VisualTestContext, top: bool, at: SpacesAt| {
         // In memory only: saved settings would reach the other tests.
@@ -456,4 +456,29 @@ fn programs_find_the_keyboard_protocol_and_pictures(cx: &mut TestAppContext) {
         }
     }
     assert!(text.contains("GOT^[?0u^[?62;4;22c"), "{text}");
+}
+
+#[gpui::test]
+fn the_spaces_strip_stays_put_when_the_sidebar_closes_or_a_space_is_pinned(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    for (at, right) in [(SpacesAt::Outer, false), (SpacesAt::Inner, false), (SpacesAt::Outer, true), (SpacesAt::Inner, true)] {
+        let tops: Vec<_> = [(true, None), (false, None), (true, Some(super::ws_pins::Pin::Git)), (false, Some(super::ws_pins::Pin::Terminal))]
+            .into_iter()
+            .map(|(open, pin)| {
+                // In memory only: saved settings would reach the other tests.
+                ws.update(cx, |ws, cx| {
+                    (ws.settings.nav_top, ws.settings.spaces, ws.settings.sidebar_right) = (true, at, right);
+                    ws.side_visible = open;
+                    let space = ws.space;
+                    ws.spaces[space].pin = pin;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                (cx.debug_bounds("space-toggle").unwrap().top(), cx.debug_bounds("space-mark-0").unwrap().top())
+            })
+            .collect();
+        assert!(tops.iter().all(|t| *t == tops[0]), "{at:?} {right}: {tops:?}");
+    }
 }

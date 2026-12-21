@@ -3,6 +3,7 @@
 //! `commit_view`.
 
 use super::*;
+use crate::diff_edit::DiffEditView;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,6 +14,13 @@ pub struct Side {
     /// The picked file's diff, beside the files, and the files checked off.
     pub diff: Option<Entity<crate::diff_view::DiffView>>,
     pub reviewed: HashSet<String>,
+    /// Or, comparing my changes with the uncommitted ones taken in, its diff to edit; and the
+    /// ones left with edits not saved yet, back when their file is picked again.
+    pub edit: Option<Entity<DiffEditView>>,
+    unsaved: Vec<(Entity<DiffEditView>, Vec<Subscription>)>,
+    edit_subs: Vec<Subscription>,
+    /// It was typed in: it stays even once nothing in it differs any more.
+    typed: bool,
     /// Lines added and removed, together and per file.
     stat: Option<(usize, usize)>,
     file_stats: HashMap<String, (usize, usize)>,
@@ -87,6 +95,10 @@ impl Side {
         Self {
             diff: None,
             reviewed: HashSet::new(),
+            edit: None,
+            unsaved: Vec::new(),
+            edit_subs: Vec::new(),
+            typed: false,
             stat: None,
             file_stats: HashMap::new(),
             list_scroll: UniformListScrollHandle::new(),
@@ -159,6 +171,14 @@ impl CommitView {
         self.details.iter().flat_map(|d| d.files.iter().map(|f| f.path.clone())).collect()
     }
 
+    /// Where the keyboard is (a folder ends with /), and the file the diff shows (tests).
+    #[cfg(test)]
+    pub fn place(&self, cx: &App) -> (String, String) {
+        let shown = self.side.edit.as_ref().map(|d| d.read(cx).spec.path.clone()).or_else(|| self.side.diff.as_ref().map(|d| d.read(cx).spec.path.clone())).unwrap_or_default();
+        let at = self.at_folder.as_ref().map(|k| format!("{k}/")).unwrap_or_else(|| self.file_paths().get(self.selected).cloned().unwrap_or_default());
+        (at, shown)
+    }
+
     #[cfg(test)]
     pub fn close_menus(&mut self, cx: &mut Context<Self>) {
         self.side.commits_open = false;
@@ -174,7 +194,7 @@ impl CommitView {
         self.selected = 0;
         self.side.upto = None;
         self.side.reviewed.clear();
-        self.side.diff = None;
+        self.clear_shown(cx);
         self.side.stat = None;
         self.side.file_stats.clear();
         self.side.changed_lines = None;
@@ -259,13 +279,23 @@ impl CommitView {
                 let at = shown.and_then(|p| details.files.iter().position(|f| f.path == p));
                 self.details = Some(details);
                 if self.split() {
-                    match at.filter(|_| self.side.diff.is_some()) {
+                    // The file being typed in is back as it was at the base: it's off the list,
+                    // and stays open until another is picked.
+                    if at.is_none() && self.side.typed && self.tip().as_deref() == Some(git::WORK) {
+                        self.selected = usize::MAX;
+                        if let Some(d) = &self.side.edit {
+                            d.update(cx, |d, cx| d.refresh(cx));
+                        }
+                        self.run_search(cx);
+                        return cx.notify();
+                    }
+                    match at.filter(|_| self.side.diff.is_some() || self.side.edit.is_some()) {
                         Some(ix) => {
                             self.selected = ix;
                             self.show_again(ix, cx);
                         }
                         None => {
-                            self.side.diff = None;
+                            self.clear_shown(cx);
                             self.selected = 0;
                             self.show_first(cx);
                         }
@@ -275,7 +305,7 @@ impl CommitView {
             }
             Err(e) => {
                 self.details = None;
-                self.side.diff = None;
+                self.clear_shown(cx);
                 self.error = Some(e.to_string());
             }
         }
@@ -284,6 +314,16 @@ impl CommitView {
 
     /// File `ix`'s diff, kept as it is (its place, its folds) when it's between the same versions.
     fn show_again(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let (Some(spec), Some(edit)) = (self.spec(ix), self.side.edit.clone())
+            && edit.read(cx).spec.path == spec.path
+            && self.editable(&spec)
+        {
+            let done = self.side.reviewed.contains(&spec.path);
+            return edit.update(cx, |d, cx| {
+                d.review = Some(done);
+                d.set_spec(DiffSpec { back: None, ..spec }, cx);
+            });
+        }
         let (Some(spec), Some(diff)) = (self.spec(ix), self.side.diff.clone()) else { return self.show(ix, cx) };
         let same = {
             let s = &diff.read(cx).spec;
@@ -331,7 +371,7 @@ impl CommitView {
         if self.side.upto.as_deref() == Some("") {
             self._task = Task::ready(());
             self.details = None;
-            self.side.diff = None;
+            self.clear_shown(cx);
             self.side.stat = None;
             self.error = Some("No commits picked: tick one to see what it and the ones before it changed.".into());
             return cx.notify();
@@ -396,7 +436,7 @@ impl CommitView {
     }
 
     pub(super) fn toggle_reviewed(&mut self, _: &ToggleReviewed, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.split() {
+        if !self.split() || self.at_folder.is_some() {
             return;
         }
         let Some(path) = self.details.as_ref().and_then(|d| d.files.get(self.selected)).map(|f| f.path.clone()) else { return };
@@ -412,16 +452,13 @@ impl CommitView {
             FileRow::Folder { key, label, depth, open } => {
                 let name = label.rsplit(" / ").next().unwrap_or(&label).to_string();
                 let sel = format!("commit-folder-{key}");
-                ui::row(("commit-folder", row_ix), false, focused)
+                ui::row(("commit-folder", row_ix), self.at_folder.as_ref() == Some(&key), focused)
                     .w_full()
                     .debug_selector(move || sel)
                     .cursor_pointer()
                     .pl(px(8. + depth as f32 * INDENT))
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        if !v.collapsed.remove(&key) {
-                            v.collapsed.insert(key.clone());
-                        }
-                        cx.notify();
+                        v.toggle_folder(&key, cx);
                     }))
                     .child(ui::small_icon(if open { "chevron-down" } else { "chevron-right" }, theme::fg_dim()).size(px(12.)))
                     .child(ui::folder_icon(&name, open))
@@ -433,7 +470,7 @@ impl CommitView {
                 let (name, dir, path) = (ui::file_name(&f.path).to_string(), ui::file_dir(&f.path).to_string(), f.path.clone());
                 let (sel, check_sel) = (format!("commit-file-{name}"), format!("compare-reviewed-{path}"));
                 let deleted = f.status == FileStatus::Deleted;
-                ui::row(("commit-file", ix), ix == self.selected, focused)
+                ui::row(("commit-file", ix), ix == self.selected, focused && self.at_folder.is_none())
                     .w_full()
                     .debug_selector(move || sel)
                     .cursor_pointer()
@@ -441,9 +478,10 @@ impl CommitView {
                     .pl(px(8. + if tree { depth as f32 * INDENT + 18. } else { 0. }))
                     .tooltip(ui::tooltip_text(f.path.clone()))
                     .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| {
-                        // Beside the files; a double click (or Enter) opens it in a tab.
-                        if ev.click_count() >= 2 {
-                            return v.open(ix, false, cx);
+                        // (The second click of a double one finds it shown.)
+                        if v.selected == ix && (ev.click_count() >= 2 || v.at_folder.is_some()) {
+                            v.at_folder = None;
+                            return cx.notify();
                         }
                         v.selected = ix;
                         v.show(ix, cx);
@@ -560,9 +598,10 @@ impl CommitView {
             v.side.dragging_tree = true;
             cx.stop_propagation();
         }));
-        let diff: AnyElement = match &self.side.diff {
-            Some(dv) => dv.clone().into_any_element(),
-            None => ui::empty_state("check", "No changes", "Both sides have the same files.").into_any_element(),
+        let diff: AnyElement = match (&self.side.edit, &self.side.diff) {
+            (Some(e), _) => e.clone().into_any_element(),
+            (_, Some(dv)) => dv.clone().into_any_element(),
+            _ => ui::empty_state("check", "No changes", "Both sides have the same files.").into_any_element(),
         };
         let cell = self.side.split_bounds.clone();
         div()
@@ -617,6 +656,12 @@ impl CommitView {
                 cx.notify();
             });
         }
+        if let Some(d) = self.side.edit.clone().filter(|d| d.read(cx).spec.path == path) {
+            d.update(cx, |d, cx| {
+                d.review = Some(done);
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
@@ -638,7 +683,7 @@ impl CommitView {
 
     /// Scrolls the comparison's list to the selected file (or the folder the keyboard is on).
     pub(super) fn keep_in_view(&self) {
-        if let Some(row) = row_of(&self.rows(), None, Some(self.selected)) {
+        if let Some(row) = row_of(&self.rows(), self.at_folder.as_deref(), Some(self.selected)) {
             self.side.list_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
     }
@@ -693,6 +738,8 @@ impl CommitView {
             self.show(ix, cx);
         } else if let Some(diff) = &self.side.diff {
             diff.update(cx, |d, cx| d.set_find(re, cx));
+        } else if let Some(edit) = &self.side.edit {
+            edit.update(cx, |d, cx| d.set_find(re, cx));
         }
         self.keep_in_view();
         cx.notify();
@@ -726,7 +773,7 @@ impl CommitView {
 
     /// Enter in the search box: the next match in the diff, then the next file found.
     fn next_match(&mut self, cx: &mut Context<Self>) {
-        let at = self.side.diff.as_ref().and_then(|d| d.update(cx, |d, cx| d.find_step(true, cx)));
+        let at = self.side.diff.as_ref().and_then(|d| d.update(cx, |d, cx| d.find_step(true, cx))).or_else(|| self.side.edit.as_ref().and_then(|d| d.update(cx, |d, cx| d.find_next(cx))));
         if at.is_some_and(|i| i > 0) {
             return;
         }
@@ -745,6 +792,11 @@ impl CommitView {
         let Some(mut spec) = self.spec(ix) else { return };
         spec.back = None;
         let done = self.side.reviewed.contains(&spec.path);
+        self.at_folder = None;
+        self.clear_shown(cx);
+        if self.editable(&spec) {
+            return self.show_edit(spec, done, cx);
+        }
         let (root, email, font) = (self.root.clone(), self.side.email.clone(), self.side.font_size);
         let diff = cx.new(|cx| {
             let mut d = crate::diff_view::DiffView::new(root, spec, email, false, font, cx);
@@ -754,10 +806,17 @@ impl CommitView {
         if let Some(re) = self.search_regex(cx) {
             diff.update(cx, |d, cx| d.set_find(Some(re), cx));
         }
-        self.side._diff_sub = Some(cx.subscribe(&diff, |v, _, ev: &Request, cx| match ev {
+        self.side._diff_sub = Some(cx.subscribe(&diff, |v, _, ev: &Request, cx| v.pass_on(ev, cx)));
+        self.side.diff = Some(diff);
+        cx.notify();
+    }
+
+    /// What the shown diff's header asks: its Mark reviewed is for here, the rest for the workspace.
+    fn pass_on(&mut self, ev: &Request, cx: &mut Context<Self>) {
+        match ev {
             Request::MarkReviewed { path, .. } => {
                 let path = path.clone();
-                if v.side.reviewed.contains(&path) { v.set_reviewed(&path, false, cx) } else { v.review_and_next(&path, cx) }
+                if self.side.reviewed.contains(&path) { self.set_reviewed(&path, false, cx) } else { self.review_and_next(&path, cx) }
             }
             Request::OpenFile { path, line, preview } => cx.emit(Request::OpenFile { path: path.clone(), line: *line, preview: *preview }),
             Request::OpenAt { path, line, cols } => cx.emit(Request::OpenAt { path: path.clone(), line: *line, cols: cols.clone() }),
@@ -771,9 +830,73 @@ impl CommitView {
             Request::Message(m) => cx.emit(Request::Message(m.clone())),
             Request::Error(m) => cx.emit(Request::Error(m.clone())),
             _ => {}
-        }));
-        self.side.diff = Some(diff);
+        }
+    }
+
+    /// The file as it is on disk is the new side (the uncommitted changes are taken in): it can be
+    /// edited here, as from the changes list. Not one that isn't text.
+    fn editable(&self, spec: &DiffSpec) -> bool {
+        let path = self.root.join(&spec.path);
+        spec.right == Rev::Working && path.is_file() && !crate::preview::opens_as_preview(&path) && git::is_text(&path)
+    }
+
+    /// The file's diff to edit: the one left with unsaved edits, or a new one.
+    fn show_edit(&mut self, spec: DiffSpec, done: bool, cx: &mut Context<Self>) {
+        let find = self.search_regex(cx);
+        if let Some(i) = self.side.unsaved.iter().position(|(d, _)| d.read(cx).spec.path == spec.path) {
+            let (edit, subs) = self.side.unsaved.remove(i);
+            edit.update(cx, |d, cx| {
+                d.review = Some(done);
+                d.set_spec(spec, cx);
+                d.set_find(find, cx);
+            });
+            cx.emit(EditShown { editor: Some(edit.read(cx).right.clone()), again: true });
+            (self.side.edit, self.side.edit_subs, self.side.typed) = (Some(edit), subs, true);
+            return cx.notify();
+        }
+        let (root, email, font) = (self.root.clone(), self.side.email.clone(), self.side.font_size);
+        let edit = cx.new(|cx| {
+            let mut d = DiffEditView::new(root, spec, email, false, font, cx);
+            (d.review, d.jump) = (Some(done), true);
+            d.set_find(find, cx);
+            d
+        });
+        let right = edit.read(cx).right.clone();
+        self.side.edit_subs = vec![
+            cx.subscribe(&edit, |v, _, ev: &Request, cx| v.pass_on(ev, cx)),
+            cx.subscribe(&right, |v, right, ev: &EditorEvent, cx| {
+                if matches!(ev, EditorEvent::Changed | EditorEvent::Saved) {
+                    v.side.typed |= right.read(cx).buf.is_dirty() && v.side.edit.as_ref().is_some_and(|d| d.read(cx).right == right);
+                    cx.notify();
+                }
+            }),
+        ];
+        self.side.edit = Some(edit);
+        cx.emit(EditShown { editor: Some(right), again: false });
         cx.notify();
+    }
+
+    /// Takes the shown diff away; one with unsaved edits is kept aside.
+    fn clear_shown(&mut self, cx: &mut Context<Self>) {
+        self.side.diff = None;
+        self.side.typed = false;
+        self.side.unsaved.retain(|(d, _)| d.read(cx).is_dirty(cx));
+        let subs = std::mem::take(&mut self.side.edit_subs);
+        if let Some(edit) = self.side.edit.take() {
+            cx.emit(EditShown { editor: None, again: false });
+            if edit.read(cx).is_dirty(cx) {
+                self.side.unsaved.push((edit, subs));
+            }
+        }
+    }
+
+    /// The editors of the files shown to edit: the one in front, and those with unsaved edits.
+    pub fn editors(&self, cx: &App) -> Vec<Entity<Editor>> {
+        self.side.edit.iter().chain(self.side.unsaved.iter().map(|(d, _)| d)).map(|d| d.read(cx).right.clone()).collect()
+    }
+
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        self.editors(cx).iter().any(|e| e.read(cx).buf.is_dirty())
     }
 
     /// The first file, in the order they're shown, beside the list.

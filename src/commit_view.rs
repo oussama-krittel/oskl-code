@@ -3,6 +3,7 @@
 use crate::editor::{Editor, EditorEvent, EditorMode};
 use crate::git::{self, CommitDetails, FileStatus, Rev};
 use crate::request::{Back, DiffSpec, Request};
+use crate::list_keys::{Collapse, Expand};
 use crate::{theme, ui, util};
 use gpui::prelude::*;
 use gpui::*;
@@ -79,6 +80,10 @@ pub fn bind_keys() {
         crate::keybindings::kb("down", Next, c),
         crate::keybindings::kb("{up}", Prev, c),
         crate::keybindings::kb("up", Prev, c),
+        crate::keybindings::kb("{right}", Expand, c),
+        crate::keybindings::kb("right", Expand, c),
+        crate::keybindings::kb("{left}", Collapse, c),
+        crate::keybindings::kb("left", Collapse, c),
         crate::keybindings::kb("enter", OpenSelected, c),
         crate::keybindings::kb("o", OpenSelected, c),
         crate::keybindings::kb("y", CopySha, c),
@@ -111,6 +116,8 @@ pub struct CommitView {
     pub side: compare::Side,
     /// Collapsed folders of the tree view.
     collapsed: HashSet<String>,
+    /// The closed folder the keyboard is on (None: on the picked file).
+    at_folder: Option<String>,
     /// Shown beside the history in the Git tab: a smaller title and less padding.
     pub compact: bool,
     /// Opening a pull request from the compared branch into the base.
@@ -138,6 +145,14 @@ pub struct PrForm {
 /// After a pull request was opened from the form: its number.
 pub struct PrCreated(pub u64);
 impl EventEmitter<PrCreated> for CommitView {}
+
+/// A file of "my changes" is shown to edit: the workspace saves and checks it like any other.
+/// `None`: what is shown now can't be edited. `again`: one it already follows.
+pub struct EditShown {
+    pub editor: Option<Entity<Editor>>,
+    pub again: bool,
+}
+impl EventEmitter<EditShown> for CommitView {}
 
 impl EventEmitter<Request> for CommitView {}
 
@@ -176,6 +191,7 @@ impl CommitView {
             picker: None,
             side: compare::Side::new(cx),
             collapsed: HashSet::new(),
+            at_folder: None,
             compact: false,
             create: None,
             _task: task,
@@ -408,6 +424,7 @@ impl CommitView {
 
     fn typing(&self, window: &Window, cx: &App) -> bool {
         self.create.iter().flat_map(|f| [&f.title, &f.body]).chain(self.side.inputs()).any(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self.side.edit.as_ref().is_some_and(|d| [&d.read(cx).left, &d.read(cx).right].into_iter().any(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx)))
     }
 
     /// What `other` changed since it split from `base` (like comparing branches on GitHub).
@@ -479,19 +496,81 @@ impl CommitView {
         }
     }
 
-    /// Moves through the files in the order they're shown (folded ones skipped).
+    /// Moves through what's shown: the files, and the closed folders (an open one is passed over,
+    /// it's what's inside that counts).
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let shown: Vec<usize> = self.rows().into_iter().filter_map(|r| if let FileRow::File { ix, .. } = r { Some(ix) } else { None }).collect();
-        if shown.is_empty() {
+        let rows = self.rows();
+        let Some(d) = &self.details else { return };
+        let stop = |i: &usize| !matches!(rows[*i], FileRow::Folder { open: true, .. });
+        // From a file folded away: its folder.
+        let at = row_of(&rows, self.at_folder.as_deref(), Some(self.selected)).or_else(|| folder_holding(&rows, &d.files.get(self.selected)?.path));
+        let to = match at {
+            Some(at) if by > 0 => (at + 1..rows.len()).find(stop),
+            Some(at) => (0..at).rev().find(stop),
+            None if by > 0 => (0..rows.len()).find(stop),
+            None => (0..rows.len()).rev().find(stop),
+        };
+        if let Some(to) = to {
+            self.go_to_row(&rows[to], cx);
+        }
+    }
+
+    /// The keyboard goes to a file (comparing, its diff shows) or a folder (the diff stays).
+    fn go_to_row(&mut self, row: &FileRow, cx: &mut Context<Self>) {
+        match row {
+            FileRow::Folder { key, .. } => self.at_folder = Some(key.clone()),
+            FileRow::File { ix, .. } => {
+                self.at_folder = None;
+                if *ix != self.selected {
+                    self.selected = *ix;
+                    if self.split() {
+                        self.show(*ix, cx);
+                    }
+                }
+            }
+        }
+        self.keep_in_view();
+        cx.notify();
+    }
+
+    /// → on a closed folder opens it and goes in: to the file already picked when it's in there
+    /// (or the closed folder it's in), else to the first row.
+    fn open_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.at_folder.take() else { return };
+        self.collapsed.remove(&key);
+        let rows = self.rows();
+        let Some(at) = row_of(&rows, Some(&key), None) else { return cx.notify() };
+        let picked = self.details.as_ref().and_then(|d| d.files.get(self.selected)).map(|f| f.path.clone()).filter(|p| p.strip_prefix(key.as_str()).is_some_and(|p| p.starts_with('/')));
+        let to = picked
+            .and_then(|p| row_of(&rows, None, Some(self.selected)).or_else(|| folder_holding(&rows, &p)))
+            .or_else(|| (at + 1..rows.len()).find(|i| !matches!(rows[*i], FileRow::Folder { open: true, .. })));
+        if let Some(to) = to {
+            self.go_to_row(&rows[to], cx);
+        }
+    }
+
+    /// ← closes the folder the picked file (or closed folder) is in, and goes to it. What the
+    /// diff shows stays.
+    fn close_folder(&mut self, cx: &mut Context<Self>) {
+        // (A search shows what it found with every folder open.)
+        if self.side.found.is_some() {
             return;
         }
-        let at = shown.iter().position(|ix| *ix == self.selected).unwrap_or(0) as isize;
-        let to = shown[(at + by).clamp(0, shown.len() as isize - 1) as usize];
-        if to != self.selected && self.split() {
-            self.show(to, cx);
+        let Some(path) = self.at_folder.clone().or_else(|| Some(self.details.as_ref()?.files.get(self.selected)?.path.clone())) else { return };
+        let rows = self.rows();
+        if let Some(row @ FileRow::Folder { key, .. }) = folder_holding(&rows, &path).map(|i| &rows[i]) {
+            self.collapsed.insert(key.clone());
+            self.go_to_row(row, cx);
         }
-        self.selected = to;
-        self.keep_in_view();
+    }
+
+    /// A click on a folder: closed, the keyboard is on it.
+    fn toggle_folder(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.at_folder = None;
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_string());
+            self.at_folder = Some(key.to_string());
+        }
         cx.notify();
     }
 
@@ -503,7 +582,15 @@ impl CommitView {
     }
 
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
-        self.open(self.selected, true, cx);
+        // Comparing, the picked file's diff is already beside the files.
+        if self.split() {
+            return;
+        }
+        if self.at_folder.is_some() {
+            self.open_folder(cx);
+        } else {
+            self.open(self.selected, true, cx);
+        }
     }
     fn copy_sha(&mut self, _: &CopySha, _: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.sha.clone()));
@@ -635,6 +722,8 @@ impl Render for CommitView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::next))
             .on_action(cx.listener(Self::prev))
+            .on_action(cx.listener(|v, _: &Expand, _, cx| v.open_folder(cx)))
+            .on_action(cx.listener(|v, _: &Collapse, _, cx| v.close_folder(cx)))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::copy_sha))
             .on_action(cx.listener(Self::toggle_reviewed))
@@ -686,6 +775,7 @@ impl Render for CommitView {
         let files = self.rows().into_iter().enumerate().map(|(row_ix, row)| match row {
             FileRow::Folder { key, label, depth, open } => {
                 let name = label.rsplit(" / ").next().unwrap_or(&label).to_string();
+                let here = self.at_folder.as_ref() == Some(&key);
                 div()
                     .id(("commit-folder", row_ix))
                     .debug_selector({
@@ -700,12 +790,10 @@ impl Render for CommitView {
                     .pr(px(8.))
                     .rounded(px(3.))
                     .cursor_pointer()
+                    .when(here, |d| d.bg(if focused { theme::selected_focused() } else { theme::selected() }))
                     .hover(|s| s.bg(theme::hover()))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if !view.collapsed.remove(&key) {
-                            view.collapsed.insert(key.clone());
-                        }
-                        cx.notify();
+                        view.toggle_folder(&key, cx);
                     }))
                     .child(ui::small_icon(if open { "chevron-down" } else { "chevron-right" }, theme::fg()))
                     .child(ui::folder_icon(&name, open))
@@ -731,10 +819,11 @@ impl Render for CommitView {
                     .pr(px(8.))
                     .rounded(px(3.))
                     .cursor_pointer()
-                    .when(selected, |d| d.bg(if focused { theme::selected_focused() } else { theme::selected() }))
+                    .when(selected, |d| d.bg(if focused && self.at_folder.is_none() { theme::selected_focused() } else { theme::selected() }))
                     .hover(|s| s.bg(theme::hover()))
                     .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
                         view.selected = ix;
+                        view.at_folder = None;
                         view.open(ix, ev.click_count() < 2, cx);
                         cx.notify();
                     }))

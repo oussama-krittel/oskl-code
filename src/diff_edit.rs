@@ -1,5 +1,6 @@
-//! Editable diff for working-tree changes (Index ↔ Working Tree), like VS Code:
-//! the right side is a normal editor, the left side is the read-only index.
+//! Editable diff of a file as it is on disk with what's staged (Index ↔ Working Tree), like VS
+//! Code, or with a commit (comparing my changes): the right side is a normal editor, the left
+//! side is read-only.
 
 use crate::editor::{DiffRole, Editor, EditorEvent, EditorMode};
 use crate::git::{self, Rev};
@@ -31,6 +32,12 @@ pub struct DiffEditView {
     pub spec: DiffSpec,
     pub left: Entity<Editor>,
     pub right: Entity<Editor>,
+    /// Beside a comparison's files: checked off or not (None: no such button).
+    pub review: Option<bool>,
+    /// Go to the first change once the diff is known.
+    pub jump: bool,
+    /// What a comparison's search looks for, marked on the editable side.
+    find: Option<regex::Regex>,
     inline: bool,
     split: f32,
     dragging_split: bool,
@@ -42,7 +49,7 @@ pub struct DiffEditView {
 impl EventEmitter<Request> for DiffEditView {}
 
 impl DiffEditView {
-    pub fn new(root: PathBuf, spec: DiffSpec, email: Option<String>, blame: bool, font_size: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, spec: DiffSpec, email: Option<String>, blame: bool, font_size: f32, cx: &mut Context<Self>) -> Self {
         let link = Rc::new(Cell::new((0f32, 0u64)));
         let path = root.join(&spec.path);
         let right = cx.new(|cx| {
@@ -54,6 +61,7 @@ impl DiffEditView {
             ed.font_size = font_size;
             ed.blame_gutter = blame;
             ed.user_email = email.clone();
+            ed.diff_base = Some(spec.old_side());
             ed.load(path.clone(), Some(root.clone()), cx);
             ed
         });
@@ -69,6 +77,10 @@ impl DiffEditView {
         });
         let subs = vec![
             cx.observe(&right, |view, right, cx| {
+                let first = right.read(cx).decors.as_ref().map(|d| if view.inline { d.inline.hunks.first() } else { d.right.hunks.first() }.copied());
+                if let Some(first) = first.filter(|_| std::mem::take(&mut view.jump)).flatten() {
+                    right.update(cx, |r, cx| r.go_to(first, 0, cx));
+                }
                 // Keep the read-only index side in step with the diff the right side computed.
                 if let Some(d) = right.read(cx).decors.clone() {
                     view.left.update(cx, |l, cx| {
@@ -82,19 +94,24 @@ impl DiffEditView {
                 cx.notify();
             }),
             cx.observe(&left, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&left, window, |_, _, ev: &EditorEvent, _, cx| {
+            cx.subscribe(&right, |view, _, ev: &EditorEvent, cx| {
+                if matches!(ev, EditorEvent::Changed) && view.find.is_some() {
+                    view.mark_found(false, cx);
+                }
+            }),
+            cx.subscribe(&left, |_, _, ev: &EditorEvent, cx| {
                 if let EditorEvent::OpenCommit(sha) = ev {
                     cx.emit(Request::OpenCommit(sha.clone()));
                 }
             }),
         ];
-        let mut view = Self { root, spec, left, right, inline: crate::editor::diff_inline(), split: 0.5, dragging_split: false, body_bounds: Default::default(), _subs: subs, _blame_task: None };
+        let mut view = Self { root, spec, left, right, review: None, jump: false, find: None, inline: crate::editor::diff_inline(), split: 0.5, dragging_split: false, body_bounds: Default::default(), _subs: subs, _blame_task: None };
         view.load_left_blame(cx);
         view
     }
 
     pub fn title(&self) -> String {
-        format!("{} (Index ↔ Working Tree)", ui::file_name(&self.spec.path))
+        format!("{} ({} ↔ Working Tree)", ui::file_name(&self.spec.path), self.spec.left.label())
     }
 
     pub fn focus_target(&self, cx: &App) -> FocusHandle {
@@ -102,16 +119,67 @@ impl DiffEditView {
     }
 
     fn load_left_blame(&mut self, cx: &mut Context<Self>) {
-        let (root, path) = (self.root.clone(), self.spec.path.clone());
-        let task = cx.background_executor().spawn(async move {
-            let text = git::read_rev(&root, &Rev::Index, &path)?;
-            git::blame(&root, &path, None, Some(&text)).ok().map(|b| b.lines)
-        });
+        let (root, (rev, path)) = (self.root.clone(), self.spec.old_side());
+        let task = cx.background_executor().spawn(async move { crate::diff_view::blame_side(&root, &rev, &path) });
         let left = self.left.clone();
         self._blame_task = Some(cx.spawn(async move |_, cx| {
             let lines = task.await;
             left.update(cx, |l, cx| l.set_blame_lines(lines, cx));
         }));
+    }
+
+    /// The same file compared with another version (or the same one, read again): the text, the
+    /// cursor and the undo steps stay.
+    pub fn set_spec(&mut self, spec: DiffSpec, cx: &mut Context<Self>) {
+        let old = spec.old_side();
+        self.spec = spec;
+        self.right.update(cx, |r, _| r.diff_base = Some(old));
+        self.refresh(cx);
+    }
+
+    /// Marks what a comparison's search looks for (None clears it). A new search goes to the
+    /// first match; the same one again leaves the cursor alone.
+    pub fn set_find(&mut self, re: Option<regex::Regex>, cx: &mut Context<Self>) {
+        let new = re.as_ref().map(|r| r.as_str()) != self.find.as_ref().map(|r| r.as_str());
+        self.find = re;
+        if new {
+            self.jump &= self.find.is_none();
+            self.mark_found(self.find.is_some(), cx);
+        }
+    }
+
+    fn found(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
+        let Some(re) = &self.find else { return Vec::new() };
+        let buf = &self.right.read(cx).buf;
+        re.find_iter(&buf.text()).filter(|m| m.start() < m.end()).take(20_000).map(|m| buf.rope.byte_to_char(m.start())..buf.rope.byte_to_char(m.end())).collect()
+    }
+
+    fn mark_found(&mut self, go: bool, cx: &mut Context<Self>) {
+        let found = self.found(cx);
+        let from = self.right.read(cx).buf.sel.range().start;
+        let at = found.iter().position(|m| m.start >= from).or((!found.is_empty()).then_some(0));
+        self.right.update(cx, |r, cx| {
+            if let Some(m) = at.filter(|_| go).map(|i| found[i].clone()) {
+                r.select_range(m, cx);
+            }
+            r.set_find_matches(std::sync::Arc::new(found), at, cx);
+        });
+    }
+
+    /// The next match, round to the first: which one it is.
+    pub fn find_next(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let found = self.found(cx);
+        let sel = self.right.read(cx).buf.sel.range();
+        let at = found.iter().position(|m| m.start >= sel.end && m.start != sel.start).or((!found.is_empty()).then_some(0))?;
+        self.right.update(cx, |r, cx| {
+            r.select_range(found[at].clone(), cx);
+            r.set_find_matches(std::sync::Arc::new(found), Some(at), cx);
+        });
+        Some(at)
+    }
+
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        self.right.read(cx).buf.is_dirty()
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -269,13 +337,15 @@ impl Render for DiffEditView {
             // One line at any width: the path and labels shorten, the buttons stay.
             .child(ui::file_icon(&self.spec.path).flex_none())
             .child(div().min_w(px(40.)).overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(theme::MONO_FONT).text_color(theme::fg_bright()).child(self.spec.path.clone()))
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg_muted()).child("Index ↔ Working Tree"))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme::fg_muted()).child(format!("{} ↔ Working Tree", self.spec.left.label())))
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(10.5)).px(px(6.)).rounded(px(3.)).bg(theme::selected()).child(if dirty { "editing • unsaved" } else { "editable" }))
             .child(div().flex_none().text_color(theme::git_added()).child(format!("+{added}")))
             .child(div().flex_none().text_color(theme::git_deleted()).child(format!("-{removed}")))
             .child(div().flex_1())
-            .child(ui::icon_button("de-stage", "plus").debug_selector(|| "de-stage".into()).tooltip(ui::tooltip("Stage the change at the cursor, or the selected lines")).on_click(cx.listener(|v, _, _, cx| v.stage_part(cx))))
-            .child(ui::icon_button("de-discard", "discard").debug_selector(|| "de-discard".into()).tooltip(ui::tooltip("Discard the change at the cursor, or the selected lines (⌘Z undoes)")).on_click(cx.listener(|v, _, _, cx| v.discard_part(cx))))
+            // Staging and discarding work on what isn't staged, which is what this shows only
+            // against the index.
+            .when(self.spec.left == Rev::Index, |d| d.child(ui::icon_button("de-stage", "plus").debug_selector(|| "de-stage".into()).tooltip(ui::tooltip("Stage the change at the cursor, or the selected lines")).on_click(cx.listener(|v, _, _, cx| v.stage_part(cx)))))
+            .when(self.spec.left == Rev::Index, |d| d.child(ui::icon_button("de-discard", "discard").debug_selector(|| "de-discard".into()).tooltip(ui::tooltip("Discard the change at the cursor, or the selected lines (⌘Z undoes)")).on_click(cx.listener(|v, _, _, cx| v.discard_part(cx)))))
             .child(ui::icon_button("de-prev", "arrow-up").tooltip(ui::tooltip("Previous change (⇧F7)")).on_click(cx.listener(|v, _, w, cx| v.step(false, w, cx))))
             .child(ui::icon_button("de-next", "arrow-down").tooltip(ui::tooltip("Next change (F7)")).on_click(cx.listener(|v, _, w, cx| v.step(true, w, cx))))
             .when(changes > 0, |d| d.child(ui::count(format!("{at} / {changes}")).debug_selector(|| "de-position".into()).min_w(px(30.)).text_center()))
@@ -307,7 +377,10 @@ impl Render for DiffEditView {
             .child(ui::icon_button("de-history", "history").debug_selector(|| "de-history".into()).tooltip(ui::tooltip("This file's history")).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::FileHistory(v.root.join(&v.spec.path))))))
             .child(ui::icon_button("de-open", "open").tooltip(ui::tooltip("Open the file")).on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(Request::OpenFile { path: path.clone(), line: None, preview: false });
-            })));
+            })))
+            .when_some(self.review, |d, done| {
+                d.child(ui::review_button(done).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::MarkReviewed { root: v.root.clone(), path: v.spec.path.clone() }))))
+            });
 
         div()
             .key_context("DiffEdit")

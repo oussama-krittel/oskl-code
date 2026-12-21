@@ -813,12 +813,7 @@ impl DiffView {
             .when(self.history, |d| d.child(ui::icon_button("file-history", "history").debug_selector(|| "file-history".into()).tooltip(ui::tooltip("This file's history")).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::FileHistory(v.root.join(&v.spec.path)))))))
             .child(ui::icon_button("open-file", "open").debug_selector(|| "open-file".into()).tooltip(ui::tooltip("Open the file")).on_click(cx.listener(|v, _, w, cx| v.open_file(&OpenFile, w, cx))))
             .when_some(self.review, |d, done| {
-                d.child(
-                    ui::button("pr-mark-reviewed", if done { "Reviewed" } else { "Mark reviewed" }, done.then_some("check"), if done { ui::Btn::Ghost } else { ui::Btn::Secondary })
-                        .debug_selector(|| "pr-mark-reviewed".into())
-                        .tooltip(ui::tooltip(if done { "Take the check back" } else { "Check this file off" }))
-                        .on_click(cx.listener(|v, _, _, cx| cx.emit(Request::MarkReviewed { root: v.root.clone(), path: v.spec.path.clone() }))),
-                )
+                d.child(ui::review_button(done).on_click(cx.listener(|v, _, _, cx| cx.emit(Request::MarkReviewed { root: v.root.clone(), path: v.spec.path.clone() }))))
             })
     }
 
@@ -829,7 +824,7 @@ impl DiffView {
     }
 }
 
-fn blame_side(root: &std::path::Path, rev: &Rev, path: &str) -> Option<BlameLines> {
+pub(crate) fn blame_side(root: &std::path::Path, rev: &Rev, path: &str) -> Option<BlameLines> {
     let blame = match rev {
         Rev::Empty | Rev::Stage(_) | Rev::File(_) => return None,
         Rev::Commit(sha) => git::blame(root, path, Some(sha), None),

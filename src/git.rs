@@ -766,6 +766,13 @@ pub fn read_rev(root: &Path, rev: &Rev, path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).replace("\r\n", "\n"))
 }
 
+/// No zero byte near its start, as git tells text from binary files.
+pub fn is_text(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(8000).read_to_end(&mut head)).is_ok() && !head.contains(&0)
+}
+
 /// A file as it is in a revision, on disk (to show pictures, PDFs and documents): the file
 /// itself for the working tree, otherwise a copy kept under the temp folder, named by its
 /// content so each version is written once.

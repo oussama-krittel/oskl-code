@@ -882,6 +882,13 @@ pub fn repo_badge(root: &std::path::Path, dim: bool) -> Div {
         .child(letter)
 }
 
+/// "Mark reviewed" at the end of a diff's header.
+pub fn review_button(done: bool) -> Stateful<Div> {
+    button("pr-mark-reviewed", if done { "Reviewed" } else { "Mark reviewed" }, done.then_some("check"), if done { Btn::Ghost } else { Btn::Secondary })
+        .debug_selector(|| "pr-mark-reviewed".into())
+        .tooltip(tooltip(if done { "Take the check back" } else { "Check this file off" }))
+}
+
 /// "Reviewed": the same mark in Review, a commit or comparison, and a pull request's files.
 /// A green check when reviewed; a faint one to click when not.
 pub fn reviewed_mark(on: bool) -> Div {

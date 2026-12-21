@@ -318,7 +318,7 @@ impl GitView {
         let spec = DiffSpec { path: c.path.clone(), old_path: c.orig_path.clone(), left, right: right.clone(), back: None };
         if right == Rev::Working {
             let font = self.font_size;
-            let edit = cx.new(|cx| DiffEditView::new(root, spec, email, false, font, window, cx));
+            let edit = cx.new(|cx| DiffEditView::new(root, spec, email, false, font, cx));
             self._detail_subs = vec![cx.subscribe_in(&edit, window, |_, _, req: &Request, _, cx| match req {
                 Request::Message(m) => cx.emit(Request::Message(m.clone())),
                 Request::Error(e) => cx.emit(Request::Error(e.clone())),
