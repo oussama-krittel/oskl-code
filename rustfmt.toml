@@ -1,0 +1,2 @@
+# Laid out by hand (see CONTRIBUTING.md): rustfmt leaves it alone, format on save too.
+disable_all_formatting = true

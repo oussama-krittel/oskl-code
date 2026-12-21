@@ -22,6 +22,7 @@ mod editor;
 mod emmet;
 mod file_tree;
 mod findbar;
+mod formatted;
 mod git;
 mod git_panel;
 mod graph;

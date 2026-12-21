@@ -479,6 +479,24 @@ impl CommitView {
         })
     }
 
+    /// A file picked in the page: a commit's shows beside the files. (Under the history, and
+    /// under a new pull request's form, the page around takes it; a picture has its own tab.)
+    fn pick(&mut self, ix: usize, preview: bool, cx: &mut Context<Self>) {
+        let picture = self.details.as_ref().and_then(|d| d.files.get(ix)).is_some_and(|f| crate::preview::opens_as_preview(std::path::Path::new(&f.path)));
+        if self.compact || self.compare.is_some() || picture {
+            return self.open(ix, preview, cx);
+        }
+        self.show_beside(ix, cx);
+    }
+
+    /// Shows the commit's file `path` beside its files, if it changed it.
+    pub fn show_path(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        let ix = self.details.as_ref().and_then(|d| d.files.iter().position(|f| f.path == path));
+        let Some(ix) = ix.filter(|_| self.compare.is_none() && !self.compact && !crate::preview::opens_as_preview(std::path::Path::new(path))) else { return false };
+        self.show_beside(ix, cx);
+        true
+    }
+
     /// In a tab of its own.
     fn open(&self, ix: usize, preview: bool, cx: &mut Context<Self>) {
         if let Some(spec) = self.spec(ix) {
@@ -589,7 +607,7 @@ impl CommitView {
         if self.at_folder.is_some() {
             self.open_folder(cx);
         } else {
-            self.open(self.selected, true, cx);
+            self.pick(self.selected, true, cx);
         }
     }
     fn copy_sha(&mut self, _: &CopySha, _: &mut Window, cx: &mut Context<Self>) {
@@ -824,7 +842,7 @@ impl Render for CommitView {
                     .on_click(cx.listener(move |view, ev: &ClickEvent, _, cx| {
                         view.selected = ix;
                         view.at_folder = None;
-                        view.open(ix, ev.click_count() < 2, cx);
+                        view.pick(ix, ev.click_count() < 2, cx);
                         cx.notify();
                     }))
                     .when(!tree, |d| d.child(div().flex_none().w(px(14.)).text_center().text_size(px(11.)).font_family(theme::MONO_FONT).font_weight(FontWeight::SEMIBOLD).text_color(ui::status_color(f.status)).child(f.status.letter())))

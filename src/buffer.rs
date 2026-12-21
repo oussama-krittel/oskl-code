@@ -315,6 +315,11 @@ impl Buffer {
         self.version != self.saved_version
     }
 
+    /// Something was just undone and can still be done again.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved_version = self.version;
     }

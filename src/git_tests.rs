@@ -2468,3 +2468,40 @@ fn arrows_go_through_files_and_closed_folders_and_fold_them(cx: &mut gpui::TestA
     assert_eq!(press(cx, "up right"), s("lib/deep/in.txt", "lib/deep/in.txt"), "another file open: the first one inside");
     click(cx, "files-as-tree");
 }
+
+#[gpui::test]
+fn a_commits_file_shows_beside_its_files_in_the_same_tab(cx: &mut gpui::TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        sh(dir, INIT);
+        sh(dir, "echo a > a.txt && echo b > b.txt && git add . && git commit -qm one && echo c >> a.txt && echo c >> b.txt && git commit -qam 'Two files'");
+    });
+    settle(&ws, cx);
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    let sha = crate::git::run(&root, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    ws.update_in(cx, |ws, w, cx| ws.handle_request(&Request::OpenCommit(sha.clone()), w, cx));
+    let page = comparison(&ws, cx);
+    settle(&ws, cx);
+    assert!(cx.debug_bounds("commit-details").is_none(), "the whole commit first");
+    let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
+    let shown = |cx: &mut VisualTestContext| {
+        settle(&ws, cx);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), tabs, "no other tab");
+        page.read_with(cx, |p, cx| p.place(cx).1)
+    };
+    click(cx, "commit-file-b.txt");
+    assert_eq!(shown(cx), "b.txt");
+    let _ = (at(cx, "compare-files"), at(cx, "open-file"));
+    assert!(cx.debug_bounds("pr-mark-reviewed").is_none() && cx.debug_bounds("compare-progress").is_none(), "reviewing is for comparisons");
+    cx.simulate_keystrokes("up");
+    assert_eq!(shown(cx), "a.txt");
+    // Clicked under the commit in the graph: here too.
+    let spec = DiffSpec { path: "b.txt".into(), old_path: None, left: Rev::Commit(format!("{sha}^")), right: Rev::Commit(sha.clone()), back: Some(crate::request::Back::Commit(sha.clone())) };
+    ws.update_in(cx, |ws, w, cx| ws.handle_request(&Request::OpenDiff { spec, preview: true }, w, cx));
+    assert_eq!(shown(cx), "b.txt");
+    // Back to the message, and Enter on a file.
+    click(cx, "commit-details");
+    assert_eq!(shown(cx), "");
+    assert!(cx.debug_bounds("compare-files").is_none());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), "b.txt");
+}

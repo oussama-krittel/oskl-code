@@ -14,6 +14,9 @@ pub struct Side {
     /// The picked file's diff, beside the files, and the files checked off.
     pub diff: Option<Entity<crate::diff_view::DiffView>>,
     pub reviewed: HashSet<String>,
+    /// A commit's page turned into its files beside the diff.
+    beside: bool,
+    _stats: Option<Task<()>>,
     /// Or, comparing my changes with the uncommitted ones taken in, its diff to edit; and the
     /// ones left with edits not saved yet, back when their file is picked again.
     pub edit: Option<Entity<DiffEditView>>,
@@ -95,6 +98,8 @@ impl Side {
         Self {
             diff: None,
             reviewed: HashSet::new(),
+            beside: false,
+            _stats: None,
             edit: None,
             unsaved: Vec::new(),
             edit_subs: Vec::new(),
@@ -162,7 +167,54 @@ pub fn base_for_work(root: &Path) -> String {
 impl CommitView {
     /// The files beside the diff of the one picked.
     pub(super) fn split(&self) -> bool {
-        self.compare.is_some() && self.create.is_none()
+        self.compare.is_some() && self.create.is_none() || self.side.beside
+    }
+
+    /// A commit's file: the page turns into its files beside the diff.
+    pub(super) fn show_beside(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.side.beside, true) && self.side.file_stats.is_empty()
+            && let Some(d) = self.details.clone()
+        {
+            let root = self.root.clone();
+            let read = cx.background_executor().spawn(async move { file_lines_changed(&root, &d) });
+            self.side._stats = Some(cx.spawn(async move |this, cx| {
+                let stats = read.await.unwrap_or_default();
+                this.update(cx, |v, cx| {
+                    v.side.file_stats = stats;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        self.selected = ix;
+        self.show(ix, cx);
+        self.keep_in_view();
+    }
+
+    /// Over a commit's files and diff: which commit, and the way back to its details.
+    fn render_commit_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (sha, subject, who) = self.details.as_ref().map(|d| (d.sha[..d.sha.len().min(7)].to_string(), d.subject().to_string(), d.author.clone())).unwrap_or_default();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(28.))
+            .child(
+                ui::button("commit-details", "Commit details", Some("chevron-left"), ui::Btn::Ghost)
+                    .debug_selector(|| "commit-details".into())
+                    .tooltip(ui::tooltip("The whole message, the author and the date"))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.side.beside = false;
+                        v.clear_shown(cx);
+                        v.side.search.update(cx, |e, cx| e.set_text("", cx));
+                        v.side.found = None;
+                        v.side.refocus = true;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_none().font_family(theme::MONO_FONT).text_size(theme::text_sm()).text_color(theme::accent()).child(sha))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(subject))
+            .child(div().flex_none().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(who))
     }
 
     /// The files' paths (tests).
@@ -436,7 +488,7 @@ impl CommitView {
     }
 
     pub(super) fn toggle_reviewed(&mut self, _: &ToggleReviewed, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.split() || self.at_folder.is_some() {
+        if self.compare.is_none() || !self.split() || self.at_folder.is_some() {
             return;
         }
         let Some(path) = self.details.as_ref().and_then(|d| d.files.get(self.selected)).map(|f| f.path.clone()) else { return };
@@ -486,7 +538,8 @@ impl CommitView {
                         v.selected = ix;
                         v.show(ix, cx);
                     }))
-                    .child(
+                    .when(self.compare.is_some(), |row| {
+                        row.child(
                         div()
                             .id(("compare-check", ix))
                             .debug_selector(move || check_sel)
@@ -498,7 +551,8 @@ impl CommitView {
                                 let done = v.side.reviewed.contains(&path);
                                 v.set_reviewed(&path, !done, cx);
                             })),
-                    )
+                        )
+                    })
                     .child(div().flex_none().w(px(14.)).text_center().text_size(theme::text_sm()).font_family(theme::MONO_FONT).font_weight(FontWeight::SEMIBOLD).text_color(ui::status_color(f.status)).child(f.status.letter()))
                     .child(ui::file_icon(&name))
                     .child(div().flex_shrink_0().max_w(relative(0.8)).overflow_hidden().text_ellipsis().whitespace_nowrap().when(deleted, |d| d.text_color(theme::fg_muted()).line_through()).child(name))
@@ -539,7 +593,7 @@ impl CommitView {
             .h(theme::h_bar())
             .px(px(10.))
             .child(div().text_size(theme::text_sm()).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_dim()).child(format!("{n} file{}", if n == 1 { "" } else { "s" })))
-            .child(ui::count(format!("{done} of {n} reviewed")).debug_selector(|| "compare-progress".into()))
+            .when(self.compare.is_some(), |d| d.child(ui::count(format!("{done} of {n} reviewed")).debug_selector(|| "compare-progress".into())))
             .child(div().flex_1())
             .child(
                 ui::icon_button("files-as-tree", if tree { "list-flat" } else { "list-tree" })
@@ -608,7 +662,7 @@ impl CommitView {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_none().px(px(12.)).py(px(4.)).child(self.render_compare_bar(cx)))
+            .child(div().flex_none().px(px(12.)).py(px(4.)).child(if self.compare.is_some() { self.render_compare_bar(cx).into_any_element() } else { self.render_commit_bar(cx).into_any_element() }))
             .child(
                 div()
                     .id("compare-split")
@@ -800,7 +854,7 @@ impl CommitView {
         let (root, email, font) = (self.root.clone(), self.side.email.clone(), self.side.font_size);
         let diff = cx.new(|cx| {
             let mut d = crate::diff_view::DiffView::new(root, spec, email, false, font, cx);
-            d.review = Some(done);
+            d.review = self.compare.is_some().then_some(done);
             d
         });
         if let Some(re) = self.search_regex(cx) {

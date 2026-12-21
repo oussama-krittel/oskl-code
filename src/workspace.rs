@@ -605,7 +605,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("compare-clipboard", "Compare with clipboard: this file, or its selection, against what you copied", false),
     ("todos", "Show TODOs: TODO, FIXME, HACK and XXX comments across the project, in Search", false),
     ("sticky", "Sticky scroll, the function or heading you're in pinned at the top: sticky on | off", true),
-    ("formatonsave", "Format on ⌘S: formatonsave on | off (default on)", true),
+    ("formatonsave", "Format on save, ⌘S and auto save: formatonsave on | off (default on)", true),
     ("problems", "List lint and TypeScript problems (click to jump)", false),
     ("check", "Lint/type-check on save: check on | off | now", true),
     ("vsplit", "Split right (⌘\\), optionally opening a file: vsplit <path>", true),
@@ -738,6 +738,8 @@ pub struct Workspace {
     /// Result editor of each merge editor tab.
     merge_results: Vec<(Entity<crate::merge_view::MergeView>, Entity<Editor>)>,
     autosave_tasks: std::collections::HashMap<EntityId, Task<()>>,
+    /// Why files can't be formatted, as already said while auto saving (once each).
+    format_told: HashSet<String>,
     lint_diags: FileDiags,
     ts_diags: FileDiags,
     data_diags: FileDiags,
@@ -910,6 +912,7 @@ impl Workspace {
             diff_rights: Vec::new(),
             compare_rights: Vec::new(),
             merge_results: Vec::new(),
+            format_told: HashSet::new(),
             autosave_tasks: Default::default(),
             lint_diags: Default::default(),
             ts_diags: Default::default(),
@@ -1803,6 +1806,15 @@ impl Workspace {
             }
             Request::PreviewRev { rev, path } => self.open_rev_preview(rev.clone(), path.clone(), false, window, cx),
             Request::OpenDiff { spec, preview } => {
+                // A file of the commit whose page is in front (clicked under it in the graph):
+                // beside the page's files.
+                if let Some(crate::request::Back::Commit(sha)) = &spec.back
+                    && let Some(TabKind::Commit(c)) = self.active.map(|ix| &self.tabs[ix].kind)
+                    && c.read(cx).sha == *sha
+                    && c.clone().update(cx, |c, cx| c.show_path(&spec.path, cx))
+                {
+                    return;
+                }
                 // A single click (preview) shows the diff but leaves the keyboard where it was,
                 // like the explorer; Enter / double-click go into it.
                 self.keep_focus = *preview;
@@ -3566,7 +3578,12 @@ impl Workspace {
             return self.activate(ix, window, cx);
         }
         let root = self.git_root(cx);
-        let view = cx.new(|cx| CommitView::new(root, sha, cx));
+        let (font, email) = (self.font_size, self.git.read(cx).user_email.clone());
+        let view = cx.new(|cx| {
+            let mut v = CommitView::new(root, sha, cx);
+            (v.side.font_size, v.side.email) = (font, email);
+            v
+        });
         let sub = cx.subscribe_in(&view, window, |ws, view, req: &Request, window, cx| {
             // Opening a file from a commit keeps the commit page (it was a preview, which
             // the diff would otherwise replace) so you can go back to it.
@@ -3916,11 +3933,10 @@ impl Workspace {
     }
 
     /// ⌘S: format with the project's formatter (when there is one), then save.
-    /// Autosave never formats, so text doesn't jump around while typing.
     fn save_active(&mut self, format: bool, cx: &mut Context<Self>) {
         let Some(ed) = self.active_editor() else { return };
         let path = ed.read(cx).path.clone();
-        let (Some(path), true) = (path, format) else { return self.finish_save(ed, cx) };
+        let (Some(path), true) = (path.filter(|p| tools::can_format(p)), format) else { return self.finish_save(ed, None, cx) };
         let root = self.root(cx);
         let text = ed.read(cx).text();
         let version = ed.read(cx).buf.version();
@@ -3930,26 +3946,30 @@ impl Workspace {
             let result = task.await;
             this.update(cx, |ws, cx| {
                 // Only apply if nothing was typed meanwhile; formatting is one undo step.
-                if let Ok((formatted, _)) = result
-                    && formatted != text
-                    && ed.read(cx).buf.version() == version
-                {
-                    ed.update(cx, |e, cx| e.apply_format(&formatted, cx));
+                let mut why = None;
+                match result {
+                    Ok((formatted, _)) if formatted != text && ed.read(cx).buf.version() == version => ed.update(cx, |e, cx| e.apply_format(&formatted, cx)),
+                    Ok(_) => {}
+                    Err(e) => why = Some(e.lines().map(str::trim).filter(|l| !l.is_empty()).take(2).collect::<Vec<_>>().join(" ")),
                 }
-                ws.finish_save(ed, cx);
+                ws.finish_save(ed, why, cx);
             })
             .ok();
         }));
     }
 
-    fn finish_save(&mut self, ed: Entity<Editor>, cx: &mut Context<Self>) {
+    /// `unformatted`: why the text is saved as typed, to say.
+    fn finish_save(&mut self, ed: Entity<Editor>, unformatted: Option<String>, cx: &mut Context<Self>) {
         if ed.read(cx).changed_on_disk() {
             return self.ask_overwrite(ed, None, cx);
         }
         match ed.update(cx, |ed, cx| ed.save(cx)) {
             Ok(()) => {
                 let name = ed.read(cx).path.as_ref().map(|p| self.rel(p, cx)).unwrap_or_default();
-                self.flash(format!("Saved {name}"), false, cx);
+                match unformatted {
+                    Some(why) => self.flash(format!("Saved {name}, not formatted. {why}"), true, cx),
+                    None => self.flash(format!("Saved {name}"), false, cx),
+                }
                 if let Some(p) = ed.read(cx).path.clone() {
                     self.repo_for(&p, cx).update(cx, |r, cx| r.refresh_status(cx));
                 }
@@ -4933,19 +4953,62 @@ impl Workspace {
                     }
                     return;
                 }
-                match editor.update(cx, |e, cx| e.save(cx)) {
-                    Ok(()) => {
-                        if let Some(p) = editor.read(cx).path.clone() {
-                            ws.repo_for(&p, cx).update(cx, |r, cx| r.refresh_status(cx));
-                        }
-                    }
-                    Err(e) => ws.flash(format!("Auto save failed: {e}"), true, cx),
-                }
-                cx.notify();
+                ws.autosave_now(editor.clone(), cx);
             })
             .ok();
         });
         self.autosave_tasks.insert(id, task);
+    }
+
+    /// Writes an edited file by itself, formatted first when that's on. Text that can't be
+    /// formatted now (half typed, no formatter) is saved as it is.
+    fn autosave_now(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
+        let e = editor.read(cx);
+        // Not over a selection or several cursors, nor right after ⌘Z: it would do again what was
+        // just undone.
+        let busy = !e.buf.sel.is_empty() || !e.buf.extra.is_empty() || e.buf.can_redo();
+        let path = e.path.clone().filter(|p| self.settings.format_on_save && !busy && tools::can_format(p));
+        let Some(path) = path else { return self.autosave_write(&editor, cx) };
+        let (root, text, version) = (self.root(cx), e.text(), e.buf.version());
+        let id = editor.entity_id();
+        let kind = path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let task = cx.background_executor().spawn(async move { tools::format(&root, &path, &text) });
+        let task = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |ws, cx| {
+                // Typed in meanwhile: that edit has its own save coming.
+                if editor.read(cx).buf.version() != version {
+                    return;
+                }
+                match result {
+                    Ok((formatted, _)) if editor.read(cx).buf.sel.is_empty() => {
+                        editor.update(cx, |e, cx| e.apply_format_typing(&formatted, cx));
+                    }
+                    // A missing formatter is said once; a file half typed is no news.
+                    Err(e) if !e.contains(" failed:\n") && !e.starts_with("Can't") && ws.format_told.insert(kind) => {
+                        ws.flash(format!("Saved without formatting. {}", e.lines().next().unwrap_or("")), true, cx);
+                    }
+                    _ => {}
+                }
+                ws.autosave_write(&editor, cx);
+            })
+            .ok();
+        });
+        self.autosave_tasks.insert(id, task);
+    }
+
+    fn autosave_write(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        // (Formatting was an edit: the save it asked for is this one.)
+        self.autosave_tasks.remove(&editor.entity_id());
+        match editor.update(cx, |e, cx| e.save(cx)) {
+            Ok(()) => {
+                if let Some(p) = editor.read(cx).path.clone() {
+                    self.repo_for(&p, cx).update(cx, |r, cx| r.refresh_status(cx));
+                }
+            }
+            Err(e) => self.flash(format!("Auto save failed: {e}"), true, cx),
+        }
+        cx.notify();
     }
 
     /// Word wrap for every code editor (all windows).
@@ -5961,7 +6024,7 @@ impl Workspace {
                 };
                 self.settings.save();
                 let on = self.settings.format_on_save;
-                self.flash(format!("Format on save {}", if on { "on (⌘S formats, autosave doesn't)" } else { "off" }), false, cx);
+                self.flash(format!("Format on save {}", if on { "on (⌘S and auto save)" } else { "off" }), false, cx);
             }
             "autosave" => {
                 let on = match rest {
@@ -7853,7 +7916,7 @@ impl Workspace {
         .when(show_toggles, |d| d.child({
             let on = self.settings.format_on_save;
             item("status-format")
-                .tooltip(ui::tooltip("Format on ⌘S with your project's formatter (click to toggle, :formatonsave on|off)"))
+                .tooltip(ui::tooltip("Format on save, ⌘S and auto save, with your project's formatter (click to toggle, :formatonsave on|off)"))
                 .child(ui::small_icon(if on { "check" } else { "close" }, if on { theme::git_added() } else { theme::fg_muted() }))
                 .child("Format")
                 .on_click(cx.listener(|ws, _, _, cx| {

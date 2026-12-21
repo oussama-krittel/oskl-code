@@ -482,3 +482,69 @@ fn the_spaces_strip_stays_put_when_the_sidebar_closes_or_a_space_is_pinned(cx: &
         assert!(tops.iter().all(|t| *t == tops[0]), "{at:?} {right}: {tops:?}");
     }
 }
+
+/// Past the second auto save waits, and what it runs.
+fn autosaved(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(1100));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn files_are_formatted_when_saved_by_hand_and_by_themselves(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        std::fs::write(dir.join("a.sql"), "select 1;\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "a\n").unwrap();
+    });
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    let disk = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+    let open = |cx: &mut VisualTestContext, f: &str| {
+        ws.update_in(cx, |ws, w, cx| ws.open_file(root.join(f), None, false, w, cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| ws.active_editor()).unwrap()
+    };
+    let formatted = "SELECT\n  a,\n  b\nFROM\n  t;\n";
+    let ed = open(cx, "a.sql");
+    ed.update(cx, |e, cx| e.apply_format("select a,b from t;\n", cx));
+    ed.update(cx, |e, cx| e.go_to(0, 18, cx));
+    autosaved(cx);
+    assert_eq!(disk("a.sql"), formatted, "by itself");
+    ed.read_with(cx, |e, _| {
+        assert_eq!((e.text().as_str(), e.buf.is_dirty(), e.cursor_rc()), (formatted, false, (4, 4)), "shown too, the cursor after the same ;");
+    });
+
+    // Undone, it isn't done again behind your back.
+    ed.update(cx, |e, _| e.buf.undo());
+    ed.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Changed));
+    autosaved(cx);
+    assert_eq!(disk("a.sql"), "select a,b from t;\n");
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert_eq!(disk("a.sql"), formatted, "by hand");
+
+    // Switched off: as typed, both ways.
+    ws.update(cx, |ws, _| ws.settings.format_on_save = false);
+    ed.update(cx, |e, cx| e.apply_format("select 2;\n", cx));
+    autosaved(cx);
+    assert_eq!(disk("a.sql"), "select 2;\n");
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert_eq!(disk("a.sql"), "select 2;\n");
+    ws.update(cx, |ws, _| ws.settings.format_on_save = true);
+
+    // A kind of file nothing formats is just saved, with nothing to say about it.
+    ws.update(cx, |ws, _| ws.message = None);
+    let ed = open(cx, "notes.txt");
+    ed.update(cx, |e, cx| e.apply_format("a   b\n", cx));
+    autosaved(cx);
+    assert_eq!(disk("notes.txt"), "a   b\n");
+    assert!(ws.read_with(cx, |ws, _| ws.message.is_none()));
+
+    // One that can't be formatted is saved all the same, and ⌘S says why.
+    let ed = open(cx, "a.sql");
+    ed.update(cx, |e, cx| e.apply_format("<<<<<<< ours\nselect 1;\n=======\nselect 2;\n>>>>>>> theirs\n", cx));
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert!(disk("a.sql").starts_with("<<<<<<< ours\nselect 1;"));
+    assert!(ws.read_with(cx, |ws, _| ws.message.as_ref().is_some_and(|m| m.0.contains("not formatted. Resolve the merge conflicts first"))));
+}

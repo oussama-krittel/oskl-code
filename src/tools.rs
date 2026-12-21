@@ -73,7 +73,55 @@ fn find_tool(name: &str, dir: &Path, root: &Path) -> Option<PathBuf> {
         }
         cur = d.parent();
     }
-    search_path().into_iter().map(|p| p.join(name)).find(|p| p.is_file())
+    search_path().into_iter().map(|p| p.join(name)).find(|p| p.is_file()).or_else(|| usual_places(name))
+}
+
+/// Where a tool is installed without being on PATH: rustup's, Go's, Xcode's.
+fn usual_places(name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let mut dirs = vec![home.join(".cargo/bin")];
+    match name {
+        "rustfmt" | "cargo" => {
+            let mut chains: Vec<PathBuf> = std::fs::read_dir(home.join(".rustup/toolchains")).into_iter().flatten().flatten().map(|e| e.path().join("bin")).collect();
+            // The stable one first.
+            chains.sort_by_key(|p| !p.to_string_lossy().contains("/stable-"));
+            dirs.extend(chains);
+        }
+        "gofmt" | "go" => dirs.push("/usr/local/go/bin".into()),
+        "clang-format" | "swift-format" => dirs.extend(["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin".into(), "/Library/Developer/CommandLineTools/usr/bin".into()]),
+        _ => {}
+    }
+    dirs.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into(), home.join("go/bin"), home.join(".local/bin")]);
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// The folder a file's formatter runs in: the one with its settings (what it ignores is read from
+/// there only), else the package's, whatever bigger folder is open here.
+fn format_dir(dir: &Path, root: &Path) -> PathBuf {
+    let up: Vec<&Path> = dir.ancestors().take_while(|d| d.starts_with(root)).collect();
+    let up = if up.is_empty() { dir.ancestors().collect() } else { up };
+    let with = |names: &[&str]| up.iter().find(|d| names.iter().any(|n| d.join(n).exists())).map(|d| d.to_path_buf());
+    with(&[".prettierignore"])
+        .or_else(|| with(&[PRETTIER_CONFIG, BIOME_CONFIG].concat()))
+        .or_else(|| with(&["package.json", "Cargo.toml", "go.mod", "pyproject.toml", ".git"]))
+        .unwrap_or_else(|| root.to_path_buf())
+}
+
+/// The Rust edition of the crate a file is in (its layout rules follow it).
+fn rust_edition(dir: &Path) -> String {
+    let edition = |d: &Path| std::fs::read_to_string(d.join("Cargo.toml")).ok()?.lines().find_map(|l| l.trim().strip_prefix("edition")?.trim().strip_prefix('=')?.trim().trim_matches('"').parse::<u32>().ok());
+    dir.ancestors().find_map(edition).unwrap_or(2024).to_string()
+}
+
+/// What to run for a Python file: the first one the project's virtual environment or the Mac has.
+fn python_formatter(p: &str, dir: &Path, root: &Path) -> Option<(PathBuf, &'static str, Vec<String>)> {
+    let find = |name: &str| dir.ancestors().take_while(|d| d.starts_with(root)).flat_map(|d| [d.join(".venv/bin").join(name), d.join("venv/bin").join(name)]).find(|p| p.is_file()).or_else(|| find_tool(name, dir, root));
+    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
+    find("ruff")
+        .map(|b| (b, "ruff", args(&["format", "--stdin-filename", p, "-"])))
+        .or_else(|| find("black").map(|b| (b, "black", args(&["-q", "--stdin-filename", p, "-"]))))
+        .or_else(|| find("autopep8").map(|b| (b, "autopep8", args(&["-"]))))
+        .or_else(|| find("yapf").map(|b| (b, "yapf", Vec::new())))
 }
 
 fn has_config(dir: &Path, root: &Path, names: &[&str]) -> bool {
@@ -105,7 +153,7 @@ fn ext(path: &Path) -> String {
 }
 
 fn is_web(ext: &str) -> bool {
-    matches!(ext, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "json" | "jsonc" | "css" | "scss" | "less" | "html" | "vue" | "svelte" | "md" | "mdx" | "yaml" | "yml" | "graphql")
+    matches!(ext, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "json" | "jsonc" | "json5" | "css" | "scss" | "less" | "html" | "htm" | "vue" | "svelte" | "md" | "markdown" | "mdx" | "yaml" | "yml" | "graphql")
 }
 
 pub struct ToolOutput {
@@ -115,7 +163,12 @@ pub struct ToolOutput {
     pub tool: String,
 }
 
-fn run(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path) -> ToolOutput {
+fn run(cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path) -> ToolOutput {
+    run_within(cmd, tool, stdin, cwd, None)
+}
+
+/// `run`, ended when it takes longer than `limit`.
+fn run_within(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path, limit: Option<std::time::Duration>) -> ToolOutput {
     cmd.current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     let child = match cmd.spawn() {
@@ -130,7 +183,20 @@ fn run(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path) -> ToolO
             let _ = pipe.write_all(text.as_bytes());
         })
     });
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let pid = child.id().to_string();
+    let watch = limit.map(|limit| {
+        std::thread::spawn(move || {
+            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                Command::new("/bin/kill").args(["-9", &pid]).status().ok();
+            }
+        })
+    });
     let out = child.wait_with_output();
+    drop(done);
+    if let Some(w) = watch {
+        let _ = w.join();
+    }
     if let Some(w) = writer {
         let _ = w.join();
     }
@@ -145,9 +211,41 @@ fn run(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path) -> ToolO
     }
 }
 
+/// How long a formatter may take before the file is saved without it.
+const FORMAT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether files like this one can be formatted at all (with the right tool installed).
+pub fn can_format(path: &Path) -> bool {
+    let e = ext(path);
+    is_web(&e) || matches!(e.as_str(), "java" | "rs" | "go" | "py" | "pyi" | "swift" | "sh" | "bash" | "zsh" | "lua" | "toml" | "sql" | "psql" | "pgsql" | "tsql") || matches!(e.as_str(), "tf" | "tfvars" | "hcl" | "tftest") || is_c(&e)
+}
+
+fn is_c(e: &str) -> bool {
+    matches!(e, "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "c++" | "hh" | "hxx" | "h++" | "ipp" | "tpp" | "inl" | "ino" | "m" | "mm")
+}
+
+/// SQL laid out by the app itself. Refused when anything but spaces and capitals would change.
+fn format_sql(e: &str, text: &str) -> Result<(String, String), String> {
+    use crate::db::Kind;
+    let kind = if e == "tsql" { Kind::SqlServer } else { Kind::Postgres };
+    let out = crate::db::format::format_sql(kind, text) + "\n";
+    let same = |s: &str| s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>();
+    if same(&out) != same(text) {
+        return Err("This SQL can't be laid out without changing it.".into());
+    }
+    Ok((out, "built-in SQL formatter".into()))
+}
+
 /// Formats `text` (the unsaved buffer) for `path`. Returns the formatted text.
 pub fn format(root: &Path, path: &Path, text: &str) -> Result<(String, String), String> {
+    if text.trim().is_empty() {
+        return Ok((text.to_string(), "nothing".into()));
+    }
+    if text.lines().any(|l| l.starts_with("<<<<<<< ")) {
+        return Err("Resolve the merge conflicts first".into());
+    }
     let dir = path.parent().unwrap_or(root);
+    let cwd = format_dir(dir, root);
     let e = ext(path);
     let p = path.to_string_lossy().to_string();
     let (cmd, name) = if is_web(&e) {
@@ -171,21 +269,30 @@ pub fn format(root: &Path, path: &Path, text: &str) -> Result<(String, String), 
                 .map(|out| (out, "built-in JSON formatter".to_string()))
                 .ok_or_else(|| "Can't format: the JSON has errors (or comments — install Prettier or Biome for JSONC).".to_string());
         } else if yaml {
-            return Err("Install Prettier to format YAML (npm i -D prettier).".into());
+            return Err(missing_web(dir, root, "Install Prettier to format YAML (npm i -D prettier)."));
         } else {
-            return Err("No formatter found. Install Biome (npm i -D @biomejs/biome) or Prettier.".into());
+            return Err(missing_web(dir, root, "No formatter found: install Prettier (npm i -D prettier) or Biome in the project"));
         }
     } else {
         if e == "java" {
             let (c, name) = crate::java::format_command(path, dir, root)?;
-            let out = run(c, name.to_string(), Some(text), root);
+            let out = run_within(c, name.to_string(), Some(text), &cwd, Some(FORMAT_LIMIT));
             return if out.ok && !out.stdout.is_empty() { Ok((out.stdout, out.tool)) } else { Err(format!("{} failed:\n{}{}", out.tool, out.stderr, out.stdout)) };
         }
+        if matches!(e.as_str(), "sql" | "psql" | "pgsql" | "tsql") {
+            return format_sql(&e, text);
+        }
+        if matches!(e.as_str(), "py" | "pyi") {
+            let Some((bin, name, args)) = python_formatter(&p, dir, root) else { return Err("No Python formatter found. Install one: brew install ruff".into()) };
+            let mut c = command(&bin);
+            c.args(args);
+            return finish(run_within(c, name.into(), Some(text), &cwd, Some(FORMAT_LIMIT)));
+        }
         let (name, args): (&str, Vec<String>) = match e.as_str() {
-            "rs" => ("rustfmt", vec!["--emit".into(), "stdout".into(), "--edition".into(), "2024".into()]),
+            "rs" => ("rustfmt", vec!["--emit".into(), "stdout".into(), "--edition".into(), rust_edition(dir)]),
             "go" => ("gofmt", vec![]),
-            "py" => ("ruff", vec!["format".into(), "--stdin-filename".into(), p.clone(), "-".into()]),
-            "swift" => ("swift-format", vec![]),
+            "swift" => ("swift-format", vec!["format".into(), "-".into()]),
+            "toml" => ("taplo", vec!["fmt".into(), "-".into()]),
             "sh" | "bash" | "zsh" => ("shfmt", vec!["-".into()]),
             "lua" => ("stylua", vec!["-".into()]),
             // Terraform's own formatter (or OpenTofu's), reading stdin with `-`.
@@ -193,17 +300,31 @@ pub fn format(root: &Path, path: &Path, text: &str) -> Result<(String, String), 
                 let name = if find_tool("terraform", dir, root).is_some() || find_tool("tofu", dir, root).is_none() { "terraform" } else { "tofu" };
                 (name, vec!["fmt".into(), "-no-color".into(), "-".into()])
             }
-            "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "hh" | "hxx" | "m" | "mm" => ("clang-format", vec![format!("--assume-filename={p}")]),
+            c if is_c(c) => ("clang-format", vec![format!("--assume-filename={p}")]),
             _ => return Err(format!("No formatter configured for .{e} files")),
         };
         let Some(bin) = find_tool(name, dir, root) else {
-            return Err(format!("{name} not found on PATH"));
+            let brew = match name {
+                "gofmt" => "go",
+                "rustfmt" => "rustup",
+                n => n,
+            };
+            return Err(format!("{name} not found. Install it: brew install {brew}"));
         };
         let mut c = command(&bin);
         c.args(args);
         (c, name)
     };
-    let out = run(cmd, name.to_string(), Some(text), root);
+    finish(run_within(cmd, name.to_string(), Some(text), &cwd, Some(FORMAT_LIMIT)))
+}
+
+/// Why a web file has no formatter: the project may ask for one that isn't installed yet.
+fn missing_web(dir: &Path, root: &Path, otherwise: &str) -> String {
+    let asked = dir.ancestors().take_while(|d| d.starts_with(root)).any(|d| std::fs::read_to_string(d.join("package.json")).is_ok_and(|t| t.contains("\"prettier\"") || t.contains("\"@biomejs/biome\"")));
+    if asked { "The project's formatter isn't installed: run npm install (or pnpm, yarn, bun) in it".into() } else { otherwise.into() }
+}
+
+fn finish(out: ToolOutput) -> Result<(String, String), String> {
     if out.ok && !out.stdout.is_empty() {
         Ok((out.stdout, out.tool))
     } else {

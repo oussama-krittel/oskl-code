@@ -838,7 +838,29 @@ impl Editor {
     }
 
     pub fn apply_format(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.buf.set_text(text, true);
+        let (old, text) = (self.buf.text(), text.replace("\r\n", "\n"));
+        let cursor = crate::formatted::cursor_in(&old, &text, self.buf.sel.head);
+        self.put_text(&old, &text, cursor, cx);
+    }
+
+    /// Formatted by itself while the file is open to typing: the space or empty line just typed
+    /// stays. False when it isn't the moment.
+    pub fn apply_format_typing(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let old = self.buf.text();
+        let Some((text, cursor)) = crate::formatted::while_typing(&old, &text.replace("\r\n", "\n"), self.buf.sel.head) else { return false };
+        self.put_text(&old, &text, cursor, cx);
+        true
+    }
+
+    /// `text` in place of `old`, as one step to undo; only what differs is replaced, so folds and
+    /// marks elsewhere stay.
+    fn put_text(&mut self, old: &str, text: &str, cursor: usize, cx: &mut Context<Self>) {
+        if old == text {
+            return;
+        }
+        let (range, new) = crate::formatted::difference(old, text);
+        self.buf.single_cursor();
+        self.buf.replace(range, &new, Some(Sel::at(cursor)), crate::buffer::EditKind::Other);
         self.after_edit(cx);
     }
 

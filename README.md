@@ -281,7 +281,7 @@ Works like VS Code's:
 - **C and C++:** colours, symbols, `#include` and go to definition (through the SDK), and checks with your `compile_commands.json`.
 - **Markdown:** opens as text, as its page, or both side by side (Settings › Markdown, or the Code | Preview | Beside switch in its bar for one file). The page draws tables, task lists, Mermaid diagrams and code, follows links between files, and exports to HTML or PDF.
 - ⌘N opens a new untitled file (`:type` sets its language; ⌘S asks where to save it). ⌘⇧T reopens the file closed last, at its cursor and scroll.
-- Auto save is on (1 second after you stop typing). ⌘S formats with your project's formatter first. Saving never writes over a file another program changed since it was read: it asks Use Theirs or Keep Mine.
+- Auto save is on (1 second after you stop typing). Both auto save and ⌘S format first (Format in the status bar, `:formatonsave off`): Prettier or Biome from the project for web files, Markdown and YAML, rustfmt, gofmt, ruff or black, google-java-format, clang-format, swift-format, shfmt, taplo, stylua and terraform when installed; JSON and SQL need nothing. Saving never writes over a file another program changed since it was read: it asks Use Theirs or Keep Mine.
 
 ### Splits and terminals
 
