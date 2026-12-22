@@ -544,6 +544,32 @@ mod defaults {
         crate::diff_edit::bind_keys();
     }
 
+    /// The docs' shortcuts page, from the defaults and the manual's reference list:
+    /// `OSKL_DOCS=1 cargo test write_shortcuts_for_the_docs`, then `python3 docs/build.py`.
+    #[test]
+    fn write_shortcuts_for_the_docs() {
+        if std::env::var_os("OSKL_DOCS").is_none() {
+            return;
+        }
+        load_all();
+        let cfg = Config::default();
+        let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        let mut add = |section: &str, keys: String, desc: String| match groups.iter_mut().find(|(s, _)| s == section) {
+            Some((_, rows)) => rows.push((keys, desc)),
+            None => groups.push((section.to_string(), vec![(keys, desc)])),
+        };
+        for e in entries() {
+            let keys: Vec<String> = cfg.effective(&e).iter().map(|k| super::label(k)).collect();
+            add(&e.section, keys.join("  ·  "), e.desc.clone());
+        }
+        for (s, k, d) in crate::keymap::KEYS.iter().filter(|(s, _, _)| crate::keymap::REFERENCE.contains(s)) {
+            add(s, k.to_string(), d.to_string());
+        }
+        let json: Vec<serde_json::Value> = groups.into_iter().map(|(section, rows)| serde_json::json!({ "section": section, "rows": rows })).collect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/src/shortcuts.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    }
+
     /// Default shortcuts must all parse, never collide, and avoid macOS-owned keys.
     #[test]
     fn defaults_are_clean() {

@@ -340,3 +340,40 @@ fn a_double_click_on_the_top_bar_is_the_windows_only_where_nothing_is_clicked(cx
     assert!(!twice(cx, cmd.center()), "the file finder");
     assert!(!twice(cx, api.center()), "a view's tab");
 }
+
+#[gpui::test]
+fn a_new_version_shows_in_the_status_bar_and_can_be_skipped(cx: &mut TestAppContext) {
+    use crate::update::{self, Release, State};
+    let (ws, cx) = setup_with(cx, |_| {});
+    let rel = Release { version: "9.9.9".into(), notes: "## New\n\n- **Faster** start".into(), page: "https://example.com".into() };
+    update::set_state(State::Found(rel.clone()));
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, sel: &'static str| {
+        cx.run_until_parked();
+        let at = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel} on screen")).center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    };
+    assert!(shown(cx, "status-update"));
+    assert!(!shown(cx, "update-card"), "only asked for");
+    click(cx, "status-update");
+    assert!(shown(cx, "update-card") && shown(cx, "update-now"));
+    click(cx, "update-later");
+    assert!(!shown(cx, "update-card"), "later: closed, the label stays");
+    assert!(shown(cx, "status-update"));
+    // Run outside an app (as tests are), Update says where to get it instead.
+    click(cx, "status-update");
+    click(cx, "update-now");
+    let said = ws.read_with(cx, |ws, _| ws.message.clone());
+    assert!(said.as_ref().is_some_and(|m| m.0.contains("download the update from its page")), "{said:?} {:?}", crate::update::running_app());
+    click(cx, "update-skip");
+    assert!(!shown(cx, "status-update"), "skipped: gone");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.settings.skip_version.clone()), "9.9.9");
+    // A later one shows again.
+    update::set_state(State::Found(Release { version: "9.9.10".into(), ..rel }));
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    assert!(shown(cx, "status-update"));
+    update::set_state(State::Quiet);
+}

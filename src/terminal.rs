@@ -315,6 +315,11 @@ impl TerminalView {
         }
     }
 
+    /// The shell is running a program (anything started from it that hasn't ended).
+    pub fn busy(&self) -> bool {
+        !self.exited && std::process::Command::new("/usr/bin/pgrep").args(["-P", &self.pid.to_string()]).output().is_ok_and(|o| !o.stdout.is_empty())
+    }
+
     /// The tab's name: what the shell titled itself, else the shell and the folder it's in.
     pub fn label(&self) -> String {
         match self.cwd.file_name() {

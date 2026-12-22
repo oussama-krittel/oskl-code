@@ -50,6 +50,9 @@ mod ws_compare;
 // Pinned spaces: one view, or terminals, with the bars gone.
 #[path = "ws_pins.rs"]
 mod ws_pins;
+// A new version: its label in the status bar, its card, and installing it.
+#[path = "ws_update.rs"]
+mod ws_update;
 #[path = "ws_views.rs"]
 mod ws_views;
 
@@ -595,6 +598,8 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("search", "Search in all files: search <text> (⇧⌘F)", true),
     ("sidebar", "Sidebar side: sidebar left | right", true),
     ("autosave", "Auto save: autosave on | off (default on)", true),
+    ("update", "Look for a new version of OSKL Code now", false),
+    ("updates", "Look for new versions at launch and daily: updates on | off (default on)", true),
     ("wrap", "Word wrap: wrap on | off (⌥Z)", true),
     ("minimap", "Minimap beside code files: minimap on | off", true),
     ("outline", "Show outline: this file's symbols, or a page's headings, in the sidebar", false),
@@ -725,6 +730,11 @@ pub struct Workspace {
     place: Option<crate::session::WindowPlace>,
     window_handle: AnyWindowHandle,
     native_bar_task: Option<Task<()>>,
+    /// The card of a new version is open; the check or download under way.
+    update_open: bool,
+    /// Where the card is: a click there isn't one outside it.
+    update_card_at: Rc<Cell<Bounds<Pixels>>>,
+    update_task: Option<Task<()>>,
     tool_task: Option<Task<()>>,
     format_save_task: Option<Task<()>>,
     watch_task: Option<Task<()>>,
@@ -904,6 +914,9 @@ impl Workspace {
             place: Some(window_place(window, cx)),
             window_handle: window.window_handle(),
             native_bar_task: None,
+            update_open: false,
+            update_card_at: Default::default(),
+            update_task: None,
             tool_task: None,
             format_save_task: None,
             watch_task: None,
@@ -4818,6 +4831,8 @@ impl Workspace {
             .child(div().px(px(14.)).pt(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child("The function, class or heading you're in stays at the top · :sticky"))
             .child(section("Markdown"))
             .child(self.render_md_settings(cx))
+            .child(section("Updates"))
+            .child(self.render_update_settings(cx))
             .child(section("Shortcuts"))
             .child(
                 div()
@@ -5058,6 +5073,12 @@ impl Workspace {
     fn toggle_word_wrap(&mut self, _: &ToggleWordWrap, _: &mut Window, cx: &mut Context<Self>) {
         let on = !crate::editor::word_wrap();
         self.set_word_wrap(on, cx);
+    }
+
+    fn set_update_checks(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.updates = on;
+        self.settings.save();
+        self.flash(format!("Looking for new versions {}", if on { "on (at launch and daily)" } else { "off (:update looks now)" }), false, cx);
     }
 
     fn set_autosave(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -6042,6 +6063,15 @@ impl Workspace {
                 self.settings.save();
                 let on = self.settings.format_on_save;
                 self.flash(format!("Format on save {}", if on { "on (⌘S and auto save)" } else { "off" }), false, cx);
+            }
+            "update" => self.check_for_updates(true, cx),
+            "updates" => {
+                let on = match rest {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.settings.updates,
+                };
+                self.set_update_checks(on, cx);
             }
             "autosave" => {
                 let on = match rest {
@@ -7985,6 +8015,7 @@ impl Workspace {
                     ws.set_autosave(on, cx);
                 }))
         }))
+        .children(self.render_update_item(cx))
         .child(
             item("status-keys")
                 .child(ui::small_icon("terminal", theme::fg()))
@@ -8432,10 +8463,13 @@ impl Render for Workspace {
                     });
                 }
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, window, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(|ws, ev: &MouseDownEvent, window, cx| {
                 // Clicks inside the popup / command bar stop propagation; anything else dismisses it.
                 // Leave focus wherever the click put it.
                 let _ = window;
+                if !ws.update_card_at.get().contains(&ev.position) && std::mem::take(&mut ws.update_open) {
+                    cx.notify();
+                }
                 if std::mem::take(&mut ws.shell.project_menu) {
                     ws.cancel_color_input(cx);
                     cx.notify();
@@ -8446,6 +8480,7 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|ws, _: &crate::update::CheckForUpdates, _, cx| ws.check_for_updates(true, cx)))
             .on_action(cx.listener(Self::find_file))
             .on_action(cx.listener(Self::go_to_symbol))
             .on_action(cx.listener(Self::command_palette))
@@ -8628,6 +8663,7 @@ impl Render for Workspace {
             .children(self.render_cmd_popup(cx))
             .children(self.render_chord_hints(window))
             .children(self.render_project_menu(window, cx))
+            .children(self.render_update_card(cx))
             .children(self.render_zen_note())
             .children(self.render_pin_over(cx))
             .children(overview)

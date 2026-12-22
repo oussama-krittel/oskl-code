@@ -27,6 +27,9 @@ pub struct Settings {
     pub sticky_scroll: bool,
     /// The sidebar's views as tabs in the title bar instead of the icon bar at the window's edge.
     pub nav_top: bool,
+    /// Look for new versions at launch and once a day; and the version the user skipped.
+    pub updates: bool,
+    pub skip_version: String,
     /// Where the spaces are.
     pub spaces: SpacesAt,
 }
@@ -99,7 +102,7 @@ impl MdMode {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { sidebar_right: false, font_size: 12., blame_default: false, autosave: true, checks: true, format_on_save: true, word_wrap: false, minimap: true, diff_changes_only: false, diff_inline: false, recent_folders: Vec::new(), md_open: MdMode::Code, md_eye_beside: false, sticky_scroll: true, nav_top: false, spaces: SpacesAt::Inner }
+        Self { sidebar_right: false, font_size: 12., blame_default: false, autosave: true, checks: true, format_on_save: true, word_wrap: false, minimap: true, diff_changes_only: false, diff_inline: false, recent_folders: Vec::new(), md_open: MdMode::Code, md_eye_beside: false, sticky_scroll: true, nav_top: false, spaces: SpacesAt::Inner, updates: true, skip_version: String::new() }
     }
 }
 
@@ -140,6 +143,8 @@ impl Settings {
                 "mdeye" => s.md_eye_beside = v == "beside",
                 "stickyscroll" => s.sticky_scroll = v != "off",
                 "nav" => s.nav_top = v == "top",
+                "updates" => s.updates = v != "off",
+                "skipversion" => s.skip_version = v.to_string(),
                 "spaces" => s.spaces = SpacesAt::from_id(v),
                 _ => {}
             }
@@ -176,6 +181,10 @@ impl Settings {
             crate::theme::current().id(),
             crate::ui::scale(),
         );
+        out.push_str(&format!("updates = {}\n", if self.updates { "on" } else { "off" }));
+        if !self.skip_version.is_empty() {
+            out.push_str(&format!("skipversion = {}\n", self.skip_version));
+        }
         for r in &self.recent_folders {
             out.push_str(&format!("recent = {}\n", r.display()));
         }

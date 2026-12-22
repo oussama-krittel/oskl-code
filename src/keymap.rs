@@ -42,7 +42,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Output panel", "Esc", "Back to your split"),
         ("General", "⌥⌘1–5", "Views: Code · Review (changes) · History (the Git tab) · Data · API, each back on its own tab"),
     ("General", "⌘0", "Focus sidebar"),
-    ("General", "Status bar ✓ Auto Save", "Auto save 1s after typing (on by default) · :autosave on|off"),
+    ("General", "Status bar ✓ Auto Save", "Auto save 1s after typing (on by default; formats first when Format is on) · :autosave on|off"),
     ("General", "⌘S", "Save — formats first with your project's formatter (:formatonsave off to disable)"),
     ("Panes & splits", "⌘\\  ·  ⌘⇧\\", "Split right / down (then pick a file, or ⌘T for a terminal)"),
     ("Panes & splits", "Split limit", "A split can be halved until it is 1/8 of the window (max 8 splits)"),
@@ -203,7 +203,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
 ];
 
 /// Sections of `KEYS` that aren't rebindable shortcuts (mouse, built-in terminal keys, commands).
-const REFERENCE: &[&str] = &["Arrows on letters", "Mouse & trackpad", "Terminal", "Commands (:)", "Problems"];
+pub(crate) const REFERENCE: &[&str] = &["Arrows on letters", "Mouse & trackpad", "Terminal", "Commands (:)", "Problems"];
 
 /// `:keys` — every shortcut as currently bound, then the reference list.
 pub fn as_text() -> String {

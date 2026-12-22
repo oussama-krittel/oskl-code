@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shortcuts · OSKL Code docs</title>
+<meta name="description" content="Every keyboard shortcut of OSKL Code.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
+  <span class="version" title="These docs are for this version">1.0.0</span>
+  <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+  <div id="results" hidden></div>
+  <nav class="links"><a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+</header>
+<div class="frame">
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="shortcuts.html" class="here">Shortcuts</a></li></ul></aside>
+<main>
+<h1>Shortcuts</h1>
+<p>Every shortcut, as the app has them out of the box. Change any of them in <strong>Settings › Shortcuts</strong> (⌘K ⌘S), where this list is searchable too.</p>
+<h2 id="general"><a class="anchor" href="#general">#</a>General</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>⌘P</td><td>Find file (fuzzy)</td></tr>
+<tr><td>⌘;  ·  ⇧⌘P</td><td>Command line</td></tr>
+<tr><td>⇧⌘O</td><td>Go to a symbol (function, class…) in this file</td></tr>
+<tr><td>⌘F</td><td>Find in this file</td></tr>
+<tr><td>⌥⌘F</td><td>Find &amp; replace in this file</td></tr>
+<tr><td>⌥Z</td><td>Word wrap on/off (long lines continue on the next row)</td></tr>
+<tr><td>⌘G</td><td>Next match</td></tr>
+<tr><td>⇧⌘G</td><td>Previous match</td></tr>
+<tr><td>⇧⌘E</td><td>Show explorer</td></tr>
+<tr><td>⌃⇧G</td><td>Show source control</td></tr>
+<tr><td>⌘B</td><td>Toggle sidebar</td></tr>
+<tr><td>⌘J</td><td>Toggle output panel</td></tr>
+<tr><td>⌥⌘1</td><td>View code</td></tr>
+<tr><td>⌥⌘2</td><td>View review</td></tr>
+<tr><td>⌥⌘3</td><td>View history</td></tr>
+<tr><td>⌥⌘4</td><td>View data</td></tr>
+<tr><td>⌥⌘5</td><td>View api</td></tr>
+<tr><td>⌃1</td><td>Space1</td></tr>
+<tr><td>⌃2</td><td>Space2</td></tr>
+<tr><td>⌃3</td><td>Space3</td></tr>
+<tr><td>⌃4</td><td>Space4</td></tr>
+<tr><td>⌃5</td><td>Space5</td></tr>
+<tr><td>⌃6</td><td>Space6</td></tr>
+<tr><td>⌃7</td><td>Space7</td></tr>
+<tr><td>⌃8</td><td>Space8</td></tr>
+<tr><td>⌃9</td><td>Space9</td></tr>
+<tr><td>⌃⌥1</td><td>To space1</td></tr>
+<tr><td>⌃⌥2</td><td>To space2</td></tr>
+<tr><td>⌃⌥3</td><td>To space3</td></tr>
+<tr><td>⌃⌥4</td><td>To space4</td></tr>
+<tr><td>⌃⌥5</td><td>To space5</td></tr>
+<tr><td>⌃⌥6</td><td>To space6</td></tr>
+<tr><td>⌃⌥7</td><td>To space7</td></tr>
+<tr><td>⌃⌥8</td><td>To space8</td></tr>
+<tr><td>⌃⌥9</td><td>To space9</td></tr>
+<tr><td>⌃0</td><td>Last space</td></tr>
+<tr><td>⌃⌘↓</td><td>Next space</td></tr>
+<tr><td>⌃⌘↑</td><td>Prev space</td></tr>
+<tr><td>⌘K N  ·  ⌃⌘N</td><td>New space</td></tr>
+<tr><td>⌘K W  ·  ⌃⌘W</td><td>Close space</td></tr>
+<tr><td>⌘K O  ·  ⌃⌘O</td><td>Space overview</td></tr>
+<tr><td>⌃⌘P</td><td>Toggle pin</td></tr>
+<tr><td>⌘K Z</td><td>Zen mode: only the editor</td></tr>
+<tr><td>Esc</td><td>Leave zen mode</td></tr>
+<tr><td>⌘0</td><td>Focus sidebar</td></tr>
+<tr><td>⌘S</td><td>Save (formats first)</td></tr>
+<tr><td>⌥⇧F</td><td>Format file</td></tr>
+<tr><td>⌥⌘B</td><td>Toggle blame</td></tr>
+<tr><td>⌘=</td><td>Zoom in</td></tr>
+<tr><td>⌘-</td><td>Zoom out</td></tr>
+<tr><td>⌘+</td><td>Zoom the interface in (panels, tabs, bars)</td></tr>
+<tr><td>⌘_</td><td>Zoom the interface out</td></tr>
+<tr><td>⌘)</td><td>Interface back to 100%</td></tr>
+<tr><td>⌘,</td><td>Settings: theme, zoom, sidebar</td></tr>
+<tr><td>⌘Q</td><td>Quit</td></tr>
+<tr><td>⌃G</td><td>Go to line</td></tr>
+<tr><td>⌃⇧1</td><td>Run a shell command</td></tr>
+<tr><td>⌘K ⌘S</td><td>Show shortcuts</td></tr>
+<tr><td>⌘O</td><td>Open folder</td></tr>
+<tr><td>⇧⌘V</td><td>Toggle preview</td></tr>
+<tr><td>⌥⌘O</td><td>Open in default app</td></tr>
+<tr><td>⌘N</td><td>New untitled</td></tr>
+<tr><td>⇧⌘T</td><td>Reopen closed tab</td></tr>
+<tr><td>⌘K V  ·  ⌃⌘V</td><td>Preview to side</td></tr>
+<tr><td>⌘K F</td><td>Close the folder (the window stays, empty)</td></tr>
+<tr><td>⇧⌘N</td><td>Open a project in a new window</td></tr>
+<tr><td>⌘`</td><td>Switch project window</td></tr>
+<tr><td>⇧⌘F</td><td>Search in all files</td></tr>
+<tr><td>⌘K ⌘B</td><td>Move sidebar left / right</td></tr>
+<tr><td>⇧;  ·  :</td><td>Command line</td></tr>
+<tr><td>/</td><td>Find file (fuzzy)</td></tr>
+<tr><td>!  ·  ⇧1</td><td>Run a shell command</td></tr>
+<tr><td>⇧;  ·  :</td><td>Command line</td></tr>
+<tr><td>/</td><td>Find file (fuzzy)</td></tr>
+<tr><td>!  ·  ⇧1</td><td>Run a shell command</td></tr>
+<tr><td>K  ·  ↓</td><td>Down</td></tr>
+<tr><td>I  ·  ↑</td><td>Up</td></tr>
+<tr><td>⇧↓</td><td>Extend down</td></tr>
+<tr><td>⇧↑</td><td>Extend up</td></tr>
+<tr><td>G  ·  Home (fn ←)</td><td>Top</td></tr>
+<tr><td>⇧G  ·  End (fn →)</td><td>Bottom</td></tr>
+<tr><td>L  ·  →</td><td>Expand</td></tr>
+<tr><td>J  ·  ←</td><td>Collapse</td></tr>
+<tr><td>↩</td><td>Open</td></tr>
+<tr><td>Space</td><td>Preview</td></tr>
+<tr><td>F2</td><td>Rename</td></tr>
+<tr><td>⌘⌫  ·  ⌦ (fn ⌫)</td><td>Delete</td></tr>
+<tr><td>R</td><td>Refresh</td></tr>
+<tr><td>⌘A</td><td>Select all</td></tr>
+<tr><td>K  ·  ↓</td><td>Down</td></tr>
+<tr><td>I  ·  ↑</td><td>Up</td></tr>
+<tr><td>L  ·  →</td><td>Expand</td></tr>
+<tr><td>J  ·  ←</td><td>Collapse</td></tr>
+<tr><td>↩  ·  O  ·  Space</td><td>Open</td></tr>
+<tr><td>G</td><td>Top</td></tr>
+<tr><td>⇧G</td><td>Bottom</td></tr>
+<tr><td>A</td><td>New file</td></tr>
+<tr><td>⇧A</td><td>New folder</td></tr>
+<tr><td>R  ·  F2</td><td>Rename</td></tr>
+<tr><td>⇧H</td><td>Collapse all</td></tr>
+<tr><td>⌘⌫  ·  ⌦ (fn ⌫)</td><td>Delete</td></tr>
+<tr><td>⌘C</td><td>Copy file</td></tr>
+<tr><td>⌘X</td><td>Cut file</td></tr>
+<tr><td>⌘V</td><td>Paste file</td></tr>
+<tr><td>⌘D</td><td>Duplicate</td></tr>
+<tr><td>⌥⌘C</td><td>Copy path</td></tr>
+<tr><td>⌥⇧⌘C</td><td>Copy relative path</td></tr>
+<tr><td>⌥⌘R</td><td>Reveal in finder</td></tr>
+<tr><td>↑</td><td>Up</td></tr>
+<tr><td>↓</td><td>Down</td></tr>
+<tr><td>↩</td><td>Open</td></tr>
+<tr><td>K  ·  ↓</td><td>Down</td></tr>
+<tr><td>I  ·  ↑</td><td>Up</td></tr>
+<tr><td>↩</td><td>Open</td></tr>
+<tr><td>Space  ·  S</td><td>Toggle stage</td></tr>
+<tr><td>D</td><td>Discard</td></tr>
+<tr><td>O</td><td>Open file</td></tr>
+<tr><td>C</td><td>Focus commit</td></tr>
+<tr><td>R</td><td>Refresh</td></tr>
+<tr><td>G</td><td>Top</td></tr>
+<tr><td>⇧G</td><td>Bottom</td></tr>
+<tr><td>→</td><td>Expand</td></tr>
+<tr><td>←</td><td>Collapse</td></tr>
+<tr><td>K  ·  ↓</td><td>Next row</td></tr>
+<tr><td>I  ·  ↑</td><td>Prev row</td></tr>
+<tr><td>N  ·  ⌥↓  ·  F7</td><td>Next hunk</td></tr>
+<tr><td>P  ·  ⇧N  ·  ⌥↑  ·  ⇧F7</td><td>Prev hunk</td></tr>
+<tr><td>B</td><td>Toggle blame</td></tr>
+<tr><td>V</td><td>Toggle inline</td></tr>
+<tr><td>W</td><td>Toggle spaces</td></tr>
+<tr><td>↩  ·  O</td><td>Open file</td></tr>
+<tr><td>⌘C</td><td>Copy row</td></tr>
+<tr><td>⌘A</td><td>Select all new</td></tr>
+<tr><td>G</td><td>Top</td></tr>
+<tr><td>⇧G</td><td>Bottom</td></tr>
+<tr><td>Space  ·  Page Down (fn ↓)</td><td>Page down rows</td></tr>
+<tr><td>Page Up (fn ↑)</td><td>Page up rows</td></tr>
+<tr><td>⌘C</td><td>Copy pr text</td></tr>
+<tr><td>V</td><td>Review file</td></tr>
+<tr><td>K  ·  ↓</td><td>Next</td></tr>
+<tr><td>I  ·  ↑</td><td>Prev</td></tr>
+<tr><td>L  ·  →</td><td>Expand</td></tr>
+<tr><td>J  ·  ←</td><td>Collapse</td></tr>
+<tr><td>↩  ·  O</td><td>Open selected</td></tr>
+<tr><td>Y  ·  ⌘C</td><td>Copy sha</td></tr>
+<tr><td>V</td><td>Toggle reviewed</td></tr>
+</tbody></table>
+<h2 id="editor"><a class="anchor" href="#editor">#</a>Editor</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>←  ·  ⌃B</td><td>Move left</td></tr>
+<tr><td>→  ·  ⌃F</td><td>Move right</td></tr>
+<tr><td>↑  ·  ⌃P</td><td>Move up</td></tr>
+<tr><td>↓  ·  ⌃N</td><td>Move down</td></tr>
+<tr><td>⇧←</td><td>Select left</td></tr>
+<tr><td>⇧→</td><td>Select right</td></tr>
+<tr><td>⇧↑</td><td>Select up</td></tr>
+<tr><td>⇧↓</td><td>Select down</td></tr>
+<tr><td>⌥←  ·  ⌥B</td><td>Move word left</td></tr>
+<tr><td>⌥→  ·  ⌥F</td><td>Move word right</td></tr>
+<tr><td>⌥⇧←</td><td>Select word left</td></tr>
+<tr><td>⌥⇧→</td><td>Select word right</td></tr>
+<tr><td>⌃⌥←</td><td>Move part left</td></tr>
+<tr><td>⌃⌥→</td><td>Move part right</td></tr>
+<tr><td>⌃⌥⇧←</td><td>Select part left</td></tr>
+<tr><td>⌃⌥⇧→</td><td>Select part right</td></tr>
+<tr><td>⌃⌥⌫</td><td>Delete part left</td></tr>
+<tr><td>⌃⇧↑</td><td>Add cursor above</td></tr>
+<tr><td>⌃⇧↓</td><td>Add cursor below</td></tr>
+<tr><td>⌃⇧I</td><td>Split selection into lines</td></tr>
+<tr><td>⌃⇧⌘→</td><td>Grow selection</td></tr>
+<tr><td>⌃⇧⌘←</td><td>Shrink selection</td></tr>
+<tr><td>⌘←  ·  Home (fn ←)  ·  ⌃A</td><td>Move line start</td></tr>
+<tr><td>⌘→  ·  End (fn →)  ·  ⌃E</td><td>Move line end</td></tr>
+<tr><td>⇧⌘←  ·  ⇧Home (fn ←)</td><td>Select line start</td></tr>
+<tr><td>⇧⌘→  ·  ⇧End (fn →)</td><td>Select line end</td></tr>
+<tr><td>⌘↑</td><td>Move doc start</td></tr>
+<tr><td>⌘↓</td><td>Move doc end</td></tr>
+<tr><td>⇧⌘↑</td><td>Select doc start</td></tr>
+<tr><td>⇧⌘↓</td><td>Select doc end</td></tr>
+<tr><td>Page Up (fn ↑)</td><td>Page up</td></tr>
+<tr><td>Page Down (fn ↓)</td><td>Page down</td></tr>
+<tr><td>⇧Page Up (fn ↑)</td><td>Select page up</td></tr>
+<tr><td>⇧Page Down (fn ↓)</td><td>Select page down</td></tr>
+<tr><td>⌫  ·  ⇧⌫  ·  ⌃H</td><td>Backspace</td></tr>
+<tr><td>⌦ (fn ⌫)  ·  ⌃D</td><td>Delete</td></tr>
+<tr><td>⌥⌫  ·  ⌃W</td><td>Delete word left</td></tr>
+<tr><td>⌥⌦ (fn ⌫)</td><td>Delete word right</td></tr>
+<tr><td>⌘⌫  ·  ⌃U</td><td>Delete to line start</td></tr>
+<tr><td>⌃K</td><td>Delete to end of line (copies it)</td></tr>
+<tr><td>↩  ·  ⇧↩</td><td>Newline</td></tr>
+<tr><td>⌘↩</td><td>New line below / submit</td></tr>
+<tr><td>⇧⌘↩</td><td>Newline above</td></tr>
+<tr><td>⇥  ·  ⌘]</td><td>Indent</td></tr>
+<tr><td>⇧⇥  ·  ⌘[</td><td>Outdent</td></tr>
+<tr><td>⌘A</td><td>Select all</td></tr>
+<tr><td>⌘L</td><td>Select line</td></tr>
+<tr><td>⌘D</td><td>Select next occurrence</td></tr>
+<tr><td>F12</td><td>Go to definition</td></tr>
+<tr><td>⌘K ⌘I</td><td>Show hover</td></tr>
+<tr><td>⇧⌘L</td><td>Select all occurrences</td></tr>
+<tr><td>⌥⌘[</td><td>Fold</td></tr>
+<tr><td>⌥⌘]</td><td>Unfold</td></tr>
+<tr><td>⌘K ⌘0</td><td>Fold all</td></tr>
+<tr><td>⌘K ⌘J</td><td>Unfold all</td></tr>
+<tr><td>F7</td><td>Next conflict</td></tr>
+<tr><td>⇧F7</td><td>Prev conflict</td></tr>
+<tr><td>⌘C</td><td>Copy</td></tr>
+<tr><td>⌘X</td><td>Cut</td></tr>
+<tr><td>⌘V</td><td>Paste</td></tr>
+<tr><td>⌘Z</td><td>Undo</td></tr>
+<tr><td>⇧⌘Z</td><td>Redo</td></tr>
+<tr><td>⌥↑</td><td>Move line up</td></tr>
+<tr><td>⌥↓</td><td>Move line down</td></tr>
+<tr><td>⌥⇧↓</td><td>Duplicate line down</td></tr>
+<tr><td>⌥⇧↑</td><td>Duplicate line up</td></tr>
+<tr><td>⇧⌘K</td><td>Delete line</td></tr>
+<tr><td>⌘/</td><td>Toggle comment</td></tr>
+<tr><td>Esc</td><td>Escape</td></tr>
+<tr><td>⌃⌥↑  ·  ⌃⌘I</td><td>Scroll view up (cursor stays) · previous option in lists</td></tr>
+<tr><td>⌃⌥↓  ·  ⌃⌘K</td><td>Scroll view down (cursor stays) · next option in lists</td></tr>
+<tr><td>⌃⌘Space</td><td>Emoji &amp; symbols</td></tr>
+</tbody></table>
+<h2 id="panes-splits"><a class="anchor" href="#panes-splits">#</a>Panes &amp; splits</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>⌃`</td><td>Jump to terminal (opens one at the bottom)</td></tr>
+<tr><td>⌘1</td><td>Show item 1 of the split</td></tr>
+<tr><td>⌘2</td><td>Show item 2 of the split</td></tr>
+<tr><td>⌘3</td><td>Show item 3 of the split</td></tr>
+<tr><td>⌘4</td><td>Show item 4 of the split</td></tr>
+<tr><td>⌘5</td><td>Show item 5 of the split</td></tr>
+<tr><td>⌘6</td><td>Show item 6 of the split</td></tr>
+<tr><td>⌘7</td><td>Show item 7 of the split</td></tr>
+<tr><td>⌘8</td><td>Show item 8 of the split</td></tr>
+<tr><td>⌘9</td><td>Show the last item in the split</td></tr>
+<tr><td>⌥⌘↩</td><td>Maximize split / back to all splits</td></tr>
+<tr><td>⌥⌘J  ·  ⌥⌘←</td><td>Move to split on the left</td></tr>
+<tr><td>⌥⌘K  ·  ⌥⌘↓</td><td>Move to split below</td></tr>
+<tr><td>⌥⌘I  ·  ⌥⌘↑</td><td>Move to split above</td></tr>
+<tr><td>⌥⌘L  ·  ⌥⌘→</td><td>Move to split on the right</td></tr>
+<tr><td>⌥⇧⌘←  ·  ⌥⇧⌘J</td><td>Move file/terminal to the split on the left</td></tr>
+<tr><td>⌥⇧⌘→  ·  ⌥⇧⌘L</td><td>Move file/terminal to the split on the right</td></tr>
+<tr><td>⌥⇧⌘↑  ·  ⌥⇧⌘I</td><td>Move file/terminal to the split above</td></tr>
+<tr><td>⌥⇧⌘↓  ·  ⌥⇧⌘K</td><td>Move file/terminal to the split below</td></tr>
+<tr><td>⌃⌘←  ·  ⌃⌘J  ·  ⌃⇧⇥  ·  ⇧⌘[</td><td>Previous file in this split</td></tr>
+<tr><td>⌃⌘→  ·  ⌃⌘L  ·  ⌃⇥  ·  ⇧⌘]</td><td>Next file in this split</td></tr>
+<tr><td>⌘\</td><td>Split right</td></tr>
+<tr><td>⇧⌘\  ·  ⌘/</td><td>Split down</td></tr>
+<tr><td>⇧⌘W</td><td>Close split</td></tr>
+<tr><td>⌘T</td><td>New terminal in this split</td></tr>
+<tr><td>⌘E</td><td>List files open in this split</td></tr>
+<tr><td>⌘W</td><td>Close the file shown in the split</td></tr>
+<tr><td>⌃-</td><td>Go back (what this split showed before)</td></tr>
+<tr><td>⌃⇧-</td><td>Go forward</td></tr>
+</tbody></table>
+<h2 id="output-panel"><a class="anchor" href="#output-panel">#</a>Output panel</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>K  ·  ↓</td><td>Output down</td></tr>
+<tr><td>I  ·  ↑</td><td>Output up</td></tr>
+<tr><td>Space  ·  Page Down (fn ↓)</td><td>Output page down</td></tr>
+<tr><td>Page Up (fn ↑)</td><td>Output page up</td></tr>
+<tr><td>G  ·  Home (fn ←)</td><td>Output top</td></tr>
+<tr><td>⇧G  ·  End (fn →)</td><td>Output bottom</td></tr>
+<tr><td>↩</td><td>Output open</td></tr>
+<tr><td>Esc</td><td>Output leave</td></tr>
+<tr><td>⇧;  ·  :</td><td>Command line</td></tr>
+<tr><td>/</td><td>Find file (fuzzy)</td></tr>
+<tr><td>!  ·  ⇧1</td><td>Run a shell command</td></tr>
+</tbody></table>
+<h2 id="diff-history"><a class="anchor" href="#diff-history">#</a>Diff (history)</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>⇧;  ·  :</td><td>Command line</td></tr>
+<tr><td>/</td><td>Find file (fuzzy)</td></tr>
+<tr><td>!  ·  ⇧1</td><td>Run a shell command</td></tr>
+</tbody></table>
+<h2 id="commit-view"><a class="anchor" href="#commit-view">#</a>Commit view</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>⇧;  ·  :</td><td>Command line</td></tr>
+<tr><td>/</td><td>Find file (fuzzy)</td></tr>
+<tr><td>!  ·  ⇧1</td><td>Run a shell command</td></tr>
+</tbody></table>
+<h2 id="search-in-files"><a class="anchor" href="#search-in-files">#</a>Search in files</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>⌥⌘C</td><td>Toggle case</td></tr>
+<tr><td>⌥⌘W</td><td>Toggle word</td></tr>
+<tr><td>⌥⌘R</td><td>Toggle regex</td></tr>
+<tr><td>K  ·  ↓</td><td>Result down</td></tr>
+<tr><td>I  ·  ↑</td><td>Result up</td></tr>
+<tr><td>↩  ·  O</td><td>Open result</td></tr>
+<tr><td>X  ·  ⌦ (fn ⌫)  ·  ⌫</td><td>Dismiss result</td></tr>
+<tr><td>R</td><td>Replace result</td></tr>
+<tr><td>J  ·  ←</td><td>Collapse file</td></tr>
+<tr><td>L  ·  →</td><td>Expand file</td></tr>
+<tr><td>/</td><td>Focus query</td></tr>
+</tbody></table>
+<h2 id="diff-editable"><a class="anchor" href="#diff-editable">#</a>Diff (editable)</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>F7  ·  ⌥F5</td><td>Next change</td></tr>
+<tr><td>⇧F7  ·  ⌥⇧F5</td><td>Prev change</td></tr>
+<tr><td>⌘K I</td><td>Toggle inline diff</td></tr>
+<tr><td>⌘K S</td><td>Toggle spaces edit</td></tr>
+</tbody></table>
+<h2 id="arrows-on-letters"><a class="anchor" href="#arrows-on-letters">#</a>Arrows on letters</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>⌃⌥ + I K J L</td><td>↑ ↓ ← → everywhere — editor, search boxes, popups, terminal (your direction letters)</td></tr>
+<tr><td>⌃⌥⇧ + I K J L</td><td>Select (⇧ + arrows)</td></tr>
+<tr><td>⌥ + J L  ·  ⌥⇧ + J L</td><td>Word left / right · select word</td></tr>
+<tr><td>⌥ + I K  ·  ⌥⇧ + I K</td><td>Move line up / down · duplicate line</td></tr>
+<tr><td>⌃⌥⌘ + I K J L</td><td>File start / end · line start / end (⌘ + arrows)</td></tr>
+<tr><td>⌃⌥⌘⇧ + I K J L</td><td>Select to file / line start and end</td></tr>
+<tr><td>⌃⌘ + I K  ·  ⌃⌘ + J L</td><td>Scroll the editor view (cursor stays) · previous / next item in the split</td></tr>
+</tbody></table>
+<h2 id="terminal"><a class="anchor" href="#terminal">#</a>Terminal</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>⌃`</td><td>Jump to a terminal (opens one at the bottom); again jumps back</td></tr>
+<tr><td>⌘T</td><td>New terminal in the focused pane</td></tr>
+<tr><td>⌘C  ·  ⌘V</td><td>Copy selection / paste (bracketed paste)</td></tr>
+<tr><td>⌘K</td><td>Clear screen and scrollback</td></tr>
+<tr><td>Drag  ·  double / triple click</td><td>Select text, word, line (⇧ forces selection in mouse apps)</td></tr>
+<tr><td>⌘Click</td><td>Open a file:line or web address printed in the terminal (hold ⌘ to see what's clickable)</td></tr>
+<tr><td>⌘F</td><td>Search the terminal's screen and history</td></tr>
+<tr><td>⌥ + key</td><td>Acts as Meta (⌥B / ⌥F word jumps in the shell)</td></tr>
+<tr><td>Scroll</td><td>Scrollback; in vim/less/htop scrolls the app</td></tr>
+<tr><td>⇧PgUp  ·  ⇧PgDn</td><td>Scroll history a page (keys go to vim/less when they're open)</td></tr>
+<tr><td>⇧⌘↑  ·  ⇧⌘↓  (⇧Home / ⇧End)</td><td>Top / bottom of the history</td></tr>
+<tr><td>exit  ·  ⌃D</td><td>Closes the terminal (and its pane if empty)</td></tr>
+</tbody></table>
+<h2 id="mouse-trackpad"><a class="anchor" href="#mouse-trackpad">#</a>Mouse &amp; trackpad</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>Click  ·  drag</td><td>Place cursor / select (drag past the edge to auto-scroll)</td></tr>
+<tr><td>Double-click  ·  triple-click</td><td>Select word / line</td></tr>
+<tr><td>⇧Click</td><td>Extend selection</td></tr>
+<tr><td>Click / drag line numbers</td><td>Select whole lines</td></tr>
+<tr><td>Two-finger scroll</td><td>Smooth scroll (horizontal too); drag the scrollbar</td></tr>
+<tr><td>Click blame gutter</td><td>Open that commit</td></tr>
+<tr><td>Click a branch label in the graph</td><td>Checkout · checkout detached · delete (local branches and tags only)</td></tr>
+<tr><td>Drag a split's item / an explorer file</td><td>Move it to another split; drop near an edge to split</td></tr>
+<tr><td>Middle-click tab</td><td>Close tab; double-click a tab to keep it open</td></tr>
+</tbody></table>
+<h2 id="problems"><a class="anchor" href="#problems">#</a>Problems</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>Status bar ⊗ 2 ⚠ 3  ·  :problems</td><td>Problems panel: lint + TypeScript problems by file; click one to jump</td></tr>
+<tr><td>Save a file</td><td>Lints it (ESLint or Biome) and type-checks its TS project (tsc --noEmit)</td></tr>
+<tr><td>:check now/off</td><td>Re-run checks / turn them off</td></tr>
+<tr><td>JSON / YAML</td><td>Syntax errors and duplicate keys shown as you type (tsconfig &amp; .vscode allow comments)</td></tr>
+<tr><td>Squiggles</td><td>Red = error, yellow = warning; message shown at the end of the line</td></tr>
+</tbody></table>
+<h2 id="commands"><a class="anchor" href="#commands">#</a>Commands (:)</h2>
+<table><thead><tr><th>Keys</th><th>What it does</th></tr></thead><tbody>
+<tr><td>:w  ·  :q  ·  :wq  ·  :q!  ·  :qa</td><td>Save / close / save+close / discard / quit</td></tr>
+<tr><td>:42</td><td>Go to line 42</td></tr>
+<tr><td>:e path[:line]</td><td>Open file</td></tr>
+<tr><td>:open dir  ·  :recent  ·  :window dir</td><td>Open folder here / recent folder / new window</td></tr>
+<tr><td>:new path  ·  :mkdir path  ·  :mv a b</td><td>Create file / folder, rename</td></tr>
+<tr><td>:format  ·  :lint  ·  :lint .</td><td>Format, lint file, lint project</td></tr>
+<tr><td>:blame  ·  :diff</td><td>Blame gutter / diff current file</td></tr>
+<tr><td>:stage  ·  :unstage  ·  :discard [files]</td><td>Index operations (current file by default)</td></tr>
+<tr><td>:commit [-a] [--amend] msg</td><td>Commit</td></tr>
+<tr><td>:checkout b  ·  :branch b</td><td>Switch / create branch (Tab completes)</td></tr>
+<tr><td>:fetch  ·  :pull  ·  :push  ·  :stash</td><td>Remote and stash operations</td></tr>
+<tr><td>:git any args</td><td>Run any git command</td></tr>
+<tr><td>:graph all/auto</td><td>Graph shows all branches or just yours</td></tr>
+<tr><td>:!cmd</td><td>Run in your shell, output is clickable</td></tr>
+<tr><td>:search text</td><td>Search in all files</td></tr>
+<tr><td>:sidebar left/right</td><td>Sidebar side</td></tr>
+<tr><td>:vsplit [path]  ·  :split [path]</td><td>Split right / down, optionally opening a file</td></tr>
+<tr><td>:term [cmd]</td><td>Terminal in this pane, optionally running a command</td></tr>
+<tr><td>:close  ·  :only  ·  :max  ·  :ls</td><td>Close pane / close others / maximize / pane files</td></tr>
+<tr><td>:autosave on/off</td><td>Auto save (default on)</td></tr>
+<tr><td>:zoom in/out/reset  ·  :keys</td><td>Font size / this manual</td></tr>
+</tbody></table>
+<footer>Docs for OSKL Code 1.0.0 · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+</main>
+<aside class="toc"><p>On this page</p><ul><li><a href="#general">General</a></li><li><a href="#editor">Editor</a></li><li><a href="#panes-splits">Panes &amp; splits</a></li><li><a href="#output-panel">Output panel</a></li><li><a href="#diff-history">Diff (history)</a></li><li><a href="#commit-view">Commit view</a></li><li><a href="#search-in-files">Search in files</a></li><li><a href="#diff-editable">Diff (editable)</a></li><li><a href="#arrows-on-letters">Arrows on letters</a></li><li><a href="#terminal">Terminal</a></li><li><a href="#mouse-trackpad">Mouse &amp; trackpad</a></li><li><a href="#problems">Problems</a></li><li><a href="#commands">Commands (:)</a></li></ul></aside>
+</div>
+<script src="search.js"></script>
+</body>
+</html>

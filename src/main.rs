@@ -40,6 +40,7 @@ mod md_links;
 mod md_write;
 mod merge_view;
 mod native_bar;
+mod update;
 mod office;
 mod pdf;
 mod pdf_text;
@@ -229,7 +230,8 @@ fn main() {
             })
             .detach();
         });
-        cx.set_menus(vec![Menu { name: "OSKL Code".into(), items: vec![MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp), MenuItem::separator(), MenuItem::action("Quit OSKL Code", QuitApp)], disabled: false }]);
+        cx.set_menus(vec![Menu { name: "OSKL Code".into(), items: vec![MenuItem::action("Check for Updates…", update::CheckForUpdates), MenuItem::separator(), MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp), MenuItem::separator(), MenuItem::action("Quit OSKL Code", QuitApp)], disabled: false }]);
+        update::watch(cx);
         cx.set_dock_menu(vec![MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp)]);
         // Remember which project windows were open, to reopen them next launch.
         cx.on_app_quit(|cx| {

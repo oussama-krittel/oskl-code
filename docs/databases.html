@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Databases · OSKL Code docs</title>
+<meta name="description" content="Connect to and work with PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis and RabbitMQ.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
+  <span class="version" title="These docs are for this version">1.0.0</span>
+  <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+  <div id="results" hidden></div>
+  <nav class="links"><a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+</header>
+<div class="frame">
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html" class="here">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<main>
+<h1>Databases</h1>
+<p>The Data view (⌥⌘4). PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis and RabbitMQ.</p>
+<p><img src="img/database.png" alt="The Connect to server form" loading="lazy"></p>
+<h2 id="connecting"><a class="anchor" href="#connecting">#</a>Connecting</h2>
+<p>Add a connection with its host, port, user and password (for SQLite, the file). Passwords are kept in the macOS Keychain. Connect through an SSH tunnel, make a connection read-only (it asks before anything that writes), and give it a colour, which shows as a dot on its tabs.</p>
+<h2 id="tables"><a class="anchor" href="#tables">#</a>Tables</h2>
+<ul>
+<li>Browse a table, edit cells, open a long value in the cell viewer.</li>
+<li>Copy rows as INSERT, CSV, Markdown or JSON; import CSV or JSON.</li>
+<li>Change a table's structure, make new tables, see an ER diagram, compare two tables or schemas.</li>
+</ul>
+<h2 id="queries"><a class="anchor" href="#queries">#</a>Queries</h2>
+<p>Write SQL in a query tab and run it. <code>:name</code> parameters ask for their value. The format shortcut lays the SQL out; Explain and Analyze draw the plan. Backup and restore use the database's own tools.</p>
+<h2 id="more"><a class="anchor" href="#more">#</a>More</h2>
+<p>Server activity (sessions, cancel, terminate), and for Redis: delete by pattern, the biggest keys, Pub/Sub and Monitor.</p>
+<footer>Docs for OSKL Code 1.0.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/databases.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+</main>
+<aside class="toc"><p>On this page</p><ul><li><a href="#connecting">Connecting</a></li><li><a href="#tables">Tables</a></li><li><a href="#queries">Queries</a></li><li><a href="#more">More</a></li></ul></aside>
+</div>
+<script src="search.js"></script>
+</body>
+</html>

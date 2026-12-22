@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splits and terminals · OSKL Code docs</title>
+<meta name="description" content="Tiling files and terminals, and the terminal itself.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
+  <span class="version" title="These docs are for this version">1.0.0</span>
+  <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+  <div id="results" hidden></div>
+  <nav class="links"><a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+</header>
+<div class="frame">
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html" class="here">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<main>
+<h1>Splits and terminals</h1>
+<h2 id="splits"><a class="anchor" href="#splits">#</a>Splits</h2>
+<p>Instead of one row of tabs, tile files and terminals the way tmux and iTerm do.</p>
+<ul>
+<li>⌘\\ splits right, ⌘⇧\\ down. Drag the gap to resize.</li>
+<li>Each split keeps its own list of open files, numbered in its header: ⌘1 to ⌘9 shows one, ⌘E lists them, ⌘W closes the one shown, ⌘⇧W closes the split.</li>
+<li>⌘⌥ and an arrow moves between splits; ⌘⌥⇧ and an arrow moves the file or terminal shown into the next split.</li>
+<li>Drag a file between splits or from the explorer; dropping near an edge makes a new split.</li>
+<li>⌘⌥Enter, or a double click on a split's header, makes it fill the window and back.</li>
+</ul>
+<p><img src="img/splits-light.png" alt="Three splits in the light theme: a database, an API request and a pull request" loading="lazy"></p>
+<h2 id="the-terminal"><a class="anchor" href="#the-terminal">#</a>The terminal</h2>
+<p>A full terminal: vim, htop, less, the mouse and scrolling work. ⌘T opens one in the split you're in, ⌃\` one at the bottom.</p>
+<ul>
+<li>⌘-click a <code>file:line</code> or a web address it printed to open it; holding ⌘ underlines what's clickable.</li>
+<li>⌘F searches its screen and history.</li>
+<li>Its tab follows the folder you <code>cd</code> to.</li>
+<li><strong>Programs get their keys first:</strong> in zellij, tmux, vim and other full-screen programs, ⌃ and ⌥ keys go to the program before the app's own shortcuts. ⌘ shortcuts, and keys a terminal can't send (⌃1 to ⌃9, ⌃\`, ⌃Tab), stay the app's. Programs that use the Kitty keyboard protocol get it.</li>
+<li><strong>Pictures:</strong> Kitty graphics, Sixel and iTerm2 inline images. Box lines and Powerline separators join, and Nerd Font icons show with nothing to install.</li>
+<li><strong>Pin terminals</strong> to give them the whole window: see <a href="layout.html#pinned-spaces">pinned spaces</a>.</li>
+</ul>
+<footer>Docs for OSKL Code 1.0.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/terminal.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+</main>
+<aside class="toc"><p>On this page</p><ul><li><a href="#splits">Splits</a></li><li><a href="#the-terminal">The terminal</a></li></ul></aside>
+</div>
+<script src="search.js"></script>
+</body>
+</html>

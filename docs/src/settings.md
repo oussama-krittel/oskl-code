@@ -1,0 +1,44 @@
+title: Settings and commands
+order: 12
+summary: Settings, the command line, and updates.
+
+# Settings and commands
+
+## Settings
+
+⌘, opens Settings in the sidebar: theme, zoom, layout, sidebar side, editor, Markdown, updates and shortcuts. Many settings are also in the status bar (Format, Wrap, Minimap, Auto Save) and on the command line.
+
+They're kept in `~/.config/oskl/settings` as plain `key = value` lines: `sidebar`, `nav`, `spaces`, `theme`, `ui_zoom`, `font_size`, `autosave`, `formatonsave`, `blame`, `wrap`, `minimap`, `stickyscroll`, `mdopen`, `updates`. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.
+
+## Shortcuts
+
+**Settings › Shortcuts** (⌘K ⌘S) lists every shortcut, searchable. Click one to change it; pause after ⌘K to see what can follow. The [shortcuts page](shortcuts.html) has the full list.
+
+## The command line
+
+⌘⇧P or ⌘;. Type a command; Tab completes paths and branches.
+
+| Command | What it does |
+|---|---|
+| `w`, `q`, `e <file>`, `new`, `mkdir`, `mv`, `cp`, `rm` | Files |
+| `format`, `lint` | Your project's formatter or linter |
+| `stage`, `unstage`, `discard`, `commit <msg>`, `push`, `pull`, `fetch`, `sync` | Git |
+| `checkout <branch>`, `branch <name>`, `merge`, `rebase`, `stash`, `abort` | Branches |
+| `git <anything>` | Any Git command, its output in the output panel (⌘J) |
+| `!<command>` | A shell command in the project |
+| `open <dir>`, `window <dir>`, `recent`, `add-folder <dir>` | Projects and workspaces |
+| `theme`, `zen`, `pin`, `sticky`, `autosave`, `formatonsave`, `updates` | Settings |
+| `update` | Look for a new version now |
+| `keys` | The shortcuts |
+
+## Updates
+
+OSKL Code looks for a new version a little after it starts, then once a day. When one is out, **Update to …** shows at the end of the status bar. Click it for what's new and:
+
+![The card of a new version, with what's new and Update, Later and Skip This Version](img/update.png)
+
+- **Update:** downloads the new version, checks it against the checksum published with the release, puts it in place of the app, and opens it again with your windows as they were. It asks first if a terminal is still running something, and waits until your files are saved.
+- **Later** closes the card; the label stays.
+- **Skip This Version** hides it until the next one.
+
+**Check for Updates** in the app menu, `:update`, or **Check Now** in Settings › Updates looks right away. Settings › Updates (or `:updates off`) stops the daily check.

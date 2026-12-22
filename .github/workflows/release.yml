@@ -74,13 +74,13 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<NOTES
+          (One line on what this version does, then its 3 to 5 changes, one line each.)
+
+          Everything else: [the docs](https://oussama-krittel.github.io/oskl-code/).
+
           ## Install
 
-          - **Download:** \`OSKL-Code-macOS.dmg\` below, open it and drag OSKL Code to Applications.
-          - **Homebrew:** \`brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code && brew install --cask oskl-code\`
-
-          macOS 13 or later, Apple Silicon and Intel. The app isn't notarized yet: the first time,
-          open it, then click **Open Anyway** in System Settings → Privacy & Security.
+          Download \`OSKL-Code-macOS.dmg\` below and drag OSKL Code to Applications, or \`brew install --cask oskl-code\` after \`brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code\`. If you have it already, it offers this version by itself. macOS 13 or later, Apple Silicon and Intel. The first time, macOS asks before opening it: click **Open Anyway** in System Settings › Privacy & Security.
           NOTES
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" target/release-files/* --clobber

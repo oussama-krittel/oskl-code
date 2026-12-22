@@ -1,0 +1,44 @@
+title: Files and search
+order: 3
+summary: The explorer, finding files and symbols, search and replace, and previews.
+
+# Files and search
+
+## Explorer
+
+⇧⌘E. It works like VS Code's:
+
+- A single click previews a file and keeps the keyboard in the explorer; a double click or Enter opens it to edit.
+- Right-click for New File, New Folder, Rename (F2), Delete (⌘⌫, to the Trash after asking), Cut, Copy, Paste, Duplicate, Copy Path, Reveal in Finder and Open in Terminal.
+- Files are coloured by their Git status; ignored files are dimmed.
+- **Add Folder to Workspace** (right-click, or `:add-folder`) adds another root folder, remembered with the project.
+- **Compare:** Select for Compare, then Compare with Selected. `:compare-clipboard` compares the file, or its selection, with the clipboard.
+- **Open in Default App** (⌥⌘O) opens a file the way Finder would.
+
+![The explorer with two files side by side](img/files.png)
+
+## Find a file
+
+⌘P, then a few letters of its name. `app.ts:42` goes to line 42. ⌘⇧N opens another project; ⌘⇧T reopens the file closed last.
+
+## Symbols and outline
+
+⌘⇧O (or `@` first in ⌘P) lists the functions, classes and types of the file to jump to. For CSS, HTML, YAML, TOML and JSON: selectors, elements with an id, headings and keys. The breadcrumb above the file shows where the cursor is. The **Outline** tab of the sidebar lists the same, or a page's headings.
+
+## Search and replace
+
+⌘⇧F searches every file; selected text is the query. ⌥⌘C matches case, ⌥⌘W whole words, ⌥⌘R a regex. The … adds files to include or leave out (`*.ts`, `src/**`, `dist`).
+
+- ↓ from the search box goes into the results; j and k move, Enter opens.
+- x or ⌫ dismisses a result or a whole file, so it won't be replaced.
+- r replaces one result or one file; Enter in the replace box replaces all.
+
+In a file, ⌘F finds and ⌥⌘F replaces. With several lines selected, the search stays inside them (⌥⌘S).
+
+## Previews
+
+- **Pictures** (PNG, JPEG, GIF, WebP and more) open as pictures with their size; a click switches the background between dark and light.
+- **Markdown and SVG:** ⇧⌘V shows the page in place, ⌃⌘V beside the text, following as you type.
+- **PDF** pages are drawn by macOS, with their text selectable.
+- **Word** (.docx) shows as a page with its fonts, colours, tables and pictures; **Excel** (.xlsx) as tables, one per sheet; **CSV** as a table.
+- **`.env` files** show their values as dots except on the cursor's line, here and in diffs and search results, so sharing your screen is safe.

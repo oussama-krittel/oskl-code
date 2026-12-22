@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSKL Code · OSKL Code docs</title>
+<meta name="description" content="Install OSKL Code and find your way around in five minutes.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
+  <span class="version" title="These docs are for this version">1.0.0</span>
+  <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+  <div id="results" hidden></div>
+  <nav class="links"><a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+</header>
+<div class="frame">
+<aside class="side"><ul><li><a href="index.html" class="here">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<main>
+<h1>OSKL Code</h1>
+<p>A fast, light code editor for macOS. Native, drawn by the GPU, about 130 MB of memory with a project open, and it opens instantly. VS Code's keys and layout, with Git, databases, an API client and a real terminal built in.</p>
+<p><img src="img/layout-title-bar.png" alt="OSKL Code with its views as tabs in the title bar, three repositories in Source Control and two files side by side" loading="lazy"></p>
+<h2 id="install"><a class="anchor" href="#install">#</a>Install</h2>
+<p>macOS 13 or later, Apple Silicon or Intel.</p>
+<ol>
+<li>Download <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">OSKL-Code-macOS.dmg</a>.</li>
+<li>Open it and drag <strong>OSKL Code</strong> to Applications.</li>
+<li>The first time, macOS asks before opening it: the app isn't notarized by Apple yet. Open it once, then click <strong>Open Anyway</strong> in <strong>System Settings › Privacy &amp; Security</strong>. Or run this once in Terminal:</li>
+</ol>
+<pre><code>xattr -dr com.apple.quarantine &quot;/Applications/OSKL Code.app&quot;</code></pre>
+<p>With Homebrew instead:</p>
+<pre><code>brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code
+brew install --cask oskl-code</code></pre>
+<p>Once installed, the app tells you when a new version is out and installs it when you click Update: see <a href="settings.html#updates">Updates</a>.</p>
+<h2 id="first-five-minutes"><a class="anchor" href="#first-five-minutes">#</a>First five minutes</h2>
+<ul>
+<li><strong>Open a folder:</strong> ⌘O, drop a folder on the Dock icon, or pick one on the welcome screen. ⌘⇧N opens another project in a new window, ⌘\` switches between them.</li>
+<li><strong>Find a file:</strong> ⌘P and a few letters. Add <code>:42</code> to go to a line (<code>app.ts:42</code>).</li>
+<li><strong>Split:</strong> ⌘\\ splits right, ⌘⇧\\ down. ⌘⌥ and an arrow moves between splits.</li>
+<li><strong>Terminal:</strong> ⌘T in the split you're in, or ⌃\` for one at the bottom.</li>
+<li><strong>Commit:</strong> ⌃⇧G, write a message, ⌘Enter.</li>
+<li><strong>Every shortcut:</strong> ⌘K ⌘S, or the <a href="shortcuts.html">shortcuts page</a>.</li>
+<li><strong>Commands:</strong> ⌘⇧P (or ⌘;) for the command line. Tab completes.</li>
+</ul>
+<h2 id="what-s-in-it"><a class="anchor" href="#what-s-in-it">#</a>What's in it</h2>
+<table><thead><tr><th>Page</th><th>What it covers</th></tr></thead><tbody>
+<tr><td><a href="layout.html">Layout and spaces</a></td><td>Where the views go, spaces, pinning, themes, zoom, zen</td></tr>
+<tr><td><a href="files.html">Files and search</a></td><td>The explorer, finding files and symbols, search and replace, previews</td></tr>
+<tr><td><a href="editing.html">Editing</a></td><td>Keys, cursors, go to definition, formatting, Markdown</td></tr>
+<tr><td><a href="terminal.html">Splits and terminals</a></td><td>Tiling files and terminals, the terminal itself</td></tr>
+<tr><td><a href="source-control.html">Source Control</a></td><td>Changes, commits, several repositories, conflicts</td></tr>
+<tr><td><a href="history.html">Git history</a></td><td>The graph, the Git tab, branches, rebase, bisect, undo</td></tr>
+<tr><td><a href="compare.html">Compare and diffs</a></td><td>Compare your work with a branch, diffs, blame</td></tr>
+<tr><td><a href="pull-requests.html">Pull requests</a></td><td>Review GitHub pull requests in the app</td></tr>
+<tr><td><a href="databases.html">Databases</a></td><td>PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis, RabbitMQ</td></tr>
+<tr><td><a href="api.html">API client</a></td><td>HTTP, WebSocket and gRPC requests, Bruno collections</td></tr>
+<tr><td><a href="settings.html">Settings and commands</a></td><td>Settings, the command line, updates</td></tr>
+<tr><td><a href="shortcuts.html">Shortcuts</a></td><td>Every shortcut</td></tr>
+</tbody></table>
+<footer>Docs for OSKL Code 1.0.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/index.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+</main>
+<aside class="toc"><p>On this page</p><ul><li><a href="#install">Install</a></li><li><a href="#first-five-minutes">First five minutes</a></li><li><a href="#what-s-in-it">What&#x27;s in it</a></li></ul></aside>
+</div>
+<script src="search.js"></script>
+</body>
+</html>

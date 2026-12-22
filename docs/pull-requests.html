@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pull requests · OSKL Code docs</title>
+<meta name="description" content="List, review, comment on and merge GitHub pull requests.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
+  <span class="version" title="These docs are for this version">1.0.0</span>
+  <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+  <div id="results" hidden></div>
+  <nav class="links"><a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+</header>
+<div class="frame">
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html" class="here">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<main>
+<h1>Pull requests</h1>
+<p>Reviews GitHub pull requests through GitHub's own <code>gh</code> tool and its sign-in. Install it with <code>brew install gh</code>, then <code>gh auth login</code>.</p>
+<p><img src="img/pull-request.png" alt="A merged pull request open in the editor, with the list on the left" loading="lazy"></p>
+<h2 id="the-list"><a class="anchor" href="#the-list">#</a>The list</h2>
+<p>The Pull requests view lists them with their checks (✓ ✗ •). Filter Open, Merged, Closed or All, by whose they are (yours, to review, everyone's), and search them. The current branch's pull request is a chip in the Git tab's toolbar.</p>
+<h2 id="reviewing"><a class="anchor" href="#reviewing">#</a>Reviewing</h2>
+<p>Click one to review it in its own tab: Conversation (the description and comments as Markdown, with Mermaid diagrams), Commits, and Files changed.</p>
+<ul>
+<li>The sidebar becomes its files as a tree, like GitHub's, with a filter. Picking a commit narrows the tree to what it changed.</li>
+<li><strong>Since your last review</strong> shows only what changed after you last looked. <strong>Mark reviewed</strong> checks a file off; the checks are kept.</li>
+<li>The review box comments, comments on the line selected in a diff, approves or requests changes. A line comment can be a <strong>suggestion</strong> the author applies with one click; <strong>saved replies</strong> insert text you use often.</li>
+<li>Reviewers, assignees and labels on the side; re-run failed checks; turn on auto-merge.</li>
+<li>Check Out, Open on GitHub, and Merge (merge commit, squash or rebase, after asking).</li>
+</ul>
+<h2 id="opening-one"><a class="anchor" href="#opening-one">#</a>Opening one</h2>
+<p>The + in Pull requests opens a form for a pull request from the current branch: its title and description (with a preview), and what it would change. It offers to push a branch that isn't on GitHub yet.</p>
+<footer>Docs for OSKL Code 1.0.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/pull-requests.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+</main>
+<aside class="toc"><p>On this page</p><ul><li><a href="#the-list">The list</a></li><li><a href="#reviewing">Reviewing</a></li><li><a href="#opening-one">Opening one</a></li></ul></aside>
+</div>
+<script src="search.js"></script>
+</body>
+</html>

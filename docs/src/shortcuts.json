@@ -1,0 +1,1399 @@
+[
+  {
+    "section": "Editor",
+    "rows": [
+      [
+        "←  ·  ⌃B",
+        "Move left"
+      ],
+      [
+        "→  ·  ⌃F",
+        "Move right"
+      ],
+      [
+        "↑  ·  ⌃P",
+        "Move up"
+      ],
+      [
+        "↓  ·  ⌃N",
+        "Move down"
+      ],
+      [
+        "⇧←",
+        "Select left"
+      ],
+      [
+        "⇧→",
+        "Select right"
+      ],
+      [
+        "⇧↑",
+        "Select up"
+      ],
+      [
+        "⇧↓",
+        "Select down"
+      ],
+      [
+        "⌥←  ·  ⌥B",
+        "Move word left"
+      ],
+      [
+        "⌥→  ·  ⌥F",
+        "Move word right"
+      ],
+      [
+        "⌥⇧←",
+        "Select word left"
+      ],
+      [
+        "⌥⇧→",
+        "Select word right"
+      ],
+      [
+        "⌃⌥←",
+        "Move part left"
+      ],
+      [
+        "⌃⌥→",
+        "Move part right"
+      ],
+      [
+        "⌃⌥⇧←",
+        "Select part left"
+      ],
+      [
+        "⌃⌥⇧→",
+        "Select part right"
+      ],
+      [
+        "⌃⌥⌫",
+        "Delete part left"
+      ],
+      [
+        "⌃⇧↑",
+        "Add cursor above"
+      ],
+      [
+        "⌃⇧↓",
+        "Add cursor below"
+      ],
+      [
+        "⌃⇧I",
+        "Split selection into lines"
+      ],
+      [
+        "⌃⇧⌘→",
+        "Grow selection"
+      ],
+      [
+        "⌃⇧⌘←",
+        "Shrink selection"
+      ],
+      [
+        "⌘←  ·  Home (fn ←)  ·  ⌃A",
+        "Move line start"
+      ],
+      [
+        "⌘→  ·  End (fn →)  ·  ⌃E",
+        "Move line end"
+      ],
+      [
+        "⇧⌘←  ·  ⇧Home (fn ←)",
+        "Select line start"
+      ],
+      [
+        "⇧⌘→  ·  ⇧End (fn →)",
+        "Select line end"
+      ],
+      [
+        "⌘↑",
+        "Move doc start"
+      ],
+      [
+        "⌘↓",
+        "Move doc end"
+      ],
+      [
+        "⇧⌘↑",
+        "Select doc start"
+      ],
+      [
+        "⇧⌘↓",
+        "Select doc end"
+      ],
+      [
+        "Page Up (fn ↑)",
+        "Page up"
+      ],
+      [
+        "Page Down (fn ↓)",
+        "Page down"
+      ],
+      [
+        "⇧Page Up (fn ↑)",
+        "Select page up"
+      ],
+      [
+        "⇧Page Down (fn ↓)",
+        "Select page down"
+      ],
+      [
+        "⌫  ·  ⇧⌫  ·  ⌃H",
+        "Backspace"
+      ],
+      [
+        "⌦ (fn ⌫)  ·  ⌃D",
+        "Delete"
+      ],
+      [
+        "⌥⌫  ·  ⌃W",
+        "Delete word left"
+      ],
+      [
+        "⌥⌦ (fn ⌫)",
+        "Delete word right"
+      ],
+      [
+        "⌘⌫  ·  ⌃U",
+        "Delete to line start"
+      ],
+      [
+        "⌃K",
+        "Delete to end of line (copies it)"
+      ],
+      [
+        "↩  ·  ⇧↩",
+        "Newline"
+      ],
+      [
+        "⌘↩",
+        "New line below / submit"
+      ],
+      [
+        "⇧⌘↩",
+        "Newline above"
+      ],
+      [
+        "⇥  ·  ⌘]",
+        "Indent"
+      ],
+      [
+        "⇧⇥  ·  ⌘[",
+        "Outdent"
+      ],
+      [
+        "⌘A",
+        "Select all"
+      ],
+      [
+        "⌘L",
+        "Select line"
+      ],
+      [
+        "⌘D",
+        "Select next occurrence"
+      ],
+      [
+        "F12",
+        "Go to definition"
+      ],
+      [
+        "⌘K ⌘I",
+        "Show hover"
+      ],
+      [
+        "⇧⌘L",
+        "Select all occurrences"
+      ],
+      [
+        "⌥⌘[",
+        "Fold"
+      ],
+      [
+        "⌥⌘]",
+        "Unfold"
+      ],
+      [
+        "⌘K ⌘0",
+        "Fold all"
+      ],
+      [
+        "⌘K ⌘J",
+        "Unfold all"
+      ],
+      [
+        "F7",
+        "Next conflict"
+      ],
+      [
+        "⇧F7",
+        "Prev conflict"
+      ],
+      [
+        "⌘C",
+        "Copy"
+      ],
+      [
+        "⌘X",
+        "Cut"
+      ],
+      [
+        "⌘V",
+        "Paste"
+      ],
+      [
+        "⌘Z",
+        "Undo"
+      ],
+      [
+        "⇧⌘Z",
+        "Redo"
+      ],
+      [
+        "⌥↑",
+        "Move line up"
+      ],
+      [
+        "⌥↓",
+        "Move line down"
+      ],
+      [
+        "⌥⇧↓",
+        "Duplicate line down"
+      ],
+      [
+        "⌥⇧↑",
+        "Duplicate line up"
+      ],
+      [
+        "⇧⌘K",
+        "Delete line"
+      ],
+      [
+        "⌘/",
+        "Toggle comment"
+      ],
+      [
+        "Esc",
+        "Escape"
+      ],
+      [
+        "⌃⌥↑  ·  ⌃⌘I",
+        "Scroll view up (cursor stays) · previous option in lists"
+      ],
+      [
+        "⌃⌥↓  ·  ⌃⌘K",
+        "Scroll view down (cursor stays) · next option in lists"
+      ],
+      [
+        "⌃⌘Space",
+        "Emoji & symbols"
+      ]
+    ]
+  },
+  {
+    "section": "General",
+    "rows": [
+      [
+        "⌘P",
+        "Find file (fuzzy)"
+      ],
+      [
+        "⌘;  ·  ⇧⌘P",
+        "Command line"
+      ],
+      [
+        "⇧⌘O",
+        "Go to a symbol (function, class…) in this file"
+      ],
+      [
+        "⌘F",
+        "Find in this file"
+      ],
+      [
+        "⌥⌘F",
+        "Find & replace in this file"
+      ],
+      [
+        "⌥Z",
+        "Word wrap on/off (long lines continue on the next row)"
+      ],
+      [
+        "⌘G",
+        "Next match"
+      ],
+      [
+        "⇧⌘G",
+        "Previous match"
+      ],
+      [
+        "⇧⌘E",
+        "Show explorer"
+      ],
+      [
+        "⌃⇧G",
+        "Show source control"
+      ],
+      [
+        "⌘B",
+        "Toggle sidebar"
+      ],
+      [
+        "⌘J",
+        "Toggle output panel"
+      ],
+      [
+        "⌥⌘1",
+        "View code"
+      ],
+      [
+        "⌥⌘2",
+        "View review"
+      ],
+      [
+        "⌥⌘3",
+        "View history"
+      ],
+      [
+        "⌥⌘4",
+        "View data"
+      ],
+      [
+        "⌥⌘5",
+        "View api"
+      ],
+      [
+        "⌃1",
+        "Space1"
+      ],
+      [
+        "⌃2",
+        "Space2"
+      ],
+      [
+        "⌃3",
+        "Space3"
+      ],
+      [
+        "⌃4",
+        "Space4"
+      ],
+      [
+        "⌃5",
+        "Space5"
+      ],
+      [
+        "⌃6",
+        "Space6"
+      ],
+      [
+        "⌃7",
+        "Space7"
+      ],
+      [
+        "⌃8",
+        "Space8"
+      ],
+      [
+        "⌃9",
+        "Space9"
+      ],
+      [
+        "⌃⌥1",
+        "To space1"
+      ],
+      [
+        "⌃⌥2",
+        "To space2"
+      ],
+      [
+        "⌃⌥3",
+        "To space3"
+      ],
+      [
+        "⌃⌥4",
+        "To space4"
+      ],
+      [
+        "⌃⌥5",
+        "To space5"
+      ],
+      [
+        "⌃⌥6",
+        "To space6"
+      ],
+      [
+        "⌃⌥7",
+        "To space7"
+      ],
+      [
+        "⌃⌥8",
+        "To space8"
+      ],
+      [
+        "⌃⌥9",
+        "To space9"
+      ],
+      [
+        "⌃0",
+        "Last space"
+      ],
+      [
+        "⌃⌘↓",
+        "Next space"
+      ],
+      [
+        "⌃⌘↑",
+        "Prev space"
+      ],
+      [
+        "⌘K N  ·  ⌃⌘N",
+        "New space"
+      ],
+      [
+        "⌘K W  ·  ⌃⌘W",
+        "Close space"
+      ],
+      [
+        "⌘K O  ·  ⌃⌘O",
+        "Space overview"
+      ],
+      [
+        "⌃⌘P",
+        "Toggle pin"
+      ],
+      [
+        "⌘K Z",
+        "Zen mode: only the editor"
+      ],
+      [
+        "Esc",
+        "Leave zen mode"
+      ],
+      [
+        "⌘0",
+        "Focus sidebar"
+      ],
+      [
+        "⌘S",
+        "Save (formats first)"
+      ],
+      [
+        "⌥⇧F",
+        "Format file"
+      ],
+      [
+        "⌥⌘B",
+        "Toggle blame"
+      ],
+      [
+        "⌘=",
+        "Zoom in"
+      ],
+      [
+        "⌘-",
+        "Zoom out"
+      ],
+      [
+        "⌘+",
+        "Zoom the interface in (panels, tabs, bars)"
+      ],
+      [
+        "⌘_",
+        "Zoom the interface out"
+      ],
+      [
+        "⌘)",
+        "Interface back to 100%"
+      ],
+      [
+        "⌘,",
+        "Settings: theme, zoom, sidebar"
+      ],
+      [
+        "⌘Q",
+        "Quit"
+      ],
+      [
+        "⌃G",
+        "Go to line"
+      ],
+      [
+        "⌃⇧1",
+        "Run a shell command"
+      ],
+      [
+        "⌘K ⌘S",
+        "Show shortcuts"
+      ],
+      [
+        "⌘O",
+        "Open folder"
+      ],
+      [
+        "⇧⌘V",
+        "Toggle preview"
+      ],
+      [
+        "⌥⌘O",
+        "Open in default app"
+      ],
+      [
+        "⌘N",
+        "New untitled"
+      ],
+      [
+        "⇧⌘T",
+        "Reopen closed tab"
+      ],
+      [
+        "⌘K V  ·  ⌃⌘V",
+        "Preview to side"
+      ],
+      [
+        "⌘K F",
+        "Close the folder (the window stays, empty)"
+      ],
+      [
+        "⇧⌘N",
+        "Open a project in a new window"
+      ],
+      [
+        "⌘`",
+        "Switch project window"
+      ],
+      [
+        "⇧⌘F",
+        "Search in all files"
+      ],
+      [
+        "⌘K ⌘B",
+        "Move sidebar left / right"
+      ],
+      [
+        "⇧;  ·  :",
+        "Command line"
+      ],
+      [
+        "/",
+        "Find file (fuzzy)"
+      ],
+      [
+        "!  ·  ⇧1",
+        "Run a shell command"
+      ],
+      [
+        "⇧;  ·  :",
+        "Command line"
+      ],
+      [
+        "/",
+        "Find file (fuzzy)"
+      ],
+      [
+        "!  ·  ⇧1",
+        "Run a shell command"
+      ],
+      [
+        "K  ·  ↓",
+        "Down"
+      ],
+      [
+        "I  ·  ↑",
+        "Up"
+      ],
+      [
+        "⇧↓",
+        "Extend down"
+      ],
+      [
+        "⇧↑",
+        "Extend up"
+      ],
+      [
+        "G  ·  Home (fn ←)",
+        "Top"
+      ],
+      [
+        "⇧G  ·  End (fn →)",
+        "Bottom"
+      ],
+      [
+        "L  ·  →",
+        "Expand"
+      ],
+      [
+        "J  ·  ←",
+        "Collapse"
+      ],
+      [
+        "↩",
+        "Open"
+      ],
+      [
+        "Space",
+        "Preview"
+      ],
+      [
+        "F2",
+        "Rename"
+      ],
+      [
+        "⌘⌫  ·  ⌦ (fn ⌫)",
+        "Delete"
+      ],
+      [
+        "R",
+        "Refresh"
+      ],
+      [
+        "⌘A",
+        "Select all"
+      ],
+      [
+        "K  ·  ↓",
+        "Down"
+      ],
+      [
+        "I  ·  ↑",
+        "Up"
+      ],
+      [
+        "L  ·  →",
+        "Expand"
+      ],
+      [
+        "J  ·  ←",
+        "Collapse"
+      ],
+      [
+        "↩  ·  O  ·  Space",
+        "Open"
+      ],
+      [
+        "G",
+        "Top"
+      ],
+      [
+        "⇧G",
+        "Bottom"
+      ],
+      [
+        "A",
+        "New file"
+      ],
+      [
+        "⇧A",
+        "New folder"
+      ],
+      [
+        "R  ·  F2",
+        "Rename"
+      ],
+      [
+        "⇧H",
+        "Collapse all"
+      ],
+      [
+        "⌘⌫  ·  ⌦ (fn ⌫)",
+        "Delete"
+      ],
+      [
+        "⌘C",
+        "Copy file"
+      ],
+      [
+        "⌘X",
+        "Cut file"
+      ],
+      [
+        "⌘V",
+        "Paste file"
+      ],
+      [
+        "⌘D",
+        "Duplicate"
+      ],
+      [
+        "⌥⌘C",
+        "Copy path"
+      ],
+      [
+        "⌥⇧⌘C",
+        "Copy relative path"
+      ],
+      [
+        "⌥⌘R",
+        "Reveal in finder"
+      ],
+      [
+        "↑",
+        "Up"
+      ],
+      [
+        "↓",
+        "Down"
+      ],
+      [
+        "↩",
+        "Open"
+      ],
+      [
+        "K  ·  ↓",
+        "Down"
+      ],
+      [
+        "I  ·  ↑",
+        "Up"
+      ],
+      [
+        "↩",
+        "Open"
+      ],
+      [
+        "Space  ·  S",
+        "Toggle stage"
+      ],
+      [
+        "D",
+        "Discard"
+      ],
+      [
+        "O",
+        "Open file"
+      ],
+      [
+        "C",
+        "Focus commit"
+      ],
+      [
+        "R",
+        "Refresh"
+      ],
+      [
+        "G",
+        "Top"
+      ],
+      [
+        "⇧G",
+        "Bottom"
+      ],
+      [
+        "→",
+        "Expand"
+      ],
+      [
+        "←",
+        "Collapse"
+      ],
+      [
+        "K  ·  ↓",
+        "Next row"
+      ],
+      [
+        "I  ·  ↑",
+        "Prev row"
+      ],
+      [
+        "N  ·  ⌥↓  ·  F7",
+        "Next hunk"
+      ],
+      [
+        "P  ·  ⇧N  ·  ⌥↑  ·  ⇧F7",
+        "Prev hunk"
+      ],
+      [
+        "B",
+        "Toggle blame"
+      ],
+      [
+        "V",
+        "Toggle inline"
+      ],
+      [
+        "W",
+        "Toggle spaces"
+      ],
+      [
+        "↩  ·  O",
+        "Open file"
+      ],
+      [
+        "⌘C",
+        "Copy row"
+      ],
+      [
+        "⌘A",
+        "Select all new"
+      ],
+      [
+        "G",
+        "Top"
+      ],
+      [
+        "⇧G",
+        "Bottom"
+      ],
+      [
+        "Space  ·  Page Down (fn ↓)",
+        "Page down rows"
+      ],
+      [
+        "Page Up (fn ↑)",
+        "Page up rows"
+      ],
+      [
+        "⌘C",
+        "Copy pr text"
+      ],
+      [
+        "V",
+        "Review file"
+      ],
+      [
+        "K  ·  ↓",
+        "Next"
+      ],
+      [
+        "I  ·  ↑",
+        "Prev"
+      ],
+      [
+        "L  ·  →",
+        "Expand"
+      ],
+      [
+        "J  ·  ←",
+        "Collapse"
+      ],
+      [
+        "↩  ·  O",
+        "Open selected"
+      ],
+      [
+        "Y  ·  ⌘C",
+        "Copy sha"
+      ],
+      [
+        "V",
+        "Toggle reviewed"
+      ]
+    ]
+  },
+  {
+    "section": "Panes & splits",
+    "rows": [
+      [
+        "⌃`",
+        "Jump to terminal (opens one at the bottom)"
+      ],
+      [
+        "⌘1",
+        "Show item 1 of the split"
+      ],
+      [
+        "⌘2",
+        "Show item 2 of the split"
+      ],
+      [
+        "⌘3",
+        "Show item 3 of the split"
+      ],
+      [
+        "⌘4",
+        "Show item 4 of the split"
+      ],
+      [
+        "⌘5",
+        "Show item 5 of the split"
+      ],
+      [
+        "⌘6",
+        "Show item 6 of the split"
+      ],
+      [
+        "⌘7",
+        "Show item 7 of the split"
+      ],
+      [
+        "⌘8",
+        "Show item 8 of the split"
+      ],
+      [
+        "⌘9",
+        "Show the last item in the split"
+      ],
+      [
+        "⌥⌘↩",
+        "Maximize split / back to all splits"
+      ],
+      [
+        "⌥⌘J  ·  ⌥⌘←",
+        "Move to split on the left"
+      ],
+      [
+        "⌥⌘K  ·  ⌥⌘↓",
+        "Move to split below"
+      ],
+      [
+        "⌥⌘I  ·  ⌥⌘↑",
+        "Move to split above"
+      ],
+      [
+        "⌥⌘L  ·  ⌥⌘→",
+        "Move to split on the right"
+      ],
+      [
+        "⌥⇧⌘←  ·  ⌥⇧⌘J",
+        "Move file/terminal to the split on the left"
+      ],
+      [
+        "⌥⇧⌘→  ·  ⌥⇧⌘L",
+        "Move file/terminal to the split on the right"
+      ],
+      [
+        "⌥⇧⌘↑  ·  ⌥⇧⌘I",
+        "Move file/terminal to the split above"
+      ],
+      [
+        "⌥⇧⌘↓  ·  ⌥⇧⌘K",
+        "Move file/terminal to the split below"
+      ],
+      [
+        "⌃⌘←  ·  ⌃⌘J  ·  ⌃⇧⇥  ·  ⇧⌘[",
+        "Previous file in this split"
+      ],
+      [
+        "⌃⌘→  ·  ⌃⌘L  ·  ⌃⇥  ·  ⇧⌘]",
+        "Next file in this split"
+      ],
+      [
+        "⌘\\",
+        "Split right"
+      ],
+      [
+        "⇧⌘\\  ·  ⌘|",
+        "Split down"
+      ],
+      [
+        "⇧⌘W",
+        "Close split"
+      ],
+      [
+        "⌘T",
+        "New terminal in this split"
+      ],
+      [
+        "⌘E",
+        "List files open in this split"
+      ],
+      [
+        "⌘W",
+        "Close the file shown in the split"
+      ],
+      [
+        "⌃-",
+        "Go back (what this split showed before)"
+      ],
+      [
+        "⌃⇧-",
+        "Go forward"
+      ]
+    ]
+  },
+  {
+    "section": "Output panel",
+    "rows": [
+      [
+        "K  ·  ↓",
+        "Output down"
+      ],
+      [
+        "I  ·  ↑",
+        "Output up"
+      ],
+      [
+        "Space  ·  Page Down (fn ↓)",
+        "Output page down"
+      ],
+      [
+        "Page Up (fn ↑)",
+        "Output page up"
+      ],
+      [
+        "G  ·  Home (fn ←)",
+        "Output top"
+      ],
+      [
+        "⇧G  ·  End (fn →)",
+        "Output bottom"
+      ],
+      [
+        "↩",
+        "Output open"
+      ],
+      [
+        "Esc",
+        "Output leave"
+      ],
+      [
+        "⇧;  ·  :",
+        "Command line"
+      ],
+      [
+        "/",
+        "Find file (fuzzy)"
+      ],
+      [
+        "!  ·  ⇧1",
+        "Run a shell command"
+      ]
+    ]
+  },
+  {
+    "section": "Diff (history)",
+    "rows": [
+      [
+        "⇧;  ·  :",
+        "Command line"
+      ],
+      [
+        "/",
+        "Find file (fuzzy)"
+      ],
+      [
+        "!  ·  ⇧1",
+        "Run a shell command"
+      ]
+    ]
+  },
+  {
+    "section": "Commit view",
+    "rows": [
+      [
+        "⇧;  ·  :",
+        "Command line"
+      ],
+      [
+        "/",
+        "Find file (fuzzy)"
+      ],
+      [
+        "!  ·  ⇧1",
+        "Run a shell command"
+      ]
+    ]
+  },
+  {
+    "section": "Search in files",
+    "rows": [
+      [
+        "⌥⌘C",
+        "Toggle case"
+      ],
+      [
+        "⌥⌘W",
+        "Toggle word"
+      ],
+      [
+        "⌥⌘R",
+        "Toggle regex"
+      ],
+      [
+        "K  ·  ↓",
+        "Result down"
+      ],
+      [
+        "I  ·  ↑",
+        "Result up"
+      ],
+      [
+        "↩  ·  O",
+        "Open result"
+      ],
+      [
+        "X  ·  ⌦ (fn ⌫)  ·  ⌫",
+        "Dismiss result"
+      ],
+      [
+        "R",
+        "Replace result"
+      ],
+      [
+        "J  ·  ←",
+        "Collapse file"
+      ],
+      [
+        "L  ·  →",
+        "Expand file"
+      ],
+      [
+        "/",
+        "Focus query"
+      ]
+    ]
+  },
+  {
+    "section": "Diff (editable)",
+    "rows": [
+      [
+        "F7  ·  ⌥F5",
+        "Next change"
+      ],
+      [
+        "⇧F7  ·  ⌥⇧F5",
+        "Prev change"
+      ],
+      [
+        "⌘K I",
+        "Toggle inline diff"
+      ],
+      [
+        "⌘K S",
+        "Toggle spaces edit"
+      ]
+    ]
+  },
+  {
+    "section": "Arrows on letters",
+    "rows": [
+      [
+        "⌃⌥ + I K J L",
+        "↑ ↓ ← → everywhere — editor, search boxes, popups, terminal (your direction letters)"
+      ],
+      [
+        "⌃⌥⇧ + I K J L",
+        "Select (⇧ + arrows)"
+      ],
+      [
+        "⌥ + J L  ·  ⌥⇧ + J L",
+        "Word left / right · select word"
+      ],
+      [
+        "⌥ + I K  ·  ⌥⇧ + I K",
+        "Move line up / down · duplicate line"
+      ],
+      [
+        "⌃⌥⌘ + I K J L",
+        "File start / end · line start / end (⌘ + arrows)"
+      ],
+      [
+        "⌃⌥⌘⇧ + I K J L",
+        "Select to file / line start and end"
+      ],
+      [
+        "⌃⌘ + I K  ·  ⌃⌘ + J L",
+        "Scroll the editor view (cursor stays) · previous / next item in the split"
+      ]
+    ]
+  },
+  {
+    "section": "Terminal",
+    "rows": [
+      [
+        "⌃`",
+        "Jump to a terminal (opens one at the bottom); again jumps back"
+      ],
+      [
+        "⌘T",
+        "New terminal in the focused pane"
+      ],
+      [
+        "⌘C  ·  ⌘V",
+        "Copy selection / paste (bracketed paste)"
+      ],
+      [
+        "⌘K",
+        "Clear screen and scrollback"
+      ],
+      [
+        "Drag  ·  double / triple click",
+        "Select text, word, line (⇧ forces selection in mouse apps)"
+      ],
+      [
+        "⌘Click",
+        "Open a file:line or web address printed in the terminal (hold ⌘ to see what's clickable)"
+      ],
+      [
+        "⌘F",
+        "Search the terminal's screen and history"
+      ],
+      [
+        "⌥ + key",
+        "Acts as Meta (⌥B / ⌥F word jumps in the shell)"
+      ],
+      [
+        "Scroll",
+        "Scrollback; in vim/less/htop scrolls the app"
+      ],
+      [
+        "⇧PgUp  ·  ⇧PgDn",
+        "Scroll history a page (keys go to vim/less when they're open)"
+      ],
+      [
+        "⇧⌘↑  ·  ⇧⌘↓  (⇧Home / ⇧End)",
+        "Top / bottom of the history"
+      ],
+      [
+        "exit  ·  ⌃D",
+        "Closes the terminal (and its pane if empty)"
+      ]
+    ]
+  },
+  {
+    "section": "Mouse & trackpad",
+    "rows": [
+      [
+        "Click  ·  drag",
+        "Place cursor / select (drag past the edge to auto-scroll)"
+      ],
+      [
+        "Double-click  ·  triple-click",
+        "Select word / line"
+      ],
+      [
+        "⇧Click",
+        "Extend selection"
+      ],
+      [
+        "Click / drag line numbers",
+        "Select whole lines"
+      ],
+      [
+        "Two-finger scroll",
+        "Smooth scroll (horizontal too); drag the scrollbar"
+      ],
+      [
+        "Click blame gutter",
+        "Open that commit"
+      ],
+      [
+        "Click a branch label in the graph",
+        "Checkout · checkout detached · delete (local branches and tags only)"
+      ],
+      [
+        "Drag a split's item / an explorer file",
+        "Move it to another split; drop near an edge to split"
+      ],
+      [
+        "Middle-click tab",
+        "Close tab; double-click a tab to keep it open"
+      ]
+    ]
+  },
+  {
+    "section": "Problems",
+    "rows": [
+      [
+        "Status bar ⊗ 2 ⚠ 3  ·  :problems",
+        "Problems panel: lint + TypeScript problems by file; click one to jump"
+      ],
+      [
+        "Save a file",
+        "Lints it (ESLint or Biome) and type-checks its TS project (tsc --noEmit)"
+      ],
+      [
+        ":check now|off",
+        "Re-run checks / turn them off"
+      ],
+      [
+        "JSON / YAML",
+        "Syntax errors and duplicate keys shown as you type (tsconfig & .vscode allow comments)"
+      ],
+      [
+        "Squiggles",
+        "Red = error, yellow = warning; message shown at the end of the line"
+      ]
+    ]
+  },
+  {
+    "section": "Commands (:)",
+    "rows": [
+      [
+        ":w  ·  :q  ·  :wq  ·  :q!  ·  :qa",
+        "Save / close / save+close / discard / quit"
+      ],
+      [
+        ":42",
+        "Go to line 42"
+      ],
+      [
+        ":e path[:line]",
+        "Open file"
+      ],
+      [
+        ":open dir  ·  :recent  ·  :window dir",
+        "Open folder here / recent folder / new window"
+      ],
+      [
+        ":new path  ·  :mkdir path  ·  :mv a b",
+        "Create file / folder, rename"
+      ],
+      [
+        ":format  ·  :lint  ·  :lint .",
+        "Format, lint file, lint project"
+      ],
+      [
+        ":blame  ·  :diff",
+        "Blame gutter / diff current file"
+      ],
+      [
+        ":stage  ·  :unstage  ·  :discard [files]",
+        "Index operations (current file by default)"
+      ],
+      [
+        ":commit [-a] [--amend] msg",
+        "Commit"
+      ],
+      [
+        ":checkout b  ·  :branch b",
+        "Switch / create branch (Tab completes)"
+      ],
+      [
+        ":fetch  ·  :pull  ·  :push  ·  :stash",
+        "Remote and stash operations"
+      ],
+      [
+        ":git any args",
+        "Run any git command"
+      ],
+      [
+        ":graph all|auto",
+        "Graph shows all branches or just yours"
+      ],
+      [
+        ":!cmd",
+        "Run in your shell, output is clickable"
+      ],
+      [
+        ":search text",
+        "Search in all files"
+      ],
+      [
+        ":sidebar left|right",
+        "Sidebar side"
+      ],
+      [
+        ":vsplit [path]  ·  :split [path]",
+        "Split right / down, optionally opening a file"
+      ],
+      [
+        ":term [cmd]",
+        "Terminal in this pane, optionally running a command"
+      ],
+      [
+        ":close  ·  :only  ·  :max  ·  :ls",
+        "Close pane / close others / maximize / pane files"
+      ],
+      [
+        ":autosave on|off",
+        "Auto save (default on)"
+      ],
+      [
+        ":zoom in|out|reset  ·  :keys",
+        "Font size / this manual"
+      ]
+    ]
+  }
+]

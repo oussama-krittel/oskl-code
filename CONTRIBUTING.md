@@ -19,7 +19,7 @@ cargo run -- .        # debug build, opens this repo in the editor
 cargo test            # unit and UI tests
 ```
 
-The first build takes a few minutes. The [Development](README.md#development) section of the README has a map of the source files.
+The first build takes a few minutes. While working on the app, `PROFILE=local ./packaging/build-app.sh` builds and installs it much faster: it skips the last optimizations and builds again only what changed.
 
 ## Pull requests
 
@@ -27,8 +27,47 @@ The first build takes a few minutes. The [Development](README.md#development) se
 - Run `cargo test` before you push.
 - Match the style of the code around your change. The project isn't run through `cargo fmt`, so please don't reformat whole files.
 - If you change how something looks, add a screenshot to the pull request.
-- If you change a shortcut, a command or a setting, update the README too.
+- If you change what a feature does, a shortcut, a command or a setting, update its page in the docs (below).
 - Add a test when the change is easy to test. Most modules have a `#[cfg(test)]` section at the bottom you can copy from.
+
+## Finding your way in the code
+
+```bash
+cargo run -- .        # debug build, opens this repo
+cargo test            # unit and UI tests (the UI tests use real clicks and keystrokes)
+```
+
+| Path | What's there |
+|---|---|
+| `src/workspace.rs` | Window: splits, tabs, command line, status bar, sessions |
+| `src/shell.rs` | Title bar and project switcher, breadcrumb, start screens, zen mode, ⌘K hints, narrow windows |
+| `src/editor.rs`, `src/buffer.rs` | Text editor (rope buffer, multi-cursor, completion, go to definition) |
+| `src/file_tree.rs` | Explorer |
+| `src/git.rs`, `src/repo.rs`, `src/git_panel.rs`, `src/graph.rs` | Git commands, repository state, Source Control panel, commit graph |
+| `src/diff_view.rs`, `src/diff_edit.rs`, `src/merge_view.rs`, `src/commit_view.rs` | Diffs, merge editor, commit pages |
+| `src/terminal.rs` | Terminal (alacritty_terminal) |
+| `src/search.rs`, `src/findbar.rs` | Search across files, find in file |
+| `src/complete.rs`, `src/definition.rs` | Suggestions, tag closing, go to definition |
+| `packaging/build-app.sh` | Builds and installs the `.app` |
+| `.github/workflows/release.yml`, `Casks/oskl-code.rb` | Release builds (`.dmg`, `.zip`) and the Homebrew cask |
+
+**Releasing:** set `version` in `Cargo.toml`, rebuild the docs (they show the version), then push a matching tag (`git tag v1.0.0 && git push origin v1.0.0`). The Release workflow builds a universal app (Apple Silicon and Intel) and attaches the `.dmg`, the `.zip` and `SHA256SUMS.txt` to a draft release; write the notes (below) and publish it. The download link, Homebrew and the app's own update check always take the latest release.
+
+GPUI compiles its Metal shaders when the app starts (the `runtime_shaders` feature), so you don't need to download the Metal toolchain. To precompile them instead, run `xcodebuild -downloadComponent MetalToolchain` and remove that feature in `Cargo.toml`.
+
+## The docs
+
+The docs site ([oussama-krittel.github.io/oskl-code](https://oussama-krittel.github.io/oskl-code/)) is built from the Markdown pages in `docs/src/`, one per area of the app. After editing one:
+
+```bash
+python3 docs/build.py      # writes docs/*.html and the search index, nothing to install
+```
+
+Commit the `.md` and the generated `.html` together; GitHub Pages serves `docs/` as it is. The shortcuts page comes from the app's own list: `OSKL_DOCS=1 cargo test write_shortcuts_for_the_docs`, then build. Pictures go in `docs/img/`, taken from a demo project, never a real one.
+
+## Release notes
+
+Short, for people who use the app: what it does, then the 3 to 5 changes they'll notice, one line each, and a link to the docs for the rest. No file names or internals.
 
 ## Questions
 
