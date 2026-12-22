@@ -41,4 +41,4 @@ OSKL Code looks for a new version a little after it starts, then once a day. Whe
 - **Later** closes the card; the label stays.
 - **Skip This Version** hides it until the next one.
 
-**Check for Updates** in the app menu, `:update`, or **Check Now** in Settings › Updates looks right away. Settings › Updates (or `:updates off`) stops the daily check.
+**Check for Updates** in the app menu, `:update`, or **Check Now** in Settings › Updates looks right away. The bottom of Settings shows the version you have, and **Auto update** On or Off (`:updates off`), which stops the daily check.

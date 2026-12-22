@@ -298,10 +298,10 @@ pub fn is_sqlite_file(path: &std::path::Path) -> bool {
     named && std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
 }
 
-/// The id of the saved connection to a SQLite file: the one there is, or a new one named after the file.
+/// The id of the saved connection to a SQLite file: the one this project shows, or a new one named after the file.
 pub fn connection_for_sqlite_file(path: &std::path::Path, project: Option<PathBuf>) -> Result<String, String> {
     let same = |a: &std::path::Path, b: &std::path::Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
-    if let Some(c) = load().into_iter().find(|c| c.kind == Kind::Sqlite && !c.use_url && same(std::path::Path::new(&c.database), path)) {
+    if let Some(c) = load().into_iter().find(|c| c.kind == Kind::Sqlite && !c.use_url && (c.project.is_none() || c.project == project) && same(std::path::Path::new(&c.database), path)) {
         return Ok(c.id);
     }
     let mut c = Conn::new(Kind::Sqlite);
@@ -876,6 +876,12 @@ mod tests {
         assert_eq!((saved.len(), saved[0].kind, saved[0].name.as_str(), saved[0].database.as_str()), (1, Kind::Sqlite, "shop.sqlite3", real.to_str().unwrap()));
         assert_eq!(connection_for_sqlite_file(&real, None).unwrap(), id, "the connection there is used again");
         assert_eq!(load().len(), 1);
+        // One kept for another project doesn't show in this one: it gets its own.
+        delete(&id).unwrap();
+        let a = connection_for_sqlite_file(&real, Some("/work/a".into())).unwrap();
+        let b = connection_for_sqlite_file(&real, Some("/work/b".into())).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(connection_for_sqlite_file(&real, Some("/work/a".into())).unwrap(), a);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -362,8 +362,20 @@ fn a_new_version_shows_in_the_status_bar_and_can_be_skipped(cx: &mut TestAppCont
     click(cx, "update-later");
     assert!(!shown(cx, "update-card"), "later: closed, the label stays");
     assert!(shown(cx, "status-update"));
-    // Run outside an app (as tests are), Update says where to get it instead.
+    // Nothing unsaved is lost: it asks to save first, whichever file it is.
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    ws.update_in(cx, |ws, w, cx| {
+        ws.settings.autosave = false;
+        ws.open_file(root.join("a.txt"), None, false, w, cx);
+    });
+    let ed = ws.read_with(cx, |ws, _| ws.active_editor()).unwrap();
+    ed.update(cx, |e, cx| e.apply_format("b\n", cx));
     click(cx, "status-update");
+    click(cx, "update-now");
+    assert!(ws.read_with(cx, |ws, _| ws.message.as_ref().is_some_and(|m| m.0.starts_with("Save your files first: 1 has"))));
+    ed.update(cx, |e, cx| e.save(cx)).unwrap();
+    // Run outside an app (as tests are), Update says where to get it instead.
     click(cx, "update-now");
     let said = ws.read_with(cx, |ws, _| ws.message.clone());
     assert!(said.as_ref().is_some_and(|m| m.0.contains("download the update from its page")), "{said:?} {:?}", crate::update::running_app());
@@ -376,4 +388,82 @@ fn a_new_version_shows_in_the_status_bar_and_can_be_skipped(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(shown(cx, "status-update"));
     update::set_state(State::Quiet);
+}
+
+#[gpui::test]
+fn settings_always_show_the_version_and_the_auto_update_switch(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    crate::update::set_state(crate::update::State::Quiet);
+    ws.update_in(cx, |ws, w, cx| ws.select_side(Side::Settings, w, cx));
+    let click = |cx: &mut VisualTestContext, sel: &'static str| {
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        let at = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel} on screen")).center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "updates-off");
+    assert!(!ws.read_with(cx, |ws, _| ws.settings.updates));
+    click(cx, "updates-on");
+    assert!(ws.read_with(cx, |ws, _| ws.settings.updates));
+    assert!(shown(cx, "settings-version") && shown(cx, "update-check"), "nothing newer: still there");
+}
+
+#[gpui::test]
+fn updating_asks_about_a_terminal_running_something_then_goes_on(cx: &mut TestAppContext) {
+    use crate::update::{self, Release, State};
+    let (ws, cx) = setup_with(cx, |_| {});
+    update::TEST_APP.with(|a| *a.borrow_mut() = Some("/nowhere/OSKL Code.app".into()));
+    ws.update_in(cx, |ws, w, cx| ws.new_terminal(w, cx));
+    let term = ws.read_with(cx, |ws, _| ws.tabs.iter().find_map(|t| if let TabKind::Terminal(t) = &t.kind { Some(t.clone()) } else { None })).unwrap();
+    term.read_with(cx, |t, _| t.run("sleep 60"));
+    // (The shell runs things of its own while it starts: busy for a second on end is `sleep`.)
+    let mut on_end = 0;
+    for _ in 0..400 {
+        cx.run_until_parked();
+        on_end = if term.read_with(cx, |t, _| t.busy()) { on_end + 1 } else { 0 };
+        if on_end > 20 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(term.read_with(cx, |t, _| t.busy()), "sleep is running");
+    // (Not the version the test above skips: they share their settings.)
+    update::set_state(State::Found(Release { version: "9.9.8".into(), notes: String::new(), page: String::new() }));
+    ws.update(cx, |ws, cx| {
+        ws.update_open = true;
+        cx.notify();
+    });
+    let click = |cx: &mut VisualTestContext, sel: &'static str| {
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        let at = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel} on screen")).center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "update-now");
+    assert!(matches!(update::state(), State::Found(_)), "asked first");
+    click(cx, "dialog-button-Update Anyway");
+    // It went on to the download (which tests don't do), and says so rather than going quiet.
+    assert!(matches!(update::state(), State::Failed(_, e) if e == "tests download nothing"), "{:?}", update::state());
+    assert!(shown(cx, "status-update"));
+    update::set_state(State::Quiet);
+    update::TEST_APP.with(|a| *a.borrow_mut() = None);
+}
+
+#[gpui::test]
+fn picking_the_page_live_server_opens_starts_it(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        for f in ["one.html", "two.html"] {
+            std::fs::write(dir.join(f), "<p>hi</p>").unwrap();
+        }
+    });
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    ws.update_in(cx, |ws, w, cx| ws.pick_live_entry(root.clone(), vec![root.join("one.html"), root.join("two.html")], w, cx));
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let at = cx.debug_bounds("dialog-button-two.html").expect("a button for each page").center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.live.as_ref().is_some_and(|l| l.entry_url().ends_with("two.html"))));
 }

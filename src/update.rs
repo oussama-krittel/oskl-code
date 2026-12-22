@@ -41,6 +41,12 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The app tests pretend to run from.
+    pub static TEST_APP: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
 pub fn state() -> State {
     STATE.with(|s| s.borrow().clone())
 }
@@ -120,6 +126,9 @@ pub fn sum_for(sums: &str, name: &str) -> Option<String> {
 /// Downloads `rel`'s app, checks it and unpacks it: the new `OSKL Code.app`, in a folder of its
 /// own. `progress` gets the percent done.
 pub fn fetch(rel: &Release, progress: impl Fn(u8)) -> Result<PathBuf, String> {
+    if cfg!(test) {
+        return Err("tests download nothing".into());
+    }
     let base = format!("https://github.com/{REPO}/releases/download/v{}", rel.version);
     let dir = std::env::temp_dir().join(format!("oskl-update-{}", rel.version));
     std::fs::remove_dir_all(&dir).ok();
@@ -174,6 +183,14 @@ fn unpack(zip: &Path, dir: &Path, version: &str) -> Result<PathBuf, String> {
 
 /// The app bundle this runs from (None when run outside one, as in development).
 pub fn running_app() -> Option<PathBuf> {
+    #[cfg(test)]
+    return TEST_APP.with(|a| a.borrow().clone());
+    #[cfg(not(test))]
+    app_around_exe()
+}
+
+#[cfg(not(test))]
+fn app_around_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
 }
@@ -211,8 +228,13 @@ pub fn reopen_after_quit(app: &Path) {
 
 /// Release notes as plain lines for the card: no Markdown marks, at most `max` lines.
 pub fn plain_notes(notes: &str, max: usize) -> Vec<String> {
+    let link = regex::Regex::new(r"!?\[([^\]]*)\]\([^)]*\)").expect("a fixed pattern");
     notes
         .lines()
+        // How to install it is for those who don't have it.
+        .take_while(|l| l.trim() != "## Install")
+        .filter(|l| !l.trim_start().starts_with("!["))
+        .map(|l| link.replace_all(l, "$1").into_owned())
         .map(|l| l.trim().trim_start_matches('#').trim().replace("**", "").replace('`', ""))
         .map(|l| if let Some(rest) = l.strip_prefix("- ").or(l.strip_prefix("* ")) { format!("• {rest}") } else { l })
         .filter(|l| !l.is_empty())
@@ -244,6 +266,7 @@ mod tests {
     #[test]
     fn notes_read_plainly() {
         assert_eq!(plain_notes("## New\n\n- **Fast** start\n- `x` key\n", 5), ["New", "• Fast start", "• x key"]);
+        assert_eq!(plain_notes("All of it: [the docs](https://example.com/).\n![pic](a.png)\n## Install\nDownload it", 9), ["All of it: the docs."]);
     }
 
     #[test]

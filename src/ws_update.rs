@@ -69,6 +69,10 @@ impl Workspace {
             State::Failed(..) => "Update failed".to_string(),
             _ => format!("Update to {}", rel.version),
         };
+        // A filled button, the only one in the bar: a new version isn't to be missed.
+        let failed = matches!(update::state(), State::Failed(..));
+        let bg = if failed { theme::danger() } else { theme::accent() };
+        let fg = theme::on(bg);
         Some(
             div()
                 .id("status-update")
@@ -77,20 +81,23 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .gap(px(4.))
-                .px(px(8.))
-                .h_full()
+                .mx(px(6.))
+                .px(px(9.))
+                .h(px(18.))
+                .rounded(px(5.))
                 .cursor_pointer()
                 .whitespace_nowrap()
-                .text_color(theme::accent())
-                .font_weight(FontWeight::SEMIBOLD)
-                .hover(|s| s.bg(theme::hover()))
+                .bg(bg)
+                .text_color(fg)
+                .font_weight(FontWeight::BOLD)
+                .hover(move |s| s.bg(if failed { bg.opacity(0.85) } else { theme::accent_hover() }))
                 .tooltip(ui::tooltip("A new version of OSKL Code: what's new, and Update"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|ws, _, _, cx| {
                     ws.update_open = !ws.update_open;
                     cx.notify();
                 }))
-                .child(ui::small_icon("download", theme::accent()))
+                .child(ui::small_icon("download", fg))
                 .child(label)
                 .into_any_element(),
         )
@@ -184,21 +191,33 @@ impl Workspace {
         }
     }
 
+    /// What an update would lose in this window: how many files aren't saved, and the terminals
+    /// running something.
+    fn in_the_way(&self, cx: &App) -> (usize, Vec<String>) {
+        let unsaved = (0..self.tabs.len()).filter(|ix| self.tab_dirty(*ix, cx)).count();
+        let running = self.tabs.iter().filter_map(|t| if let TabKind::Terminal(t) = &t.kind { Some(t.read(cx)) } else { None }).filter(|t| t.busy()).map(|t| t.label()).collect();
+        (unsaved, running)
+    }
+
     /// Update: first nothing unsaved, and terminals that are running something asked about.
     fn start_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((rel, _)) = self.update_shown() else { return };
-        let Some(app) = update::running_app() else {
-            return self.flash("This copy doesn't run from an app: download the update from its page".into(), true, cx);
-        };
-        let all: Vec<Entity<Workspace>> = WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).collect());
-        let unsaved: usize = all.iter().map(|ws| { let ws = ws.read(cx); (0..ws.tabs.len()).filter(|ix| ws.tab_dirty(*ix, cx)).count() }).sum();
+        // Every window's: the others are read, this one is at hand (reading it while it's being
+        // updated isn't allowed).
+        let me = cx.entity();
+        let (mut unsaved, mut busy) = self.in_the_way(cx);
+        let others: Vec<Entity<Workspace>> = WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).filter(|w| *w != me).collect());
+        for ws in others {
+            let (n, running) = ws.read(cx).in_the_way(cx);
+            unsaved += n;
+            busy.extend(running);
+        }
         if unsaved > 0 {
             return self.flash(format!("Save your files first: {unsaved} {} unsaved changes", if unsaved == 1 { "has" } else { "have" }), true, cx);
         }
-        let busy: Vec<String> = all
-            .iter()
-            .flat_map(|ws| ws.read(cx).tabs.iter().filter_map(|t| if let TabKind::Terminal(t) = &t.kind { Some(t.read(cx)) } else { None }).filter(|t| t.busy()).map(|t| t.label()).collect::<Vec<_>>())
-            .collect();
+        let Some(app) = update::running_app() else {
+            return self.flash("This copy doesn't run from an app: download the update from its page".into(), true, cx);
+        };
         if busy.is_empty() {
             return self.install_update(rel, app, window, cx);
         }
@@ -212,8 +231,11 @@ impl Workspace {
             cancel_label: None,
             output: None,
             on_answer: Rc::new(move |_, window, cx| {
-                let (rel, app) = (rel.clone(), app.clone());
-                me.update(cx, |ws, cx| ws.install_update(rel, app, window, cx)).ok();
+                let (rel, app, me) = (rel.clone(), app.clone(), me.clone());
+                // The window is still at the click that answered: once it's done.
+                window.defer(cx, move |window, cx| {
+                    me.update(cx, |ws, cx| ws.install_update(rel, app, window, cx)).ok();
+                });
             }),
         });
         cx.notify();
@@ -264,13 +286,40 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Settings › Updates: whether to look by itself, and Check Now.
+    /// Settings › Updates, always there: this version, whether to look for new ones by itself, and
+    /// Check Now.
     pub(super) fn render_update_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.settings.updates;
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
+            .flex_none()
+            .pt(px(10.))
+            .pb(px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .mx(px(14.))
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-version".into())
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::fg_bright())
+                            .child(format!("OSKL Code {}", update::current())),
+                    )
+                    .child(
+                        ui::button("update-check", "Check Now", None, ui::Btn::Secondary)
+                            .debug_selector(|| "update-check".into())
+                            .on_click(cx.listener(|ws, _, _, cx| ws.check_for_updates(true, cx))),
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -280,7 +329,7 @@ impl Workspace {
                     .rounded(px(5.))
                     .border_1()
                     .border_color(theme::border_input())
-                    .child(div().flex_1().py(px(3.)).pl(px(6.)).text_color(theme::fg_dim()).child("Look for new versions"))
+                    .child(div().flex_1().py(px(3.)).pl(px(6.)).text_color(theme::fg_dim()).child("Auto update"))
                     .children([("updates-on", "On", true), ("updates-off", "Off", false)].map(|(id, label, to)| {
                         div()
                             .id(id)
@@ -295,18 +344,6 @@ impl Workspace {
                             .child(label)
                     })),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .mx(px(14.))
-                    .child(div().flex_1().text_size(px(10.)).text_color(theme::fg_muted()).child(format!("You have {}. At launch and once a day; installing asks first · :update", update::current())))
-                    .child(
-                        ui::button("update-check", "Check Now", None, ui::Btn::Secondary)
-                            .debug_selector(|| "update-check".into())
-                            .on_click(cx.listener(|ws, _, _, cx| ws.check_for_updates(true, cx))),
-                    ),
-            )
+            .child(div().mx(px(14.)).text_size(px(10.)).text_color(theme::fg_muted()).child(if on { "Looks at launch and once a day, and asks before installing · :update" } else { "Only looks when you ask · :update" }))
     }
 }

@@ -548,3 +548,31 @@ fn files_are_formatted_when_saved_by_hand_and_by_themselves(cx: &mut TestAppCont
     assert!(disk("a.sql").starts_with("<<<<<<< ours\nselect 1;"));
     assert!(ws.read_with(cx, |ws, _| ws.message.as_ref().is_some_and(|m| m.0.contains("not formatted. Resolve the merge conflicts first"))));
 }
+
+#[gpui::test]
+fn a_sqlite_file_opens_as_its_database_not_as_text(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        let db = rusqlite::Connection::open(dir.join("shelf.db")).unwrap();
+        db.execute_batch("create table shelf_books(id integer primary key, title text);").unwrap();
+        std::fs::write(dir.join("notes.db"), "just some notes, not a database\n").unwrap();
+    });
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    let state = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| (ws.side, ws.tabs.len()));
+    ws.update(cx, |ws, _| ws.side = Side::Files);
+    // Only looked at: the explorer stays, nothing opens.
+    ws.update_in(cx, |ws, w, cx| ws.handle_request(&crate::request::Request::ShowFile(root.join("shelf.db")), w, cx));
+    cx.run_until_parked();
+    assert_eq!(state(cx), (Side::Files, 0));
+    assert!(ws.read_with(cx, |ws, _| ws.message.as_ref().is_some_and(|m| m.0.starts_with("shelf.db is a database"))));
+    // Opened: connected, its tables in the Data view, no tab of text.
+    ws.update_in(cx, |ws, w, cx| ws.open_file(root.join("shelf.db"), None, false, w, cx));
+    assert_eq!(state(cx), (Side::Databases, 0));
+    wait_for(cx, "its table in the Data view", |cx| {
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("db-node-shelf_books").is_some()
+    });
+    // A .db that isn't one is a file like any other.
+    ws.update_in(cx, |ws, w, cx| ws.open_file(root.join("notes.db"), None, false, w, cx));
+    assert_eq!(state(cx).1, 1);
+}

@@ -5,7 +5,7 @@ and the shortcuts page. Only Python's standard library, nothing to install.
     python3 docs/build.py
 
 Each source starts with `title:` and `order:` lines, then a blank line, then the page in a small
-Markdown: # and ## headings, paragraphs, - lists (two spaces nest one level), | tables |,
+Markdown (\\\\ for a backslash, \\` for a backtick): # and ## headings, paragraphs, - lists (two spaces nest one level), | tables |,
 ``` code blocks, `code`, **bold**, [links](page.html), ![pictures](img/x.png) and
 <video> lines passed through as they are. GitHub Pages serves the HTML as it is.
 """
@@ -19,11 +19,16 @@ from pathlib import Path
 DOCS = Path(__file__).resolve().parent
 SRC = DOCS / "src"
 VERSION = re.search(r'^version = "([^"]+)"', (DOCS.parent / "Cargo.toml").read_text(), re.M).group(1)
+BACKSLASH, BACKTICK = "\x01", "\x02"
 REPO = "https://github.com/oussama-krittel/oskl-code"
 
 
 def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", re.sub(r"<[^>]+>", "", text).lower()).strip("-")
+
+
+def restore(text):
+    return text.replace(BACKSLASH, "\\").replace(BACKTICK, "`")
 
 
 def inline(text):
@@ -44,7 +49,8 @@ def inline(text):
 
 def render(md):
     """The page's HTML, its sections (heading, anchor, text) for the search, and its h2s."""
-    lines = md.split("\n")
+    # `\\` is a backslash and `\`` a backtick: set aside while the page is read (see `main`).
+    lines = md.replace("\\\\", BACKSLASH).replace("\\`", BACKTICK).split("\n")
     out, sections, toc = [], [], []
     current = {"heading": "", "anchor": "", "text": []}
     i = 0
@@ -217,9 +223,9 @@ def main():
     index = []
     for _, name, meta, body in pages:
         html_body, sections, toc = render(body)
-        (DOCS / name).write_text(page(meta, html_body, nav, toc, name))
+        (DOCS / name).write_text(restore(page(meta, html_body, nav, toc, name)))
         for s in sections:
-            index.append({"page": name, "title": meta.get("title"), **s})
+            index.append({"page": name, "title": meta.get("title"), **{k: restore(v) for k, v in s.items()}})
     (DOCS / "search-index.json").write_text(json.dumps(index, ensure_ascii=False))
     print(f"{len(pages)} pages, {len(index)} sections, version {VERSION}")
 

@@ -1455,14 +1455,13 @@ impl Workspace {
             cancel_default: false,
             cancel_label: None,
             output: None,
-            on_answer: Rc::new(move |ix, _, cx| {
-                let (root, file) = (root.clone(), files.get(ix).cloned());
-                me.update(cx, |ws, cx| {
-                    if let Some(file) = file {
-                        ws.start_live_at(root, file, cx);
-                    }
-                })
-                .ok();
+            on_answer: Rc::new(move |ix, window, cx| {
+                let Some(file) = files.get(ix).cloned() else { return };
+                let (root, me) = (root.clone(), me.clone());
+                // Deferred: the dialog's answer runs inside a workspace update.
+                window.defer(cx, move |_, cx| {
+                    me.update(cx, |ws, cx| ws.start_live_at(root, file, cx)).ok();
+                });
             }),
         };
         self.open_ask(ask, window, cx);
@@ -2702,7 +2701,8 @@ impl Workspace {
             let mut opened = Vec::new();
             for item in &pane.items {
                 match item {
-                    ItemState::File { path, row, col } if path.is_file() => {
+                    // (A database an older version had open as text isn't opened again.)
+                    ItemState::File { path, row, col } if path.is_file() && !crate::db::is_sqlite_file(path) => {
                         self.open_file(path.clone(), None, false, window, cx);
                         if let Some(ed) = self.active_editor() {
                             let (row, col) = (*row, *col);
@@ -3248,9 +3248,25 @@ impl Workspace {
         }
     }
 
+    /// A SQLite file isn't text: its connection (made the first time) opens in the Data view. Only
+    /// looked at (a single click, the arrows in the explorer), it says what it is and stays there.
+    fn open_sqlite_file(&mut self, path: &Path, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let name = ui::file_name(&path.to_string_lossy()).to_string();
+        if preview {
+            return self.flash(format!("{name} is a database: a double click or Enter in the explorer opens it"), false, cx);
+        }
+        match crate::db::connection_for_sqlite_file(path, self.db_roots(cx).into_iter().next()) {
+            Ok(id) => self.handle_request(&Request::Db(crate::db_view::DbRequest::Changed { expand: Some(id) }), window, cx),
+            Err(e) => self.flash(format!("Couldn't save the connection to {name}: {e}"), true, cx),
+        }
+    }
+
     pub fn open_file(&mut self, path: PathBuf, line: Option<usize>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         if path.is_dir() {
             return self.flash(format!("{} is a folder", path.display()), true, cx);
+        }
+        if crate::db::is_sqlite_file(&path) {
+            return self.open_sqlite_file(&path, preview, window, cx);
         }
         let existing = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Editor(e) if e.read(cx).path.as_ref() == Some(&path)));
         self.recent.retain(|p| p != &path);
@@ -4774,11 +4790,12 @@ impl Workspace {
                 }))
                 .child(label)
         };
-        div()
+        let all = div()
             .id("settings-panel")
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .child(self.render_settings_tabs(cx))
             .child(section("Theme"))
@@ -4831,8 +4848,6 @@ impl Workspace {
             .child(div().px(px(14.)).pt(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child("The function, class or heading you're in stays at the top · :sticky"))
             .child(section("Markdown"))
             .child(self.render_md_settings(cx))
-            .child(section("Updates"))
-            .child(self.render_update_settings(cx))
             .child(section("Shortcuts"))
             .child(
                 div()
@@ -4850,7 +4865,9 @@ impl Workspace {
                         ws.focus_sidebar(window, cx);
                     }))
                     .child("Keyboard shortcuts…  (⌘K ⌘S)"),
-            )
+            );
+        // The version and its updates stay in view, whatever is scrolled above them.
+        div().flex().flex_col().size_full().child(all).child(self.render_update_settings(cx))
     }
 
     fn toggle_sidebar_side(&mut self, _: &ToggleSidebarSide, _: &mut Window, cx: &mut Context<Self>) {
