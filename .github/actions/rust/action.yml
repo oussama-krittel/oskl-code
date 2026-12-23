@@ -3,7 +3,7 @@
 name: Rust and built libraries
 inputs:
   target:
-    description: aarch64-apple-darwin or x86_64-apple-darwin
+    description: What to build for, such as aarch64-apple-darwin
     required: true
   save:
     description: Keep the libraries built by this job for the next ones ("true" only on main)

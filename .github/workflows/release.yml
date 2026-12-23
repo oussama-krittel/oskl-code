@@ -1,5 +1,5 @@
-# Builds "OSKL Code.app" for Apple Silicon and Intel and attaches a .dmg and a .zip to a
-# draft GitHub release. Runs when a version tag is pushed:
+# Builds the app for macOS (Apple Silicon and Intel: a .dmg and a .zip), Linux (x64 and arm64: a
+# .tar.gz each) and Windows (x64: a .zip) and attaches them to a draft GitHub release. Runs when a version tag is pushed:
 #   git tag v0.1.0 && git push origin v0.1.0
 # (the tag must match `version` in Cargo.toml, and its commit must be titled "OSKL Code 0.1.0",
 # the name the build has on GitHub; what changed goes in the commit's description). Publish the draft on GitHub when it looks right.
@@ -15,14 +15,23 @@ permissions:
   contents: read
 
 jobs:
-  # One machine for each kind of Mac, at the same time. The libraries come from the Libraries workflow.
+  # One machine for each kind of computer, at the same time. The libraries come from the Libraries workflow.
   build:
     strategy:
       matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          # The oldest Ubuntu GitHub has: what is built there runs on newer systems too.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-2022 }
     name: ${{ matrix.target }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +49,9 @@ jobs:
             exit 1
           fi
 
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux
+
       - uses: ./.github/actions/rust
         with:
           target: ${{ matrix.target }}
@@ -47,7 +59,28 @@ jobs:
       - name: Build
         run: cargo build --release --locked --bin oskl --target ${{ matrix.target }}
 
+      - name: Package for Linux
+        if: runner.os == 'Linux'
+        run: OSKL_BINARY=target/${{ matrix.target }}/release/oskl ./packaging/linux/build.sh target/files
+
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          OSKL_BINARY: target\${{ matrix.target }}\release\oskl.exe
+        run: ./packaging/windows/build.ps1 target\files
+
       - uses: actions/upload-artifact@v4
+        if: runner.os != 'macOS'
+        with:
+          name: files-${{ matrix.target }}
+          path: target/files/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
         with:
           name: binary-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/oskl
@@ -73,6 +106,12 @@ jobs:
           pattern: binary-*
           path: target/binaries
 
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-*
+          merge-multiple: true
+          path: target/release-files
+
       - name: Put OSKL Code.app together
         run: |
           lipo -create -output target/binaries/oskl target/binaries/binary-*/oskl
@@ -95,7 +134,7 @@ jobs:
           hdiutil create -volname "OSKL Code" -srcfolder target/dmg -ov -format UDZO \
             "$OUT/OSKL-Code-macOS.dmg"
           ditto -c -k --keepParent "$APP" "$OUT/OSKL-Code-macOS.zip"
-          (cd "$OUT" && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt)
+          (cd "$OUT" && ls && test "$(ls *.zip *.dmg *.tar.gz | wc -l)" -eq 5 && shasum -a 256 *.dmg *.zip *.tar.gz > SHA256SUMS.txt)
           ls -la "$OUT"
 
       - uses: actions/upload-artifact@v4
@@ -117,7 +156,11 @@ jobs:
 
           ## Install
 
-          Download \`OSKL-Code-macOS.dmg\` below and drag OSKL Code to Applications, or \`brew install --cask oskl-code\` after \`brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code\`. If you have it already, it offers this version by itself. macOS 13 or later, Apple Silicon and Intel. The first time, macOS asks before opening it: click **Open Anyway** in System Settings › Privacy & Security.
+          If you have OSKL Code already, it offers this version by itself.
+
+          - **macOS 13 or later** (Apple Silicon and Intel): download \`OSKL-Code-macOS.dmg\` and drag OSKL Code to Applications. The first time, click **Open Anyway** in System Settings › Privacy & Security.
+          - **Windows 10 or 11** (x64): download \`OSKL-Code-Windows-x64.zip\`, extract it and run \`install.cmd\`. If Windows warns that it doesn't know the app: **More info**, then **Run anyway**.
+          - **Linux** (x64 and arm64): download \`OSKL-Code-Linux-x64.tar.gz\` or \`-arm64\`, extract it and run \`./install.sh\`.
           NOTES
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" target/release-files/* --clobber
