@@ -48,7 +48,7 @@ Windows 10 or 11, 64-bit. [Git for Windows](https://git-scm.com/download/win) is
 
 ### Linux
 
-A desktop with Wayland or X11: Ubuntu 22.04, Debian 12 or newer.
+A desktop with Wayland or X11, on Ubuntu 22.04, Debian 12 or Fedora 36 and newer, or Arch.
 
 1. Download [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz) for Intel or AMD, or [OSKL-Code-Linux-arm64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz) for ARM (`uname -m` says `x86_64` or `aarch64`).
 2. Extract it and run the installer. It installs the app for you alone, with an entry in your desktop's menu and the `oskl` command:
@@ -58,7 +58,7 @@ tar -xzf OSKL-Code-Linux-*.tar.gz
 ./oskl-code/install.sh
 ```
 
-If it doesn't open, your system may be missing one library: `sudo apt install libxkbcommon-x11-0` adds it.
+If your system is missing a library the app needs (`libxkbcommon-x11`, which most desktops have), the installer shows the command that adds it.
 
 `install.cmd -Remove` on Windows and `./oskl-code/install.sh --remove` on Linux take it away again.
 

@@ -11,7 +11,7 @@
 <body>
 <header class="top">
   <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
-  <span class="version" title="These docs are for this version">1.2.0</span>
+  <span class="version" title="These docs are for this version">1.2.1</span>
   <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
   <div id="results" hidden></div>
   <nav class="links"><a href="index.html#install">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
@@ -49,14 +49,14 @@ brew install --cask oskl-code</code></pre>
 <li>If Windows says it doesn't know the app (it isn't signed yet), click <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
 </ol>
 <h3 id="linux"><a class="anchor" href="#linux">#</a>Linux</h3>
-<p>A desktop with Wayland or X11: Ubuntu 22.04, Debian 12 or newer.</p>
+<p>A desktop with Wayland or X11, on Ubuntu 22.04, Debian 12 or Fedora 36 and newer, or Arch.</p>
 <ol>
 <li>Download <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz">OSKL-Code-Linux-x64.tar.gz</a> for Intel or AMD, or <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz">OSKL-Code-Linux-arm64.tar.gz</a> for ARM (<code>uname -m</code> says <code>x86_64</code> or <code>aarch64</code>).</li>
 <li>Extract it and run the installer. It installs the app for you alone, with an entry in your desktop's menu and the <code>oskl</code> command:</li>
 </ol>
 <pre><code>tar -xzf OSKL-Code-Linux-*.tar.gz
 ./oskl-code/install.sh</code></pre>
-<p>If it doesn't open, your system may be missing one library: <code>sudo apt install libxkbcommon-x11-0</code> adds it.</p>
+<p>If your system is missing a library the app needs (<code>libxkbcommon-x11</code>, which most desktops have), the installer shows the command that adds it.</p>
 <p><code>install.cmd -Remove</code> on Windows and <code>./oskl-code/install.sh --remove</code> on Linux take it away again.</p>
 <h3 id="updates"><a class="anchor" href="#updates">#</a>Updates</h3>
 <p>Once installed, the app tells you when a new version is out and installs it when you click Update: see <a href="settings.html#updates">Updates</a>.</p>
@@ -95,7 +95,7 @@ brew install --cask oskl-code</code></pre>
 <tr><td><a href="settings.html">Settings and commands</a></td><td>Settings, the command line, updates</td></tr>
 <tr><td><a href="shortcuts.html">Shortcuts</a></td><td>Every shortcut</td></tr>
 </tbody></table>
-<footer>Docs for OSKL Code 1.2.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/index.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+<footer>Docs for OSKL Code 1.2.1 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/index.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
 </main>
 <aside class="toc"><p>On this page</p><ul><li><a href="#install">Install</a></li><li><a href="#keys-on-windows-and-linux">Keys on Windows and Linux</a></li><li><a href="#first-five-minutes">First five minutes</a></li><li><a href="#what-s-in-it">What&#x27;s in it</a></li></ul></aside>
 </div>
