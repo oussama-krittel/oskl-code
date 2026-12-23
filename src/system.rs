@@ -58,7 +58,6 @@ pub fn reveal(paths: &[PathBuf]) -> std::io::Result<()> {
 }
 
 /// `file://` and the path, with everything but plain letters escaped.
-#[cfg(any(test, not(target_os = "macos")))]
 pub fn file_url(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut out = String::from("file://");
