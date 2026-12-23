@@ -159,9 +159,17 @@ jobs:
 
           If you have OSKL Code already, it offers this version by itself.
 
-          - **macOS 13 or later** (Apple Silicon and Intel): download \`OSKL-Code-macOS.dmg\` and drag OSKL Code to Applications. The first time, click **Open Anyway** in System Settings › Privacy & Security.
-          - **Windows 10 or 11** (x64): download \`OSKL-Code-Windows-x64.zip\`, extract it and run \`install.cmd\`. If Windows warns that it doesn't know the app: **More info**, then **Run anyway**.
-          - **Linux** (x64 and arm64): download \`OSKL-Code-Linux-x64.tar.gz\` or \`-arm64\`, extract it and run \`./install.sh\`.
+          | System | Download |
+          |---|---|
+          | macOS (Apple Silicon and Intel) | [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-macOS.dmg) |
+          | macOS (Apple Silicon and Intel), without the disk image | [OSKL-Code-macOS.zip](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-macOS.zip) |
+          | Windows (x64) | [OSKL-Code-Windows-x64.zip](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-Windows-x64.zip) |
+          | Linux on Intel or AMD (x64) | [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-Linux-x64.tar.gz) |
+          | Linux on ARM (arm64) | [OSKL-Code-Linux-arm64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-Linux-arm64.tar.gz) |
+
+          - **macOS 13 or later:** drag OSKL Code to Applications. The first time, click **Open Anyway** in System Settings › Privacy & Security.
+          - **Windows 10 or 11:** extract it and run \`install.cmd\`. If Windows warns that it doesn't know the app: **More info**, then **Run anyway**.
+          - **Linux:** extract it and run \`./install.sh\`.
           NOTES
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" target/release-files/* --clobber

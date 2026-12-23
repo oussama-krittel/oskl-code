@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A fast, light code editor for macOS, Windows and Linux.</b><br>
-  Native, drawn by the GPU: about 130 MB of memory with a project open on a Mac, and it opens instantly. No Electron.
+  Native, drawn by the GPU: about 130 MB of memory with a project open, and it opens instantly. No Electron.
 </p>
 
 <p align="center">
@@ -16,9 +16,10 @@
 </p>
 
 <p align="center">
-  <b>⬇ Download for</b> <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg"><b>macOS</b></a>
-  &nbsp;·&nbsp; <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip"><b>Windows</b></a>
-  &nbsp;·&nbsp; <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz"><b>Linux</b></a> (<a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz">arm64</a>)
+  <b>⬇ Download</b><br>
+  <b>macOS</b> <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">.dmg</a>, <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.zip">.zip</a>
+  &nbsp;·&nbsp; <b>Windows</b> <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip">x64</a>
+  &nbsp;·&nbsp; <b>Linux</b> <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz">x64</a>, <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz">arm64</a>
 </p>
 
 <p align="center">
@@ -34,9 +35,9 @@
 
 | | OSKL Code | Typical Electron editor |
 |---|---|---|
-| Memory with a project open (macOS) | ~130 MB | 500 MB – 1.5 GB |
+| Memory with a project open | ~130 MB | 500 MB – 1.5 GB |
 | Startup | instant | seconds |
-| Download (macOS) | ~80 MB, Apple Silicon and Intel | 300+ MB |
+| Download | 50 to 90 MB | 300+ MB |
 
 One native process written in Rust, drawn on the GPU with GPUI (the framework behind Zed). Big repositories and many splits stay smooth.
 
@@ -55,12 +56,20 @@ One native process written in Rust, drawn on the GPU with GPUI (the framework be
 
 ## Install
 
+| System | Download |
+|---|---|
+| macOS (Apple Silicon and Intel) | [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg) |
+| macOS (Apple Silicon and Intel), without the disk image | [OSKL-Code-macOS.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.zip) |
+| Windows (x64) | [OSKL-Code-Windows-x64.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip) |
+| Linux on Intel or AMD (x64) | [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz) |
+| Linux on ARM (arm64) | [OSKL-Code-Linux-arm64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz) |
+
 ### macOS
 
 macOS 13 or later, Apple Silicon or Intel.
 
-1. Download [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg).
-2. Open it and drag **OSKL Code** to Applications.
+1. Download [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg) and open it, or [OSKL-Code-macOS.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.zip) and extract it.
+2. Drag **OSKL Code** to Applications.
 3. The first time, macOS asks before opening it (it isn't notarized by Apple yet): open it once, then click **Open Anyway** in **System Settings › Privacy & Security**.
 
 Or with Homebrew:
@@ -80,15 +89,17 @@ Windows 10 or 11, 64-bit. [Git for Windows](https://git-scm.com/download/win) is
 
 ### Linux
 
-A desktop with Wayland or X11, and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer).
+A desktop with Wayland or X11: Ubuntu 22.04, Debian 12 or newer.
 
-1. Download [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz), or [arm64](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz).
+1. Download [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz) for Intel or AMD, or [OSKL-Code-Linux-arm64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz) for ARM (`uname -m` says `x86_64` or `aarch64`).
 2. Extract it and run the installer. It installs the app for you alone, with an entry in your desktop's menu and the `oskl` command:
 
 ```bash
-tar -xzf OSKL-Code-Linux-x64.tar.gz
+tar -xzf OSKL-Code-Linux-*.tar.gz
 ./oskl-code/install.sh
 ```
+
+If it doesn't open, your system may be missing one library: `sudo apt install libxkbcommon-x11-0` adds it.
 
 `install.cmd -Remove` on Windows and `./oskl-code/install.sh --remove` on Linux take it away again.
 
@@ -98,13 +109,16 @@ The app tells you when a new version is out and installs it when you click **Upd
 
 ### Build from source
 
-On a Mac, with Rust and Xcode Command Line Tools installed (for Windows and Linux see [CONTRIBUTING.md](CONTRIBUTING.md#building)):
+With Rust and your system's build tools ([what each system needs](CONTRIBUTING.md#building)):
 
 ```bash
 git clone https://github.com/oussama-krittel/oskl-code.git
 cd oskl-code
-./packaging/build-app.sh      # builds OSKL Code.app and installs it in /Applications
 ```
+
+- **macOS:** `./packaging/build-app.sh` builds the app and installs it in Applications.
+- **Windows:** `./packaging/windows/build.ps1` makes the `.zip`, in `target\windows`.
+- **Linux:** `./packaging/linux/build.sh` makes the `.tar.gz`, in `target/linux`.
 
 ## Contributing
 

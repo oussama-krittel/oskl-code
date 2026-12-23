@@ -37,7 +37,7 @@ Pin a terminal (the pin in its bar, or ⌃⌘P in it) and terminals get the wind
 
 ## The top bar
 
-The bar at the top behaves like any window's: double-click an empty part of it to fill the screen (on a Mac, whatever System Settings › Desktop & Dock says a double click does), and drag it to a screen edge to put the window on that half.
+The bar at the top behaves like any window's: double-click an empty part of it to fill the screen (or do what your system's settings say a double click does), and drag it to a screen edge to put the window on that half.
 
 ## Themes
 

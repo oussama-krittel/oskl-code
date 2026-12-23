@@ -5,18 +5,26 @@ summary: Install OSKL Code and find your way around in five minutes.
 
 # OSKL Code
 
-A fast, light code editor for macOS, Windows and Linux. Native, drawn by the GPU, about 130 MB of memory with a project open on a Mac, and it opens instantly. VS Code's keys and layout, with Git, databases, an API client and a real terminal built in.
+A fast, light code editor for macOS, Windows and Linux. Native, drawn by the GPU, about 130 MB of memory with a project open, and it opens instantly. VS Code's keys and layout, with Git, databases, an API client and a real terminal built in.
 
 ![OSKL Code with its views as tabs in the title bar, three repositories in Source Control and two files side by side](img/layout-title-bar.png)
 
 ## Install
 
+| System | Download |
+|---|---|
+| macOS (Apple Silicon and Intel) | [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg) |
+| macOS (Apple Silicon and Intel), without the disk image | [OSKL-Code-macOS.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.zip) |
+| Windows (x64) | [OSKL-Code-Windows-x64.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip) |
+| Linux on Intel or AMD (x64) | [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz) |
+| Linux on ARM (arm64) | [OSKL-Code-Linux-arm64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz) |
+
 ### macOS
 
 macOS 13 or later, Apple Silicon or Intel.
 
-1. Download [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg).
-2. Open it and drag **OSKL Code** to Applications.
+1. Download [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg) and open it, or [OSKL-Code-macOS.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.zip) and extract it.
+2. Drag **OSKL Code** to Applications.
 3. The first time, macOS asks before opening it: the app isn't notarized by Apple yet. Open it once, then click **Open Anyway** in **System Settings › Privacy & Security**. Or run this once in Terminal:
 
 ```
@@ -40,15 +48,17 @@ Windows 10 or 11, 64-bit. [Git for Windows](https://git-scm.com/download/win) is
 
 ### Linux
 
-A desktop with Wayland or X11, and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer).
+A desktop with Wayland or X11: Ubuntu 22.04, Debian 12 or newer.
 
-1. Download [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz), or [arm64](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz).
+1. Download [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz) for Intel or AMD, or [OSKL-Code-Linux-arm64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz) for ARM (`uname -m` says `x86_64` or `aarch64`).
 2. Extract it and run the installer. It installs the app for you alone, with an entry in your desktop's menu and the `oskl` command:
 
 ```
-tar -xzf OSKL-Code-Linux-x64.tar.gz
+tar -xzf OSKL-Code-Linux-*.tar.gz
 ./oskl-code/install.sh
 ```
+
+If it doesn't open, your system may be missing one library: `sudo apt install libxkbcommon-x11-0` adds it.
 
 `install.cmd -Remove` on Windows and `./oskl-code/install.sh --remove` on Linux take it away again.
 
@@ -58,9 +68,9 @@ Once installed, the app tells you when a new version is out and installs it when
 
 ## Keys on Windows and Linux
 
-These pages show the keys of a Mac. Elsewhere the app shows its own everywhere (menus, tooltips, Settings › Shortcuts); they follow from the Mac's like this:
+These pages show the macOS keys. On Windows and Linux the app shows its own everywhere (menus, tooltips, Settings › Shortcuts); they follow from these like this:
 
-| Mac | Windows and Linux |
+| macOS | Windows and Linux |
 |---|---|
 | ⌘ (⌘P, ⌘⇧F) | Ctrl (Ctrl+P, Ctrl+Shift+F) |
 | ⌃ or ⌥ (⌃⇧G, ⌥↑) | Alt (Alt+Shift+G, Alt+↑) |
@@ -70,7 +80,7 @@ These pages show the keys of a Mac. Elsewhere the app shows its own everywhere (
 
 ## First five minutes
 
-- **Open a folder:** ⌘O, pick one on the welcome screen, or on a Mac drop one on the Dock icon. ⌘⇧N opens another project in a new window, ⌘\` switches between them.
+- **Open a folder:** ⌘O, pick one on the welcome screen, or drop one on the app's Dock icon. ⌘⇧N opens another project in a new window, ⌘\` switches between them.
 - **Find a file:** ⌘P and a few letters. Add `:42` to go to a line (`app.ts:42`).
 - **Split:** ⌘\\ splits right, ⌘⇧\\ down. ⌘⌥ and an arrow moves between splits.
 - **Terminal:** ⌘T in the split you're in, or ⌃\` for one at the bottom.
