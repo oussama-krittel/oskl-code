@@ -565,7 +565,7 @@ pub fn save_collection(c: &Collection) -> Result<(), String> {
 }
 
 fn rel_paths(idx: &Index, root: &Path, ids: &[String]) -> Vec<String> {
-    ids.iter().filter_map(|id| idx.path_of(id)).filter_map(|p| p.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))).collect()
+    ids.iter().filter_map(|id| idx.path_of(id)).filter_map(|p| p.strip_prefix(root).ok().map(crate::system::slashed)).collect()
 }
 
 fn save_folders(idx: &mut Index, root: &Path, parent: &Path, folders: &[Folder]) -> Result<(), String> {
@@ -878,7 +878,7 @@ mod tests {
                 if e.path().is_dir() {
                     walk(&e.path(), root, out);
                 } else {
-                    out.push(e.path().strip_prefix(root).unwrap().to_string_lossy().to_string());
+                    out.push(crate::system::slashed(e.path().strip_prefix(root).unwrap()));
                 }
             }
         }

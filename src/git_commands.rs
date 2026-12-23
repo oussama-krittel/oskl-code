@@ -96,7 +96,7 @@ impl GitPanel {
             }
             ("history", ["off"]) => return self.show_history(None, cx),
             ("history", []) => {
-                let rel = active.and_then(|p| p.strip_prefix(&root).ok().map(|r| r.to_string_lossy().to_string()));
+                let rel = active.and_then(|p| p.strip_prefix(&root).ok().map(crate::system::slashed));
                 match rel {
                     Some(rel) => return self.show_history(Some(rel), cx),
                     None => {

@@ -154,7 +154,7 @@ impl UsagesPanel {
 
     fn rel(&self, path: &Path) -> String {
         let root = self.roots.iter().filter(|r| path.starts_with(r)).max_by_key(|r| r.components().count());
-        root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path).to_string_lossy().to_string()
+        crate::system::slashed(root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path))
     }
 
     fn count(&self, k: Kind) -> usize {

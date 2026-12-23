@@ -18,7 +18,8 @@ pub fn init_shell_path() {
 fn shell_path() -> Option<&'static String> {
     SHELL_PATH
         .get_or_init(|| {
-            if std::env::var_os("TERM").is_some() {
+            // (Windows gives every app the whole PATH.)
+            if cfg!(windows) || std::env::var_os("TERM").is_some() {
                 return None;
             }
             let shell = std::env::var("SHELL").unwrap_or_else(|_| crate::system::SHELL.into());
@@ -44,7 +45,7 @@ pub(crate) fn shell_path_ready() -> Option<&'static String> {
 }
 
 pub(crate) fn command(program: &Path) -> Command {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::system::command(program);
     if let Some(path) = shell_path() {
         cmd.env("PATH", path);
     }
@@ -60,20 +61,28 @@ pub(crate) fn search_path() -> Vec<PathBuf> {
     std::env::split_paths(&path).collect()
 }
 
+/// The file `name` runs from in a folder. On Windows a program's name ends in one of a few ways
+/// (npm's own are `.cmd`).
+pub(crate) fn runs_from(dir: &Path, name: &str) -> Option<PathBuf> {
+    if !cfg!(windows) || Path::new(name).extension().is_some_and(|e| e == "exe" || e == "cmd" || e == "bat") {
+        return Some(dir.join(name)).filter(|p| p.is_file());
+    }
+    ["exe", "cmd", "bat"].iter().map(|e| dir.join(format!("{name}.{e}"))).find(|p| p.is_file())
+}
+
 /// Finds `name` in node_modules/.bin walking up from `dir` to `root`, then on PATH.
 fn find_tool(name: &str, dir: &Path, root: &Path) -> Option<PathBuf> {
     let mut cur = Some(dir);
     while let Some(d) = cur {
-        let candidate = d.join("node_modules/.bin").join(name);
-        if candidate.exists() {
-            return Some(candidate);
+        if let Some(found) = runs_from(&d.join("node_modules/.bin"), name) {
+            return Some(found);
         }
         if d == root {
             break;
         }
         cur = d.parent();
     }
-    search_path().into_iter().map(|p| p.join(name)).find(|p| p.is_file()).or_else(|| usual_places(name))
+    search_path().into_iter().find_map(|p| runs_from(&p, name)).or_else(|| usual_places(name))
 }
 
 /// Where a tool is installed without being on PATH: rustup's, Go's, Xcode's.
@@ -84,7 +93,7 @@ fn usual_places(name: &str) -> Option<PathBuf> {
         "rustfmt" | "cargo" => {
             let mut chains: Vec<PathBuf> = std::fs::read_dir(home.join(".rustup/toolchains")).into_iter().flatten().flatten().map(|e| e.path().join("bin")).collect();
             // The stable one first.
-            chains.sort_by_key(|p| !p.to_string_lossy().contains("/stable-"));
+            chains.sort_by_key(|p| !crate::system::slashed(p).contains("/stable-"));
             dirs.extend(chains);
         }
         "gofmt" | "go" => dirs.push("/usr/local/go/bin".into()),
@@ -92,7 +101,13 @@ fn usual_places(name: &str) -> Option<PathBuf> {
         _ => {}
     }
     dirs.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into(), home.join("go/bin"), home.join(".local/bin")]);
-    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+    #[cfg(windows)]
+    {
+        let programs = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_default();
+        dirs.extend(["Go/bin", "LLVM/bin", "Git/usr/bin", "nodejs"].map(|d| programs.join(d)));
+        dirs.extend(std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("npm")));
+    }
+    dirs.into_iter().find_map(|d| runs_from(&d, name))
 }
 
 /// The folder a file's formatter runs in: the one with its settings (what it ignores is read from
@@ -115,7 +130,7 @@ fn rust_edition(dir: &Path) -> String {
 
 /// What to run for a Python file: the first one the project's virtual environment or the Mac has.
 fn python_formatter(p: &str, dir: &Path, root: &Path) -> Option<(PathBuf, &'static str, Vec<String>)> {
-    let find = |name: &str| dir.ancestors().take_while(|d| d.starts_with(root)).flat_map(|d| [d.join(".venv/bin").join(name), d.join("venv/bin").join(name)]).find(|p| p.is_file()).or_else(|| find_tool(name, dir, root));
+    let find = |name: &str| dir.ancestors().take_while(|d| d.starts_with(root)).flat_map(|d| [d.join(".venv"), d.join("venv")]).find_map(|d| runs_from(&d.join(if cfg!(windows) { "Scripts" } else { "bin" }), name)).or_else(|| find_tool(name, dir, root));
     let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
     find("ruff")
         .map(|b| (b, "ruff", args(&["format", "--stdin-filename", p, "-"])))
@@ -184,11 +199,14 @@ fn run_within(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path, l
         })
     });
     let (done, wait) = std::sync::mpsc::channel::<()>();
-    let pid = child.id().to_string();
+    let pid = child.id();
     let watch = limit.map(|limit| {
         std::thread::spawn(move || {
             if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                Command::new(if cfg!(target_os = "macos") { "/bin/kill" } else { "kill" }).args(["-9", &pid]).status().ok();
+                #[cfg(windows)]
+                crate::system::windows::end_tree(pid);
+                #[cfg(not(windows))]
+                Command::new(if cfg!(target_os = "macos") { "/bin/kill" } else { "kill" }).args(["-9", &pid.to_string()]).status().ok();
             }
         })
     });
@@ -375,10 +393,21 @@ pub fn lint(root: &Path, target: Option<&Path>) -> ToolOutput {
 }
 
 pub fn shell(root: &Path, line: &str) -> ToolOutput {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = command(Path::new("cmd.exe"));
+        // As typed: `/s` takes off the outer quotes and leaves the ones inside alone.
+        c.raw_arg(format!("/d /s /c \"{line}\""));
+        return run(c, line.into(), None, root);
+    }
+    #[cfg(not(windows))]
+    {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| crate::system::SHELL.into());
     let mut c = command(Path::new(&shell));
     c.args(["-c", line]);
     run(c, line.into(), None, root)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

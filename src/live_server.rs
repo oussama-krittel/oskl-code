@@ -36,7 +36,7 @@ pub struct LiveServer {
 impl LiveServer {
     /// Serves `root` on the first free port from 5500; `entry`: the file to open first.
     pub fn start(root: PathBuf, entry: Option<&Path>) -> Result<Self> {
-        let root = root.canonicalize().with_context(|| format!("{} isn't a folder that can be served", root.display()))?;
+        let root = crate::system::canonical(&root).with_context(|| format!("{} isn't a folder that can be served", root.display()))?;
         if !root.is_dir() {
             bail!("{} isn't a folder", root.display());
         }
@@ -118,7 +118,7 @@ pub fn bind_from(first: u16) -> Result<(TcpListener, u16)> {
 
 /// `file`'s URL path under `root` ("/pages/a%20b.html"), if it's in it.
 fn url_path(root: &Path, file: &Path) -> Option<String> {
-    let file = file.canonicalize().ok()?;
+    let file = crate::system::canonical(&file).ok()?;
     let rel = file.strip_prefix(root).ok()?;
     let parts: Vec<String> = rel.components().map(|c| encode(&c.as_os_str().to_string_lossy())).collect();
     Some(format!("/{}", parts.join("/")))
@@ -165,7 +165,7 @@ pub fn resolve(root: &Path, url: &str) -> Option<PathBuf> {
         }
     }
     // A link inside the root that leads out of it is refused too.
-    let real = out.canonicalize().ok()?;
+    let real = crate::system::canonical(&out).ok()?;
     real.starts_with(root).then_some(real)
 }
 
@@ -481,7 +481,7 @@ mod tests {
         std::fs::write(root.join("node_modules/pkg/index.html"), "").unwrap();
         std::fs::write(root.join("pages/a.html"), "").unwrap();
         std::fs::write(root.join("b.htm"), "").unwrap();
-        let found: Vec<String> = html_files(&root, 10).iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect();
+        let found: Vec<String> = html_files(&root, 10).iter().map(|p| crate::system::slashed(p.strip_prefix(&root).unwrap())).collect();
         assert_eq!(found, ["b.htm", "pages/a.html"]);
         let _ = std::fs::remove_dir_all(&root);
     }

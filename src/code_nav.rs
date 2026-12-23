@@ -105,7 +105,7 @@ impl Workspace {
                     .filter_map(|ix| {
                         let (path, d) = rows.get(ix)?;
                         let selected = ix == ws.output_sel && ws.output_focus.is_focused(window);
-                        let place = format!("{}:{}", path.strip_prefix(&root).unwrap_or(path).to_string_lossy(), d.row + 1);
+                        let place = format!("{}:{}", crate::system::slashed(path.strip_prefix(&root).unwrap_or(path)), d.row + 1);
                         let sel = format!("problem-{ix}");
                         Some(
                             div()
@@ -146,7 +146,7 @@ impl Workspace {
         let Some(path) = editor.read(cx).path.clone() else { return };
         let repo = self.repo_for(&path, cx);
         let root = repo.read(cx).root.clone();
-        let Some(rel) = path.strip_prefix(&root).ok().map(|p| p.to_string_lossy().to_string()) else { return };
+        let Some(rel) = path.strip_prefix(&root).ok().map(crate::system::slashed) else { return };
         if self.git_root(cx) != root {
             self.select_repo(&root, window, cx);
         }

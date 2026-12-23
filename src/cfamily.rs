@@ -43,13 +43,13 @@ fn system_dirs() -> &'static [PathBuf] {
 /// The folders the installed compiler looks in, C++'s first (outside macOS).
 fn compiler_dirs() -> Vec<PathBuf> {
     let said = ["c++", "clang++", "cc", "clang"].iter().find_map(|c| {
-        let out = std::process::Command::new(c).args(["-E", "-v", "-x", if c.ends_with("++") { "c++" } else { "c" }, "/dev/null"]).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output().ok()?;
+        let out = crate::system::command(c).args(["-E", "-v", "-x", if c.ends_with("++") { "c++" } else { "c" }, if cfg!(windows) { "NUL" } else { "/dev/null" }]).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stderr).into_owned())
     });
     let listed = said.iter().flat_map(|s| s.lines()).skip_while(|l| !l.starts_with("#include <")).skip(1).take_while(|l| l.starts_with(' ')).map(|l| PathBuf::from(l.trim()));
     let mut dirs: Vec<PathBuf> = Vec::new();
     for d in listed.chain(["/usr/local/include", "/usr/include"].map(PathBuf::from)).filter(|d| d.is_dir()) {
-        let d = d.canonicalize().unwrap_or(d);
+        let d = crate::system::canonical(&d).unwrap_or(d);
         if !dirs.contains(&d) {
             dirs.push(d);
         }
@@ -157,7 +157,7 @@ fn compile_db(root: &Path) -> Option<PathBuf> {
 /// itself (they're given again), or None when the file isn't in it.
 fn flags_for(db: &Path, file: &Path) -> Option<(PathBuf, Vec<String>)> {
     let list: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(db).ok()?).ok()?;
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &Path| crate::system::canonical(p).unwrap_or_else(|_| p.to_path_buf());
     let want = canon(file);
     for e in list {
         let dir = PathBuf::from(e.get("directory")?.as_str()?);
@@ -223,7 +223,7 @@ pub fn clang_check(root: &Path, file: &Path) -> Option<Result<(String, Vec<Diag>
     let db = compile_db(root)?;
     let (dir, flags) = flags_for(&db, file)?;
     let clang = if lang(file) == Some(Lang::C) { "clang" } else { "clang++" };
-    let mut run = std::process::Command::new(if cfg!(target_os = "macos") { "/usr/bin/xcrun" } else { clang });
+    let mut run = crate::system::command(if cfg!(target_os = "macos") { "/usr/bin/xcrun" } else { clang });
     if cfg!(target_os = "macos") {
         run.arg(clang);
     }
@@ -245,7 +245,7 @@ pub fn clang_check(root: &Path, file: &Path) -> Option<Result<(String, Vec<Diag>
 /// `file:line:col: error: message` lines for `file` (notes about other files left out).
 fn parse_clang(text: &str, file: &Path, dir: &Path) -> Vec<Diag> {
     use crate::editor::Severity;
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &Path| crate::system::canonical(p).unwrap_or_else(|_| p.to_path_buf());
     let want = canon(file);
     text.lines()
         .filter_map(|l| {

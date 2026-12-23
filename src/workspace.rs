@@ -1054,7 +1054,7 @@ impl Workspace {
     }
 
     fn rel(&self, path: &Path, cx: &App) -> String {
-        path.strip_prefix(self.root(cx)).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| path.to_string_lossy().to_string())
+        path.strip_prefix(self.root(cx)).map(crate::system::slashed).unwrap_or_else(|_| path.to_string_lossy().to_string())
     }
 
     fn git_root(&self, cx: &App) -> PathBuf {
@@ -1299,7 +1299,7 @@ impl Workspace {
     /// Adds a folder to the workspace: another root in the explorer, its repositories in
     /// Source Control, its files in Go to File.
     pub fn add_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = dir.canonicalize().unwrap_or(dir);
+        let dir = crate::system::canonical(&dir).unwrap_or(dir);
         if !dir.is_dir() || self.roots(cx).contains(&dir) {
             return;
         }
@@ -1461,7 +1461,7 @@ impl Workspace {
         } else {
             return self.flash("Open a folder or pick an HTML file for Live Server".into(), true, cx);
         };
-        let root = root.canonicalize().unwrap_or(root);
+        let root = crate::system::canonical(&root).unwrap_or(root);
         // Running already on this root: just open the page.
         if let Some(live) = &self.live
             && live.root == root
@@ -1829,7 +1829,7 @@ impl Workspace {
                 if self.git.read(cx).root != root {
                     self.select_repo(&root, window, cx);
                 }
-                let rel = path.strip_prefix(&root).ok().map(|p| p.to_string_lossy().to_string());
+                let rel = path.strip_prefix(&root).ok().map(crate::system::slashed);
                 self.git_panel.update(cx, |p, cx| p.show_history(rel, cx));
                 self.side_visible = true;
                 self.show_git(&ShowGit, window, cx);
@@ -3719,7 +3719,7 @@ impl Workspace {
     /// "Resolve in Merge Editor" for a conflicted file.
     fn open_merge_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.repo_for(&path, cx).read(cx).root.clone();
-        let Ok(rel) = path.strip_prefix(&root).map(|r| r.to_string_lossy().to_string()) else { return };
+        let Ok(rel) = path.strip_prefix(&root).map(crate::system::slashed) else { return };
         if let Some(ix) = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Merge(m) if m.read(cx).rel == rel)) {
             return self.activate(ix, window, cx);
         }
@@ -3744,7 +3744,7 @@ impl Workspace {
         let owner = self.repo_for(&path, cx);
         self.git = owner.clone();
         let root = owner.read(cx).root.clone();
-        let Ok(rel) = path.strip_prefix(&root).map(|r| r.to_string_lossy().to_string()) else { return };
+        let Ok(rel) = path.strip_prefix(&root).map(crate::system::slashed) else { return };
         let spec = DiffSpec { path: rel, old_path: None, left: Rev::Stage(2), right: Rev::Stage(3), back: None };
         self.open_diff(spec, false, window, cx);
     }
@@ -3760,7 +3760,7 @@ impl Workspace {
         let Some(path) = editor.read(cx).path.clone() else { return };
         let owner = self.repo_for(&path, cx);
         let root = owner.read(cx).root.clone();
-        let Ok(rel) = path.strip_prefix(&root).map(|r| r.to_string_lossy().to_string()) else { return };
+        let Ok(rel) = path.strip_prefix(&root).map(crate::system::slashed) else { return };
         let conflicted = owner.read(cx).status.conflicts.iter().any(|c| c.path == rel);
         if conflicted && editor.update(cx, |e, _| {
             e.refresh_conflicts();
@@ -4959,7 +4959,7 @@ impl Workspace {
                         if new_window || i > 0 {
                             ws.settings.add_recent(dir.clone());
                             ws.settings.save();
-                            crate::open_window(dir.canonicalize().unwrap_or(dir), cx);
+                            crate::open_window(crate::system::canonical(&dir).unwrap_or(dir), cx);
                         } else {
                             ws.switch_project(dir, window, cx);
                         }
@@ -4994,7 +4994,7 @@ impl Workspace {
         if dirty {
             return self.flash("Save or close unsaved files before switching folders".into(), true, cx);
         }
-        let dir = dir.canonicalize().unwrap_or(dir);
+        let dir = crate::system::canonical(&dir).unwrap_or(dir);
         window.defer(cx, move |window, cx| {
             window.replace_root(cx, |window, cx| Workspace::new(dir, window, cx));
         });
@@ -5188,7 +5188,7 @@ impl Workspace {
                     ws.lint_tasks.remove(&key);
                     match result {
                         Some(Ok((_, diags))) => {
-                            let key = key.canonicalize().unwrap_or(key.clone());
+                            let key = crate::system::canonical(&key).unwrap_or(key.clone());
                             ws.lint_diags.insert(key, diags);
                             ws.push_diagnostics(cx);
                         }
@@ -5217,7 +5217,7 @@ impl Workspace {
             let diags = cx.background_executor().spawn(async move { crate::datafiles::check(kind, &text) }).await;
             this.update(cx, |ws, cx| {
                 ws.data_tasks.remove(&id);
-                let key = path.canonicalize().unwrap_or(path.clone());
+                let key = crate::system::canonical(&path).unwrap_or(path.clone());
                 ws.data_diags.insert(key, diags);
                 ws.push_diagnostics(cx);
             })
@@ -5262,7 +5262,7 @@ impl Workspace {
     }
 
     fn diags_for(&self, path: &Path) -> Vec<Diag> {
-        let key = path.canonicalize().unwrap_or(path.to_path_buf());
+        let key = crate::system::canonical(&path).unwrap_or(path.to_path_buf());
         let mut out: Vec<Diag> = self.lint_diags.get(&key).into_iter().chain(self.ts_diags.get(&key)).chain(self.data_diags.get(&key)).flatten().cloned().collect();
         out.sort_by_key(|d| (d.row, d.col, d.severity));
         out
@@ -5726,7 +5726,7 @@ impl Workspace {
                 .recent_folders
                 .iter()
                 .filter_map(|f| {
-                    let label = f.to_string_lossy().to_string();
+                    let label = crate::system::slashed(f);
                     let (_, positions) = util::fuzzy(rest, &label)?;
                     Some(CmdItem { label: label.clone(), detail: String::new(), value: format!("recent {label}"), positions, exec: true })
                 })
@@ -5936,7 +5936,7 @@ impl Workspace {
             "add-folder" => self.add_folder(resolve(&root, rest), window, cx),
             "remove-folder" => {
                 let dir = resolve(&root, rest);
-                let dir = dir.canonicalize().unwrap_or(dir);
+                let dir = crate::system::canonical(&dir).unwrap_or(dir);
                 self.remove_folder(&dir, window, cx);
             }
             "window" if rest.is_empty() => self.pick_folder(true, window, cx),
@@ -6346,7 +6346,7 @@ impl Workspace {
                 if let Ok(rel) = p.strip_prefix(root)
                     && rel.starts_with(".git")
                 {
-                    let rel_s = rel.to_string_lossy();
+                    let rel_s = crate::system::slashed(rel);
                     if !(rel_s.ends_with(".lock") || rel_s.contains("/objects/") || rel_s.contains("/logs/")) {
                         git_meta = true;
                         if !meta_repos.contains(r) {
@@ -8813,7 +8813,7 @@ mod tests {
 pub fn no_project_dir() -> PathBuf {
     let dir = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(".config/oskl/no-project");
     std::fs::create_dir_all(&dir).ok();
-    dir.canonicalize().unwrap_or(dir)
+    crate::system::canonical(&dir).unwrap_or(dir)
 }
 
 fn root_is_project(root: &Path) -> bool {
@@ -9990,7 +9990,7 @@ mod ui_tests {
         click(cx, "status-go-live");
         // Served from the workspace folder: ../css/style.css still loads.
         let (port, served, entry) = ws.read_with(cx, |ws, _| ws.live.as_ref().map(|l| (l.port, l.root.clone(), l.entry.clone()))).expect("running");
-        assert_eq!(served, root.canonicalize().unwrap());
+        assert_eq!(served, crate::system::canonical(&root).unwrap());
         assert_eq!(entry, "/pages/dashboard.html");
         assert!(crate::live_server::OPENED.with(|o| o.borrow().last().cloned()) == Some(format!("http://127.0.0.1:{port}/pages/dashboard.html")));
         let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -11213,7 +11213,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         init(&other, "lib.rs");
         ws.update_in(cx, |ws, window, cx| ws.add_folder(other.clone(), window, cx));
         cx.run_until_parked();
-        let other = other.canonicalize().unwrap();
+        let other = crate::system::canonical(&other).unwrap();
         assert_eq!(names(cx).len(), 3);
         assert_eq!(shown(cx), "web", "adding keeps the picked repo");
         let roots = ws.read_with(cx, |ws, cx| ws.tree.read(cx).row_names().into_iter().filter(|(d, _)| *d == 0).map(|(_, n)| n).collect::<Vec<_>>());
@@ -11248,7 +11248,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         };
         let left = gpui::MouseButton::Left;
         let (none, cmd, shift) = (gpui::Modifiers::none(), crate::keybindings::held(), gpui::Modifiers::shift());
-        let picks = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, cx| ws.tree.read(cx).picks().iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().to_string()).collect::<Vec<_>>());
+        let picks = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, cx| ws.tree.read(cx).picks().iter().map(|p| crate::system::slashed(p.strip_prefix(&root).unwrap())).collect::<Vec<_>>());
         let active = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone()));
 
         // A range, either way from where it started; picking opens nothing.

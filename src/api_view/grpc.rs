@@ -104,7 +104,7 @@ impl ApiView {
         cx.spawn(async move |this, cx| {
             let Some(path) = rx.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next()) else { return };
             // Inside the collection's folder it's kept relative, so the file works on another machine.
-            let shown = base.as_deref().and_then(|b| path.strip_prefix(b).ok()).unwrap_or(&path).to_string_lossy().to_string();
+            let shown = crate::system::slashed(base.as_deref().and_then(|b| path.strip_prefix(b).ok()).unwrap_or(&path));
             this.update(cx, |v, cx| {
                 if let Body_::Req(t) = &mut v.body {
                     t.grpc_proto.update(cx, |e, cx| e.set_text(&shown, cx));

@@ -824,7 +824,7 @@ fn every_file(root: &Path, limit: usize) -> Vec<String> {
             } else if t.is_file()
                 && let Ok(rel) = entry.path().strip_prefix(root)
             {
-                out.push(rel.to_string_lossy().to_string());
+                out.push(crate::system::slashed(rel));
                 if out.len() >= limit {
                     return out;
                 }

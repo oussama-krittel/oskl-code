@@ -194,7 +194,7 @@ impl Repo {
                 if dir.as_os_str().is_empty() {
                     break;
                 }
-                self.dirty_dirs.insert(dir.to_string_lossy().to_string());
+                self.dirty_dirs.insert(crate::system::slashed(dir));
                 p = dir.parent();
             }
         }
@@ -482,7 +482,7 @@ pub fn env_files(root: &Path) -> Vec<String> {
             } else if (crate::secrets::is_env_file(&name) || name.starts_with(".env"))
                 && let Ok(rel) = entry.path().strip_prefix(root)
             {
-                out.push(rel.to_string_lossy().to_string());
+                out.push(crate::system::slashed(rel));
             }
         }
     }
@@ -497,7 +497,7 @@ pub fn walk_files(root: &Path, limit: usize) -> Vec<String> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if dir != root && dir.join(".git").exists() {
-            let rel = dir.strip_prefix(root).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+            let rel = dir.strip_prefix(root).map(crate::system::slashed).unwrap_or_default();
             out.extend(git::list_files(&dir).into_iter().map(|f| format!("{rel}/{f}")));
             if out.len() >= limit {
                 out.truncate(limit);
@@ -515,7 +515,7 @@ pub fn walk_files(root: &Path, limit: usize) -> Vec<String> {
             if path.is_dir() {
                 stack.push(path);
             } else if let Ok(rel) = path.strip_prefix(root) {
-                out.push(rel.to_string_lossy().to_string());
+                out.push(crate::system::slashed(rel));
                 if out.len() >= limit {
                     return out;
                 }

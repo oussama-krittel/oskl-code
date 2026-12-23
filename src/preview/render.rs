@@ -122,7 +122,7 @@ pub(super) fn split_file_ref(url: &str) -> (&str, Option<usize>) {
 /// Inline code naming a file under `base` (`src/a.rs`, `src/a.rs:12`): drawn as a link to it.
 pub(super) fn is_file_ref(t: &str, base: &Path) -> bool {
     let t = t.trim();
-    let inside = |p: &Path| p.canonicalize().ok().zip(base.canonicalize().ok()).is_some_and(|(p, b)| p.starts_with(b));
+    let inside = |p: &Path| crate::system::canonical(&p).ok().zip(crate::system::canonical(&base).ok()).is_some_and(|(p, b)| p.starts_with(b));
     !t.is_empty() && t.len() < 300 && !t.contains(char::is_whitespace) && (t.contains('/') || t.contains('.')) && !t.contains("://") && {
         let p = base.join(split_file_ref(t).0);
         p.is_file() && inside(&p)

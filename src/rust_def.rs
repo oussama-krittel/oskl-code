@@ -703,7 +703,7 @@ mod tests {
             let byte = text.match_indices(needle).nth(nth).unwrap().0;
             let a = text[..byte].chars().count();
             let t = find(text, a..a + needle.chars().count(), needle, &file).or_else(|| from_globs(text, a..a + needle.chars().count(), needle, &file))?;
-            Some((t.path.strip_prefix(&d).unwrap().to_string_lossy().to_string(), t.row, t.col))
+            Some((crate::system::slashed(t.path.strip_prefix(&d).unwrap()), t.row, t.col))
         };
         assert_eq!(go("crate", 0), Some(("app/src/main.rs".into(), 0, 0)), "crate is the crate's root file");
         assert_eq!(go("git", 0), Some(("app/src/git.rs".into(), 0, 0)));

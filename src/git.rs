@@ -26,7 +26,7 @@ pub fn program() -> &'static Path {
     let shell = crate::tools::shell_path_ready();
     FOUND[shell.is_some() as usize].get_or_init(|| {
         let path = shell.cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
-        let found = std::env::split_paths(&path).map(|d| d.join("git")).find(|p| p.is_file()).unwrap_or("git".into());
+        let found = std::env::split_paths(&path).map(|d| d.join(if cfg!(windows) { "git.exe" } else { "git" })).find(|p| p.is_file()).unwrap_or("git".into());
         if !cfg!(target_os = "macos") || found != Path::new("/usr/bin/git") {
             return found;
         }
@@ -36,7 +36,7 @@ pub fn program() -> &'static Path {
 }
 
 fn git(root: &Path) -> Command {
-    let mut cmd = Command::new(program());
+    let mut cmd = crate::system::command(program());
     cmd.current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -929,8 +929,7 @@ pub fn mix(from: &str, to: &str, rows: std::ops::Range<usize>, rows_in_to: bool,
 pub fn write_index(root: &Path, path: &str, text: &str) -> Result<()> {
     let staged = run(root, &["ls-files", "-s", "--", path])?;
     let mode = staged.split_whitespace().next().map(String::from).unwrap_or_else(|| {
-        use std::os::unix::fs::PermissionsExt;
-        let exec = std::fs::metadata(root.join(path)).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+        let exec = std::fs::metadata(root.join(path)).ok().and_then(|m| crate::system::marked_to_run(&m)).unwrap_or(false);
         if exec { "100755" } else { "100644" }.into()
     });
     let crlf = git(root).args(["show", &format!(":{path}")]).output().is_ok_and(|o| o.stdout.windows(2).any(|w| w == b"\r\n"));
@@ -1032,8 +1031,8 @@ pub fn has_commit_hooks(root: &Path) -> bool {
     let Ok(dir) = run(root, &["rev-parse", "--git-path", "hooks"]) else { return false };
     let dir = root.join(dir.trim());
     ["pre-commit", "prepare-commit-msg", "commit-msg"].iter().any(|h| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(dir.join(h)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        // (Windows has no mark for it: Git runs any hook there.)
+        std::fs::metadata(dir.join(h)).is_ok_and(|m| m.is_file() && crate::system::marked_to_run(&m).unwrap_or(true))
     })
 }
 

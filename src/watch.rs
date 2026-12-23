@@ -1,5 +1,5 @@
 //! Changes in a folder and everything under it, told as they happen (the system's own events, no
-//! polling). macOS watches a whole tree at once. Linux watches each folder by itself, so there
+//! polling). macOS and Windows watch a whole tree at once. Linux watches each folder by itself, so there
 //! the ones whose changes the app passes over anyway (`node_modules`, build output, Git's own
 //! objects) are left out, and new folders are added as they come.
 
@@ -13,10 +13,10 @@ fn paths(res: notify::Result<notify::Event>) -> Option<Vec<PathBuf>> {
     res.ok().filter(|ev| !matches!(ev.kind, notify::EventKind::Access(_))).map(|ev| ev.paths)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub struct Watch(RecommendedWatcher);
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 impl Watch {
     pub fn new(heard: Heard) -> Option<Watch> {
         notify::recommended_watcher(move |res| {
@@ -37,10 +37,10 @@ impl Watch {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub use each::Watch;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod each {
     use super::*;
     use std::collections::HashSet;
@@ -143,7 +143,7 @@ mod each {
     }
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
@@ -155,7 +155,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(dir.join("src/deep")).unwrap();
         std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = crate::system::canonical(&dir).unwrap();
         let (tx, rx) = channel();
         let mut w = each::Watch::new(Box::new(move |p| {
             tx.send(p).ok();

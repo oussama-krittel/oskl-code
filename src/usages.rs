@@ -534,7 +534,7 @@ enum Def {
 }
 
 fn real(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    crate::system::canonical(&p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// A file being read, with what's worked out about it once.
@@ -1127,7 +1127,7 @@ mod tests {
             let byte = text.match_indices(needle).nth(nth).unwrap_or_else(|| panic!("{needle} #{nth}")).0;
             let ask = Ask { pos: text[..byte].chars().count(), text, file, roots: vec![self.0.clone()], unsaved: HashMap::new() };
             let u = find(&ask, &AtomicBool::new(false), &AtomicUsize::new(0)).unwrap();
-            let mut list: Vec<String> = u.list.iter().map(|x| format!("{}:{} {}", x.path.strip_prefix(&self.0).unwrap().display(), x.row + 1, match x.kind { Kind::Use => "use", Kind::Import => "import", Kind::Possible => "possible" })).collect();
+            let mut list: Vec<String> = u.list.iter().map(|x| format!("{}:{} {}", crate::system::slashed(x.path.strip_prefix(&self.0).unwrap()), x.row + 1, match x.kind { Kind::Use => "use", Kind::Import => "import", Kind::Possible => "possible" })).collect();
             for x in &u.list {
                 assert!(x.line.chars().skip(x.at.start).take(x.at.len()).collect::<String>().chars().all(|c| c.is_alphanumeric() || c == '_'), "marked in its line: {x:?}");
             }

@@ -243,10 +243,7 @@ fn remember(r: Recent) {
 
 /// Saved readable by this user only (queries can hold values filtered on).
 fn write_history(p: &std::path::Path, all: &[Recent]) {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::write(p, serde_json::to_string(all).unwrap_or_default()).is_ok() {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).ok();
-    }
+    crate::util::write_private(p, serde_json::to_string(all).unwrap_or_default().as_bytes()).ok();
 }
 
 /// Forgets a collection's recent queries.

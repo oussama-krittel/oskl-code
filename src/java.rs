@@ -105,8 +105,8 @@ pub fn javac_check(root: &Path, file: &Path) -> Result<(String, Vec<Diag>), Stri
     sourcepath.extend(source_roots(root).into_iter().filter(|r| *r != src));
     let classpath = classpath(root, file);
     let out_dir = std::env::temp_dir().join(format!("oskl-javac-{}", std::process::id()));
-    let join = |v: &[PathBuf]| v.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join(":");
-    let mut c = Command::new(&javac);
+    let join = |v: &[PathBuf]| v.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join(if cfg!(windows) { ";" } else { ":" });
+    let mut c = crate::system::command(&javac);
     // A small, quick JVM: this runs on every save.
     c.args(["-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "-J-Xmx384m", "-J-Duser.language=en"]);
     c.args(["-proc:none", "-implicit:none", "-encoding", "UTF-8", "-Xlint:all", "-Xlint:-serial", "-Xlint:-processing", "-Xmaxerrs", "200"]);
@@ -385,7 +385,7 @@ fn widen(diags: &mut [Diag], text: &str) {
 /// `Foo.java:12: error: ';' expected` + the source line + a caret line (+ `symbol:` details).
 pub fn parse_javac(out: &str, file: &Path, cwd: &Path) -> Vec<Diag> {
     let head = re(r"^(.+\.java):(\d+): (error|warning): (.*)$");
-    let want = file.canonicalize().unwrap_or(file.to_path_buf());
+    let want = crate::system::canonical(&file).unwrap_or(file.to_path_buf());
     // (whether it's this file's, the problem); javac also reports the files it read along the way.
     let mut found: Vec<(bool, Diag)> = Vec::new();
     let mut saw_source = false;
@@ -393,7 +393,7 @@ pub fn parse_javac(out: &str, file: &Path, cwd: &Path) -> Vec<Diag> {
         if let Some(c) = head.captures(line) {
             let p = Path::new(&c[1]);
             let p = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
-            let ours = p.canonicalize().unwrap_or(p) == want;
+            let ours = crate::system::canonical(&p).unwrap_or(p) == want;
             let row = c[2].parse::<usize>().unwrap_or(1).saturating_sub(1);
             let severity = if &c[3] == "error" { Severity::Error } else { Severity::Warning };
             found.push((ours, Diag { row, col: 0, end_row: row, end_col: 0, severity, message: c[4].to_string(), source: "javac".into() }));
@@ -457,7 +457,7 @@ fn installed_jdk(least: Option<u32>) -> Option<PathBuf> {
 /// IntelliJ put them: of any version, or of `least` and later.
 #[cfg(not(target_os = "macos"))]
 fn installed_jdk(least: Option<u32>) -> Option<PathBuf> {
-    let jdk = |h: PathBuf| h.join("bin/javac").is_file().then(|| h.canonicalize().unwrap_or(h));
+    let jdk = |h: PathBuf| crate::tools::runs_from(&h.join("bin"), "javac").is_some().then(|| crate::system::canonical(&h).unwrap_or(h));
     // "21.0.2", or "1.8.0_392" for Java 8.
     let version = |h: &Path| -> Option<u32> {
         let release = std::fs::read_to_string(h.join("release")).ok()?;
@@ -469,12 +469,17 @@ fn installed_jdk(least: Option<u32>) -> Option<PathBuf> {
         }
     };
     let fits = |h: &PathBuf| least.is_none_or(|v| version(h).is_some_and(|n| n >= v));
-    let on_path = crate::tools::search_path().into_iter().map(|d| d.join("javac")).find(|p| p.is_file()).and_then(|p| p.canonicalize().ok());
+    let on_path = crate::tools::search_path().into_iter().find_map(|d| crate::tools::runs_from(&d, "javac")).and_then(|p| crate::system::canonical(&p).ok());
     if let Some(h) = on_path.and_then(|p| jdk(p.parent()?.parent()?.to_path_buf())).filter(fits) {
         return Some(h);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    [PathBuf::from("/usr/lib/jvm"), home.join(".sdkman/candidates/java"), home.join(".jdks")]
+    let mut places = vec![PathBuf::from("/usr/lib/jvm"), home.join(".sdkman/candidates/java"), home.join(".jdks")];
+    if cfg!(windows) {
+        let programs = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_default();
+        places.extend(["Java", "Eclipse Adoptium", "Microsoft", "Zulu", "Amazon Corretto", "BellSoft"].map(|d| programs.join(d)));
+    }
+    places
         .iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
         .flat_map(|d| d.flatten().filter_map(|e| jdk(e.path())).collect::<Vec<_>>())
@@ -753,7 +758,26 @@ fn short_hash(s: &str) -> String {
     format!("{:x}", h.finish())
 }
 
-/// (Every Mac has it there; elsewhere it's where the system put it.)
+/// Takes `entry` out of `archive`. (Every Mac has `unzip` there; Windows has a `tar` that reads
+/// ZIPs; elsewhere it's where the system put it.)
+fn unzip(archive: &Path, entry: &str, dir: &Path) -> Command {
+    if cfg!(windows) {
+        let mut c = crate::system::command(crate::system::TAR);
+        c.arg("-xf").arg(archive).arg("-C").arg(dir).arg(entry);
+        return c;
+    }
+    let mut c = Command::new(UNZIP);
+    c.arg("-o").arg("-q").arg(archive).arg(entry).arg("-d").arg(dir);
+    c
+}
+
+/// Lists an archive's entries, one on each line.
+fn list_zip(archive: &Path) -> Command {
+    let mut c = crate::system::command(if cfg!(windows) { crate::system::TAR } else { UNZIP });
+    c.arg(if cfg!(windows) { "-tf" } else { "-Z1" }).arg(archive);
+    c
+}
+
 const UNZIP: &str = if cfg!(target_os = "macos") { "/usr/bin/unzip" } else { "unzip" };
 
 /// Unpacks `entry` of `archive` into `dir` (if not there yet) and returns it.
@@ -763,7 +787,7 @@ fn unpack(archive: &Path, entry: &str, dir: &Path) -> Option<PathBuf> {
         return Some(out);
     }
     std::fs::create_dir_all(dir).ok()?;
-    let ok = Command::new(UNZIP).arg("-o").arg("-q").arg(archive).arg(entry).arg("-d").arg(dir).status().ok()?.success();
+    let ok = unzip(archive, entry, dir).status().ok()?.success();
     (ok && out.is_file()).then_some(out)
 }
 
@@ -773,7 +797,7 @@ fn listing(archive: &Path, dir: &Path) -> Option<String> {
     if let Ok(s) = std::fs::read_to_string(&file) {
         return Some(s);
     }
-    let out = Command::new(UNZIP).arg("-Z1").arg(archive).output().ok()?;
+    let out = list_zip(archive).output().ok()?;
     if !out.status.success() {
         return None;
     }

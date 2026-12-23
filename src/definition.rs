@@ -651,7 +651,7 @@ mod tests {
         let go = |needle: &str, nth: usize| {
             let byte = src.match_indices(needle).nth(nth).unwrap().0;
             match find(&buf, src[..byte].chars().count() + 1, Some(&file), Some(&d)) {
-                Found::At(t) => Some((t.path.strip_prefix(&d).unwrap().to_string_lossy().to_string(), t.row, t.col)),
+                Found::At(t) => Some((crate::system::slashed(t.path.strip_prefix(&d).unwrap()), t.row, t.col)),
                 _ => None,
             }
         };

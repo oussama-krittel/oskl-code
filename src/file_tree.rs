@@ -514,7 +514,7 @@ impl FileTree {
     }
 
     fn rel(&self, p: &Path) -> String {
-        p.strip_prefix(self.root_of(p)).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| p.to_string_lossy().to_string())
+        p.strip_prefix(self.root_of(p)).map(crate::system::slashed).unwrap_or_else(|_| p.to_string_lossy().to_string())
     }
 
     // ------------------------------------------------------------ name box (new / rename)
@@ -1083,7 +1083,7 @@ impl FileTree {
             .max_by_key(|r| r.read(cx).root.components().count())
             .unwrap_or(&self.repo);
         let repo = owner.read(cx);
-        let rel = row.entry.path.strip_prefix(&repo.root).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        let rel = row.entry.path.strip_prefix(&repo.root).map(crate::system::slashed).unwrap_or_default();
         let ignored = !is_root && !rel.is_empty() && repo.is_ignored(&rel);
         let status = if row.entry.is_dir || row.pending { None } else { repo.status_of(&rel) };
         let dirty_dir = row.entry.is_dir && !is_root && !rel.is_empty() && repo.dir_is_dirty(&rel);

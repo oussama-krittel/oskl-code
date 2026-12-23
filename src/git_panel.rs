@@ -3368,7 +3368,7 @@ pub(crate) fn repo_menu<V: EventEmitter<Request> + 'static>(prefix: &'static str
             let checked = picked.contains(r);
             let repo = r.read(cx);
             let root = repo.root.clone();
-            let rel = common.as_ref().and_then(|c| root.parent()?.strip_prefix(c).ok()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            let rel = common.as_ref().and_then(|c| root.parent()?.strip_prefix(c).ok()).map(crate::system::slashed).unwrap_or_default();
             let changes = repo.status.change_count();
             let name = repo.name();
             let check_id = format!("{prefix}-check-{name}");

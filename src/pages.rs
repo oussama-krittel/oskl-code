@@ -148,11 +148,11 @@ fn there(face: Face) -> Face {
     }
     let f = face.family.to_lowercase();
     let fonts: &[(&str, f32)] = if ["menlo", "courier", "mono"].iter().any(|w| f.contains(w)) {
-        &[("Liberation Mono", 1.), ("DejaVu Sans Mono", 1.)]
+        &[("Consolas", 1.05), ("Liberation Mono", 1.), ("DejaVu Sans Mono", 1.)]
     } else if ["times", "georgia", "palatino", "baskerville", "garamond", "didot", "charter", "cambria", "serif"].iter().any(|w| f.contains(w)) {
-        &[("Liberation Serif", 1.), ("Tinos", 1.), ("Nimbus Roman", 1.), ("Noto Serif", 0.9), ("DejaVu Serif", 0.86), ("DejaVu Sans", 0.8)]
+        &[("Times New Roman", 1.), ("Liberation Serif", 1.), ("Tinos", 1.), ("Nimbus Roman", 1.), ("Noto Serif", 0.9), ("DejaVu Serif", 0.86), ("DejaVu Sans", 0.8)]
     } else {
-        &[("Liberation Sans", 1.), ("Arimo", 1.), ("Nimbus Sans", 1.), ("Noto Sans", 0.95), ("DejaVu Sans", 0.87)]
+        &[("Arial", 1.), ("Liberation Sans", 1.), ("Arimo", 1.), ("Nimbus Sans", 1.), ("Noto Sans", 0.95), ("DejaVu Sans", 0.87)]
     };
     let (family, scale) = fonts.iter().find(|(n, _)| theme::has_font(n)).or(fonts.last()).unwrap();
     Face { family: (*family).into(), scale: face.scale * scale, line: face.line }
@@ -814,7 +814,13 @@ fn part_of(runs: &[TextRun], a: usize, b: usize) -> Vec<TextRun> {
 pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {
     Arc::new(gpui_apple::AppleTextSystem::new())
 }
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, windows))]
+pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {
+    let text = gpui_platform::current_platform(true).text_system();
+    text.add_fonts(crate::theme::own_fonts()).expect("the app's fonts");
+    text
+}
+#[cfg(all(test, target_os = "linux"))]
 pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {
     let text = gpui_wgpu::CosmicTextSystem::new("DejaVu Sans");
     gpui::PlatformTextSystem::add_fonts(&text, crate::theme::own_fonts()).expect("the app's fonts");

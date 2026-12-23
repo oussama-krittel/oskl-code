@@ -719,7 +719,7 @@ impl Editor {
 
     pub fn rel_path(&self) -> Option<String> {
         let (path, root) = (self.path.as_ref()?, self.root.as_ref()?);
-        path.strip_prefix(root).ok().map(|p| p.to_string_lossy().to_string())
+        path.strip_prefix(root).ok().map(crate::system::slashed)
     }
 
     pub fn cursor_rc(&self) -> (usize, usize) {

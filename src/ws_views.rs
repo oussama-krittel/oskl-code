@@ -93,7 +93,7 @@ impl Workspace {
         let Some(path) = ed.path.clone() else { anyhow::bail!("This file isn't saved yet") };
         let root = self.repos.iter().map(|r| r.read(cx).root.clone()).filter(|r| path.starts_with(r)).max_by_key(|r| r.components().count());
         let Some(root) = root else { anyhow::bail!("This file isn't in a git repository") };
-        let rel = path.strip_prefix(&root)?.to_string_lossy().to_string();
+        let rel = crate::system::slashed(path.strip_prefix(&root)?);
         link(&root, Spot::File { rev: None, path: &rel, line: Some(ed.cursor_rc().0 + 1) })
     }
 }

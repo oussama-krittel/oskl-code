@@ -218,8 +218,7 @@ impl Job {
         let program = find_tool(self.tool)?;
         if let Some((path, text)) = &self.secret_file {
             use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("Could not write a private file for the password: {e}"))?;
+            crate::system::private(std::fs::OpenOptions::new().write(true).create_new(true)).open(path).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("Could not write a private file for the password: {e}"))?;
         }
         let result = (|| {
             let mut cmd = crate::tools::command(&program);

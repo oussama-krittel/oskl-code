@@ -246,12 +246,15 @@ impl Workspace {
                 window.titlebar_double_click();
                 // (A test's window can't.)
                 #[cfg(not(any(target_os = "macos", test)))]
-                window.zoom_window();
+                crate::window_frame::zoom(window);
             }
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(|ws, _, _, _| ws.shell.bar_pressed = false))
         .on_mouse_move(cx.listener(|ws, ev: &MouseMoveEvent, window, _| {
             if std::mem::take(&mut ws.shell.bar_pressed) && ev.dragging() {
+                #[cfg(windows)]
+                crate::system::windows::move_window(window);
+                #[cfg(not(windows))]
                 window.start_window_move();
             }
         }))
@@ -754,7 +757,7 @@ impl Workspace {
         let repo = self.repo_for(&path, cx);
         let (root, rel) = {
             let r = repo.read(cx);
-            (r.root.clone(), path.strip_prefix(&r.root).ok().map(|p| p.to_string_lossy().to_string()))
+            (r.root.clone(), path.strip_prefix(&r.root).ok().map(crate::system::slashed))
         };
         let changed = rel.as_ref().is_some_and(|rel| repo.read(cx).status.unstaged.iter().any(|c| c.path == *rel));
         let can_preview = preview::has_preview(&path);

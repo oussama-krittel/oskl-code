@@ -280,18 +280,32 @@ function run(argv) {
 }
 "#;
 
+/// A browser where Windows installs it: off PATH. Edge is on every Windows.
+fn in_programs(name: &str) -> Option<std::path::PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let at = match name {
+        "msedge" => "Microsoft/Edge/Application/msedge.exe",
+        "chrome" => "Google/Chrome/Application/chrome.exe",
+        "brave" => "BraveSoftware/Brave-Browser/Application/brave.exe",
+        _ => return None,
+    };
+    ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(|d| std::path::PathBuf::from(d).join(at)).find(|p| p.is_file())
+}
+
 /// Prints the HTML to a PDF with what's installed (outside macOS): a browser, else a converter.
 fn print(html: &Path, target: &Path, dir: &Path) -> Result<(), String> {
-    let on_path = |name: &&str| crate::tools::search_path().into_iter().map(|d| d.join(name)).find(|p| p.is_file());
-    let browsers = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser", "microsoft-edge", "microsoft-edge-stable", "vivaldi"];
+    let on_path = |name: &&str| crate::tools::search_path().into_iter().find_map(|d| crate::tools::runs_from(&d, name)).or_else(|| in_programs(name));
+    let browsers = ["msedge", "chrome", "brave", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser", "microsoft-edge", "microsoft-edge-stable", "vivaldi"];
     std::fs::remove_file(target).ok();
     let mut run = if let Some(b) = browsers.iter().find_map(on_path) {
-        let mut c = std::process::Command::new(b);
+        let mut c = crate::system::command(b);
         // A profile of its own: the person's browser may be open.
         c.args(["--headless", "--disable-gpu", "--no-first-run", "--no-pdf-header-footer"]).arg(format!("--user-data-dir={}", dir.join("browser").display())).arg(format!("--print-to-pdf={}", target.display())).arg(crate::system::file_url(html));
         c
     } else if let Some(c) = ["weasyprint", "wkhtmltopdf"].iter().find_map(on_path) {
-        let mut c = std::process::Command::new(c);
+        let mut c = crate::system::command(c);
         c.arg(html).arg(target);
         c
     } else {

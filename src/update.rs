@@ -16,6 +16,8 @@ const REPO: &str = "oussama-krittel/oskl-code";
 /// The release's file for this system.
 const ZIP: &str = if cfg!(target_os = "macos") {
     "OSKL-Code-macOS.zip"
+} else if cfg!(windows) {
+    "OSKL-Code-Windows-x64.zip"
 } else if cfg!(target_arch = "aarch64") {
     "OSKL-Code-Linux-arm64.tar.gz"
 } else {
@@ -178,7 +180,7 @@ pub fn fetch(rel: &Release, progress: impl Fn(u8)) -> Result<PathBuf, String> {
 fn unpack(archive: &Path, dir: &Path, version: &str) -> Result<PathBuf, String> {
     let out = dir.join("unpacked");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let ok = Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(&out).status().is_ok_and(|s| s.success());
+    let ok = crate::system::command(crate::system::TAR).arg("-xf").arg(archive).arg("-C").arg(&out).status().is_ok_and(|s| s.success());
     let app = out.join(FOLDER);
     if !ok || !app.join(PROGRAM).is_file() {
         return Err("The download couldn't be unpacked".into());
@@ -209,9 +211,27 @@ fn unpack(zip: &Path, dir: &Path, version: &str) -> Result<PathBuf, String> {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 const FOLDER: &str = "oskl-code";
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-const PROGRAM: &str = "bin/oskl-code";
+const PROGRAM: &str = if cfg!(windows) { "oskl-code.exe" } else { "bin/oskl-code" };
+
+/// Copies a folder whole.
+#[cfg(windows)]
+fn copy(from: &Path, to: &Path) -> bool {
+    fn all(from: &Path, to: &Path) -> std::io::Result<()> {
+        if from.is_dir() {
+            std::fs::create_dir_all(to)?;
+            for e in std::fs::read_dir(from)? {
+                let e = e?;
+                all(&e.path(), &to.join(e.file_name()))?;
+            }
+            return Ok(());
+        }
+        std::fs::copy(from, to).map(|_| ())
+    }
+    all(from, to).is_ok()
+}
 
 /// Copies an app whole, links and permissions included.
+#[cfg(not(windows))]
 fn copy(from: &Path, to: &Path) -> bool {
     let mut c = if cfg!(target_os = "macos") { Command::new("/usr/bin/ditto") } else { Command::new("cp") };
     if !cfg!(target_os = "macos") {
@@ -230,15 +250,64 @@ pub fn running_app() -> Option<PathBuf> {
 
 #[cfg(not(test))]
 fn app_around_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe = crate::system::canonical(std::env::current_exe().ok()?).ok()?;
     // Outside macOS: the folder the download holds, wherever it was put. (Installed by the
     // system's own packages there's none: they bring the updates.)
     let is_app = |p: &Path| if cfg!(target_os = "macos") { p.extension().is_some_and(|e| e == "app") } else { p.file_name().is_some_and(|n| n == FOLDER) && p.join("VERSION").is_file() };
     exe.ancestors().find(|p| is_app(p)).map(Path::to_path_buf)
 }
 
+/// Puts what is in `new` in `app`. Windows lets a running program be renamed, not replaced, and
+/// not the folder it is in: each piece is copied beside the old one, then swapped in by renaming.
+/// What fails is put back as it was.
+#[cfg(windows)]
+pub fn replace(app: &Path, new: &Path) -> Result<(), String> {
+    let beside = |name: &std::ffi::OsStr, what: &str| app.join(format!(".{}.{what}", name.to_string_lossy()));
+    let gone = |p: &Path| if p.is_dir() { std::fs::remove_dir_all(p).ok() } else { std::fs::remove_file(p).ok() };
+    clean(app);
+    let names: Vec<std::ffi::OsString> = std::fs::read_dir(new).map_err(|e| format!("Couldn't read the update: {e}"))?.flatten().map(|e| e.file_name()).collect();
+    if !names.iter().all(|n| copy(&new.join(n), &beside(n, "new"))) {
+        names.iter().for_each(|n| {
+            gone(&beside(n, "new"));
+        });
+        return Err(format!("Couldn't write in {}: install the update from its page instead", app.display()));
+    }
+    for (i, n) in names.iter().enumerate() {
+        let (now, old) = (app.join(n), beside(n, "old"));
+        let moved = !now.exists() || std::fs::rename(&now, &old).is_ok();
+        if moved && std::fs::rename(beside(n, "new"), &now).is_ok() {
+            continue;
+        }
+        let e = std::io::Error::last_os_error();
+        for n in &names[..=i] {
+            if beside(n, "old").exists() {
+                gone(&app.join(n));
+                std::fs::rename(beside(n, "old"), app.join(n)).ok();
+            }
+        }
+        names.iter().for_each(|n| {
+            gone(&beside(n, "new"));
+        });
+        return Err(format!("Couldn't replace the app: {e}"));
+    }
+    clean(app);
+    Ok(())
+}
+
+/// Deletes what an update left beside the app (the program it replaced was still running).
+#[cfg(windows)]
+pub fn clean(app: &Path) {
+    for e in std::fs::read_dir(app).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name.ends_with(".old") {
+            if e.path().is_dir() { std::fs::remove_dir_all(e.path()).ok() } else { std::fs::remove_file(e.path()).ok() };
+        }
+    }
+}
+
 /// Puts `new` where `app` is: copied beside it first, then swapped in by renaming, so a failure
 /// leaves the app as it was.
+#[cfg(not(windows))]
 pub fn replace(app: &Path, new: &Path) -> Result<(), String> {
     let parent = app.parent().ok_or("The app has no folder")?;
     let name = app.file_name().ok_or("The app has no name")?.to_string_lossy().to_string();
@@ -263,6 +332,15 @@ pub fn replace(app: &Path, new: &Path) -> Result<(), String> {
 }
 
 /// Opens `app` again once this process has quit.
+#[cfg(windows)]
+pub fn reopen_after_quit(app: &Path) {
+    let program = app.join(PROGRAM).to_string_lossy().replace('\'', "''");
+    let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process -FilePath '{program}'", std::process::id());
+    crate::system::command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).spawn().ok();
+}
+
+/// Opens `app` again once this process has quit.
+#[cfg(not(windows))]
 pub fn reopen_after_quit(app: &Path) {
     let start = if cfg!(target_os = "macos") { "/usr/bin/open \"$0\"".to_string() } else { format!("exec \"$0/{PROGRAM}\"") };
     let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; {start}", std::process::id());
@@ -336,7 +414,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oskl-untar-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let app = dir.join("src/oskl-code");
-        std::fs::create_dir_all(app.join("bin")).unwrap();
+        std::fs::create_dir_all(app.join(PROGRAM).parent().unwrap()).unwrap();
         std::fs::write(app.join(PROGRAM), "").unwrap();
         std::fs::write(app.join("VERSION"), "1.0.1\n").unwrap();
         let tar = dir.join("a.tar.gz");

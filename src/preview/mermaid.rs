@@ -75,7 +75,7 @@ pub(crate) fn mermaid_svg(src: &str) -> Option<String> {
 }
 
 const FONT: &str = if cfg!(target_os = "macos") { "Helvetica, Arial, sans-serif" } else { "DejaVu Sans" };
-const EMOJI: &str = if cfg!(target_os = "macos") { "Apple Color Emoji" } else { "Noto Color Emoji" };
+const EMOJI: &str = if cfg!(target_os = "macos") { "Apple Color Emoji" } else if cfg!(windows) { "Segoe UI Emoji" } else { "Noto Color Emoji" };
 
 /// `src` laid out as Mermaid does and drawn as an SVG, its text as shapes.
 fn render(src: &str, config: serde_json::Value) -> Result<String, String> {

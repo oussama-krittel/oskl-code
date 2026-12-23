@@ -130,9 +130,34 @@ struct GfxPty {
     reader: term_gfx::Filter,
 }
 
+/// On Windows the PTY's own reader can't be taken out of it: this reads through it.
+#[cfg(windows)]
+impl std::io::Read for GfxPty {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use tty::EventedReadWrite as _;
+        use std::io::Write as _;
+        let Self { pty, reader } = self;
+        let read = reader.read_from(buf, |filter, chunk| {
+            let answers = filter.answers();
+            if !answers.is_empty() {
+                pty.writer().write_all(&answers)?;
+            }
+            pty.reader().read(chunk)
+        });
+        let answers = reader.answers();
+        if !answers.is_empty() {
+            pty.writer().write_all(&answers)?;
+        }
+        read
+    }
+}
+
 impl tty::EventedReadWrite for GfxPty {
+    #[cfg(unix)]
     type Reader = term_gfx::Filter;
-    type Writer = std::fs::File;
+    #[cfg(windows)]
+    type Reader = Self;
+    type Writer = <tty::Pty as tty::EventedReadWrite>::Writer;
 
     unsafe fn register(&mut self, poll: &Arc<polling::Poller>, interest: polling::Event, mode: polling::PollMode) -> std::io::Result<()> {
         unsafe { self.pty.register(poll, interest, mode) }
@@ -146,11 +171,17 @@ impl tty::EventedReadWrite for GfxPty {
         self.pty.deregister(poll)
     }
 
+    #[cfg(unix)]
     fn reader(&mut self) -> &mut term_gfx::Filter {
         &mut self.reader
     }
 
-    fn writer(&mut self) -> &mut std::fs::File {
+    #[cfg(windows)]
+    fn reader(&mut self) -> &mut Self {
+        self
+    }
+
+    fn writer(&mut self) -> &mut Self::Writer {
         self.pty.writer()
     }
 }
@@ -176,16 +207,31 @@ pub fn start(cwd: &std::path::Path) -> anyhow::Result<Started> {
     let config = Config { scrolling_history: 10_000, kitty_keyboard: true, ..Default::default() };
     let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
     let options = tty::Options {
+        #[cfg(unix)]
         shell: None,
+        #[cfg(windows)]
+        shell: Some({
+            let (program, args) = crate::system::windows::shell();
+            tty::Shell::new(program, args)
+        }),
+        #[cfg(windows)]
+        escape_args: true,
         working_directory: Some(cwd.to_path_buf()),
         drain_on_exit: false,
         env: [("TERM_PROGRAM".to_string(), "oskl".to_string())].into_iter().collect(),
     };
     let window_size = WindowSize { num_lines: size.rows as u16, num_cols: size.cols as u16, cell_width: 8, cell_height: 16 };
     let pty = tty::new(&options, window_size, 0)?;
+    #[cfg(unix)]
     let pid = pty.child().id();
+    #[cfg(windows)]
+    let pid = pty.child_watcher().pid().map_or(0, |p| p.get());
     let gfx = Arc::new(std::sync::Mutex::new(term_gfx::Shared::default()));
-    let reader = term_gfx::Filter::new(pty.file().try_clone()?, gfx.clone());
+    #[cfg(unix)]
+    let answers = pty.file().try_clone()?;
+    #[cfg(windows)]
+    let answers = Vec::new();
+    let reader = term_gfx::Filter::new(answers, gfx.clone());
     let event_loop = EventLoop::new(term.clone(), listener, GfxPty { pty, reader }, false, false)?;
     let sender = event_loop.channel();
     let _io = event_loop.spawn();
@@ -227,6 +273,9 @@ impl TerminalView {
                 }
             }
         });
+        #[cfg(windows)]
+        let shell = String::from("powershell");
+        #[cfg(not(windows))]
         let shell = std::env::var("SHELL").unwrap_or_else(|_| if cfg!(target_os = "macos") { "zsh" } else { crate::system::SHELL }.into());
         let title = shell.rsplit('/').next().unwrap_or("shell").to_string();
         Self {
@@ -602,7 +651,7 @@ impl TerminalView {
                     cx.emit(Request::OpenFile { path, line: Some(line), preview: false });
                 }
                 Some(Link::Commit(sha)) => {
-                    let known = std::process::Command::new(crate::git::program()).arg("-C").arg(&self.cwd).args(["cat-file", "-e", &format!("{sha}^{{commit}}")]).status().is_ok_and(|s| s.success());
+                    let known = crate::system::command(crate::git::program()).arg("-C").arg(&self.cwd).args(["cat-file", "-e", &format!("{sha}^{{commit}}")]).status().is_ok_and(|s| s.success());
                     if known {
                         cx.emit(Request::OpenCommit(sha));
                     }
@@ -1013,7 +1062,7 @@ fn legacy_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
 /// then the system's symbols and emoji, and any Nerd Font installed.
 fn fallback_fonts() -> Vec<String> {
     let mut fonts = vec![theme::ICON_FONT.to_string()];
-    fonts.extend((if cfg!(target_os = "macos") { ["Apple Color Emoji", "Apple Symbols", "Menlo"] } else { ["Noto Color Emoji", "DejaVu Sans Mono", "DejaVu Sans"] }).into_iter().filter(|f| theme::is_installed(f)).map(String::from));
+    fonts.extend((if cfg!(target_os = "macos") { ["Apple Color Emoji", "Apple Symbols", "Menlo"] } else if cfg!(windows) { ["Segoe UI Emoji", "DejaVu Sans Mono", "Segoe UI Symbol"] } else { ["Noto Color Emoji", "DejaVu Sans Mono", "DejaVu Sans"] }).into_iter().filter(|f| theme::is_installed(f)).map(String::from));
     fonts.extend(theme::installed_like("Nerd Font").into_iter().filter(|f| f.contains("Mono")).take(2));
     fonts
 }

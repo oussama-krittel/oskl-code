@@ -46,7 +46,15 @@ fn buttons(window: &Window) -> impl IntoElement {
         .gap(px(2.))
         .child(button("window-close", "close", |window, cx| close(window, cx)))
         .when(can.minimize, |d| d.child(button("window-minimize", "minus", |window, _| window.minimize_window())))
-        .when(can.maximize, |d| d.child(button("window-maximize", "maximize", |window, _| window.zoom_window())))
+        .when(can.maximize, |d| d.child(button("window-maximize", "maximize", |window, _| zoom(window))))
+}
+
+/// Fills the screen, or goes back to the size before (GPUI's own only fills it, on Windows).
+pub fn zoom(window: &mut Window) {
+    #[cfg(windows)]
+    crate::system::windows::maximize_or_restore(window);
+    #[cfg(not(windows))]
+    window.zoom_window();
 }
 
 /// Closing the last window quits, as is usual outside macOS: the open projects are noted first,

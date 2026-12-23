@@ -300,7 +300,7 @@ pub fn is_sqlite_file(path: &std::path::Path) -> bool {
 
 /// The id of the saved connection to a SQLite file: the one this project shows, or a new one named after the file.
 pub fn connection_for_sqlite_file(path: &std::path::Path, project: Option<PathBuf>) -> Result<String, String> {
-    let same = |a: &std::path::Path, b: &std::path::Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
+    let same = |a: &std::path::Path, b: &std::path::Path| a == b || matches!((crate::system::canonical(&a), crate::system::canonical(&b)), (Ok(x), Ok(y)) if x == y);
     if let Some(c) = load().into_iter().find(|c| c.kind == Kind::Sqlite && !c.use_url && (c.project.is_none() || c.project == project) && same(std::path::Path::new(&c.database), path)) {
         return Ok(c.id);
     }
@@ -377,8 +377,11 @@ fn set_secret(id: &str, secret: &str) -> Result<(), String> {
 
 /// The desktop's password store (GNOME Keyring, KWallet, KeePassXC…), through the Secret
 /// Service they all speak: passwords are encrypted on their way to it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[path = "keychain_other.rs"]
+pub(crate) mod keychain;
+#[cfg(windows)]
+#[path = "keychain_windows.rs"]
 pub(crate) mod keychain;
 
 /// The `security` tool. Secrets are stored hex-encoded (always plain ASCII, nothing to

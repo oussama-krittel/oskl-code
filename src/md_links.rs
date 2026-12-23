@@ -123,7 +123,7 @@ fn links_to(text: &str, dir: &Path, target: &Path, notes: &[PathBuf], wiki: &Reg
         pick(notes, dir, name).is_some_and(|p| p == target)
     }) || rel.captures_iter(text).any(|c| {
         let url = c[1].split('#').next().unwrap_or("");
-        !url.contains("://") && dir.join(url.replace("%20", " ")).canonicalize().ok().is_some_and(|p| Some(p) == target.canonicalize().ok())
+        !url.contains("://") && crate::system::canonical(dir.join(url.replace("%20", " "))).ok().is_some_and(|p| Some(p) == crate::system::canonical(&target).ok())
     })
 }
 

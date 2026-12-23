@@ -51,7 +51,7 @@ pub fn lint_file(root: &Path, file: &Path) -> Option<Result<(String, Vec<Diag>),
             return Some(Err(failure("eslint", &err, &out)));
         }
         let _ = ok;
-        let key = file.canonicalize().unwrap_or(file.to_path_buf());
+        let key = crate::system::canonical(&file).unwrap_or(file.to_path_buf());
         let mut map = parse_eslint(&out);
         let diags = map.remove(file).or_else(|| map.remove(&key)).unwrap_or_default();
         return Some(Ok(("eslint".into(), diags)));
@@ -62,7 +62,7 @@ pub fn lint_file(root: &Path, file: &Path) -> Option<Result<(String, Vec<Diag>),
         if !ok && map.is_empty() && !err.contains("Found") {
             return Some(Err(failure("biome", &err, &out)));
         }
-        let key = file.canonicalize().unwrap_or(file.to_path_buf());
+        let key = crate::system::canonical(&file).unwrap_or(file.to_path_buf());
         let diags = map.remove(file).or_else(|| map.remove(&key)).unwrap_or_default();
         return Some(Ok(("biome".into(), diags)));
     }
@@ -199,7 +199,7 @@ pub fn parse_github(out: &str, cwd: &Path) -> FileDiags {
 fn absolutize(cwd: &Path, file: &str) -> PathBuf {
     let p = Path::new(file.trim());
     let p = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
-    p.canonicalize().unwrap_or(p)
+    crate::system::canonical(&p).unwrap_or(p)
 }
 
 #[cfg(test)]
@@ -252,7 +252,7 @@ mod live {
     #[test]
     fn real_tools() {
         let Ok(dir) = std::env::var("OSKL_TS_PROJECT") else { return };
-        let root = std::path::PathBuf::from(dir).canonicalize().unwrap();
+        let root = crate::system::canonical(dir).unwrap();
         let file = root.join("src/app.ts");
         let ts = super::typecheck(&root, &file).expect("tsc ran").expect("tsc succeeded");
         let diags = &ts[&file];

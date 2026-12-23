@@ -1,3 +1,6 @@
+// No console window beside the app on Windows.
+#![cfg_attr(all(windows, not(test), not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 mod api_panel;
 mod api_view;
@@ -188,6 +191,7 @@ fn move_old_settings() {
 static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn main() {
+    system::name_home();
     move_old_settings();
     FIRST.store(workspace::welcome::first_launch(), std::sync::atomic::Ordering::Relaxed);
     tune_allocator();
@@ -197,7 +201,7 @@ fn main() {
     // project windows that were open last time (or the start screen).
     let launch: Option<(PathBuf, Option<PathBuf>)> = match args.as_slice() {
         [a, ..] if a.is_file() => {
-            let file = a.canonicalize().unwrap_or(a.clone());
+            let file = crate::system::canonical(&a).unwrap_or(a.clone());
             let dir = file.parent().map(PathBuf::from).unwrap_or_default();
             Some((git::repo_root(&dir).unwrap_or(dir), Some(file)))
         }
@@ -205,7 +209,7 @@ fn main() {
         [a] if a.is_dir() => Some((a.clone(), None)),
         _ => std::env::current_dir().ok().filter(|p| p != &PathBuf::from("/") && std::env::var_os("TERM").is_some()).map(|cwd| (cwd, None)),
     };
-    let launch = launch.map(|(root, file)| (root.canonicalize().unwrap_or(root), file.map(|f| f.canonicalize().unwrap_or(f))));
+    let launch = launch.map(|(root, file)| (crate::system::canonical(&root).unwrap_or(root), file.map(|f| crate::system::canonical(&f).unwrap_or(f))));
 
     // Resolve the login-shell PATH in the background so tools are found when launched from Finder.
     std::thread::spawn(tools::init_shell_path);
@@ -261,7 +265,7 @@ fn main() {
                 if let Ok(Ok(Some(paths))) = rx.await {
                     cx.update(|cx| {
                         for p in paths {
-                            open_window(p.canonicalize().unwrap_or(p), cx);
+                            open_window(crate::system::canonical(&p).unwrap_or(p), cx);
                         }
                     })
                 }
@@ -305,7 +309,7 @@ fn main() {
                             } else {
                                 (path, None)
                             };
-                            open_window_with(root.canonicalize().unwrap_or(root), file, cx);
+                            open_window_with(crate::system::canonical(&root).unwrap_or(root), file, cx);
                         }
                     }
                     cx.activate(true);

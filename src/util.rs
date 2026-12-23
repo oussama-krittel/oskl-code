@@ -107,10 +107,9 @@ pub fn sha_like(word: &str) -> bool {
 /// nothing of it.
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let part = path.with_extension("part");
     std::fs::remove_file(&part).ok();
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?.write_all(bytes)?;
+    crate::system::private(std::fs::OpenOptions::new().write(true).create_new(true)).open(&part)?.write_all(bytes)?;
     std::fs::rename(&part, path)
 }
 

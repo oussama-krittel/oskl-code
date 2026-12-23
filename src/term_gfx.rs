@@ -99,9 +99,16 @@ fn placeholders(id: u32, cols: u32, rows: u32, grid_cols: u32, next_line: bool) 
     s.into_bytes()
 }
 
+/// The terminal's own file; Windows has two pipes, held elsewhere: answers wait to be sent.
+#[cfg(unix)]
+type Answers = File;
+#[cfg(windows)]
+type Answers = Vec<u8>;
+
 /// Reads the program's output, decoding pictures and answering questions about them.
 pub struct Filter {
-    file: File,
+    /// Where answers go (and, on Unix, what is read).
+    file: Answers,
     shared: Arc<Mutex<Shared>>,
     /// Read and not looked at yet (an escape sequence cut by the end of a read waits here).
     input: Vec<u8>,
@@ -116,7 +123,7 @@ pub struct Filter {
 const LONG: usize = 4096;
 
 impl Filter {
-    pub fn new(file: File, shared: Arc<Mutex<Shared>>) -> Self {
+    pub fn new(file: Answers, shared: Arc<Mutex<Shared>>) -> Self {
         Self { file, shared, input: Vec::new(), output: Vec::new(), out_pos: 0, kitty_chunks: None }
     }
 
@@ -423,40 +430,66 @@ impl Filter {
     }
 }
 
-impl Read for Filter {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl Filter {
+    /// Fills `buf` with what is ready for the terminal, if anything is.
+    fn give(&mut self, buf: &mut [u8]) -> Option<usize> {
+        if self.out_pos >= self.output.len() {
+            return None;
+        }
+        let n = buf.len().min(self.output.len() - self.out_pos);
+        buf[..n].copy_from_slice(&self.output[self.out_pos..self.out_pos + n]);
+        self.out_pos += n;
+        if self.out_pos == self.output.len() {
+            self.output.clear();
+            self.out_pos = 0;
+        }
+        Some(n)
+    }
+
+    /// Looks at what the program wrote (nothing: it's gone). False when that was all.
+    fn take(&mut self, chunk: &[u8]) -> bool {
+        if chunk.is_empty() {
+            // What was held back goes as it is.
+            if self.input.is_empty() {
+                return false;
+            }
+            self.output.append(&mut self.input);
+            return true;
+        }
+        let waiting = self.input.len() > LONG && self.input.len() < MAX_SEQUENCE;
+        self.input.extend_from_slice(chunk);
+        // (An unfinished sequence gives nothing: more is read, or the loop is told to wait.)
+        if !waiting || chunk.iter().any(|b| matches!(b, 0x07 | b'\\')) {
+            self.process();
+        }
+        true
+    }
+
+    /// Reads through the filter from `source`.
+    pub fn read_from(&mut self, buf: &mut [u8], mut source: impl FnMut(&mut Self, &mut [u8]) -> io::Result<usize>) -> io::Result<usize> {
         loop {
-            if self.out_pos < self.output.len() {
-                let n = buf.len().min(self.output.len() - self.out_pos);
-                buf[..n].copy_from_slice(&self.output[self.out_pos..self.out_pos + n]);
-                self.out_pos += n;
-                if self.out_pos == self.output.len() {
-                    self.output.clear();
-                    self.out_pos = 0;
-                }
+            if let Some(n) = self.give(buf) {
                 return Ok(n);
             }
             let mut chunk = [0u8; 64 * 1024];
-            let n = self.file.read(&mut chunk)?;
-            if n == 0 {
-                // The program is gone: what was held back goes as it is.
-                if self.input.is_empty() {
-                    return Ok(0);
-                }
-                self.output.append(&mut self.input);
-                continue;
-            }
-            let waiting = self.input.len() > LONG && self.input.len() < MAX_SEQUENCE;
-            self.input.extend_from_slice(&chunk[..n]);
-            if waiting && !chunk[..n].iter().any(|b| matches!(b, 0x07 | b'\\')) {
-                continue;
-            }
-            self.process();
-            if self.output.is_empty() {
-                // All of it is an unfinished sequence: read more (or tell the loop to wait).
-                continue;
+            let n = source(self, &mut chunk)?;
+            if !self.take(&chunk[..n]) {
+                return Ok(0);
             }
         }
+    }
+
+    /// The answers to a program's questions, for its input.
+    #[cfg(windows)]
+    pub fn answers(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.file)
+    }
+}
+
+#[cfg(unix)]
+impl Read for Filter {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_from(buf, |f, chunk| f.file.read(chunk))
     }
 }
 
@@ -500,7 +533,7 @@ fn kitty_image(keys: &HashMap<char, String>, data: &[u8]) -> Result<image::RgbaI
             }
             let read = std::fs::read(&path).map_err(|e| e.to_string())?;
             let real = std::fs::canonicalize(&path).unwrap_or_default();
-            let temp = [std::env::temp_dir(), "/tmp".into()].iter().any(|d| d.canonicalize().is_ok_and(|d| real.starts_with(d)));
+            let temp = [std::env::temp_dir(), "/tmp".into()].iter().any(|d| crate::system::canonical(&d).is_ok_and(|d| real.starts_with(d)));
             if medium == "t" && temp && real.file_name().is_some_and(|n| n.to_string_lossy().contains("tty-graphics-protocol")) {
                 let _ = std::fs::remove_file(&path);
             }
@@ -682,7 +715,10 @@ mod tests {
 
     fn filter() -> (Filter, Arc<Mutex<Shared>>) {
         let shared = Arc::new(Mutex::new(Shared { cell_px: (10., 20.), grid: (80, 24), ..Default::default() }));
+        #[cfg(unix)]
         let file = File::open("/dev/null").unwrap();
+        #[cfg(windows)]
+        let file = Vec::new();
         (Filter::new(file, shared.clone()), shared)
     }
 
