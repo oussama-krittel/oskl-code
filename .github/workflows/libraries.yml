@@ -30,7 +30,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-15 }
+          # On an Intel Mac: the other kind is often all taken, and a job that gets none in 15 minutes fails.
+          - { target: aarch64-apple-darwin, os: macos-15-intel }
           - { target: x86_64-apple-darwin, os: macos-15 }
           # The oldest Ubuntu GitHub has: what is built there runs on newer systems too.
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
