@@ -86,6 +86,10 @@ fn front_matter(src: &str) -> (Vec<&str>, &str) {
     }
 }
 
+pub fn blank(src: &str) -> bool {
+    front_matter(src).1.trim().is_empty()
+}
+
 /// What the list shows of a note without opening it: bookmarked, to-dos done and all of them.
 pub fn glance(src: &str) -> (bool, usize, usize) {
     let (front, body) = front_matter(src);

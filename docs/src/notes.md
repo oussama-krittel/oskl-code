@@ -11,10 +11,11 @@ summary: To-dos, pages and simple diagrams beside your code, per project or for 
 ## Start one
 
 - **Today** (or `:today`) opens the page for the day. The arrows beside its date go to the day before and after.
+- **Calendar** shows a month at a time: a day with a dot has something written on it. Click a day to open its page, the arrows for another month, or **Calendar** itself to fold it away.
 - **+** (or `:note`) makes a new note: type its name, press Enter, write.
-- The folder button makes a folder. Drag notes into it; right-click for a new note in it, rename and delete (to the Trash).
+- The folder button makes a folder. What's new goes in the folder you've selected, or beside the note you've selected; click under the list to select nothing. Drag notes into it; right-click for a new note in it, rename and delete (to the Trash).
 
-The two tabs at the top choose whose notes you see: the **project's**, or **Everywhere** for the ones that follow you in every project. The box under them searches names and text.
+The tabs at the top choose whose notes you see: **Everywhere**, the ones that follow you in every project, or the **project's** own. The box under them searches names and text.
 
 ## Write
 
@@ -40,14 +41,14 @@ Everything has a button in the bar above the page, or type:
 
 ## Diagrams
 
-**Diagram** in the bar puts one on the page.
+**Diagram** in the bar puts one on the page. Click it for its tools; click away and only the drawing is left.
 
 - Click a shape to add it, and type what it says. A double click on an empty place adds one there.
 - **Tab** adds the next shape, joined with an arrow. Or pull an arrow from the dot on a shape's side: onto another shape to join them, onto nothing to make a new one there.
 - Arrows stay attached when shapes move. Double-click an arrow to write on it.
-- Drag over several to pick them, then move, colour, double (⌘D) or delete them together. The arrow keys nudge.
+- Drag a box around several to pick them: the ones wholly inside it get a frame. Then move, colour, double (⌘D) or delete them together. The arrow keys nudge.
 - ⌘C and ⌘V copy shapes, with their arrows, within a diagram and between notes. In other apps the same copy pastes as a picture.
-- The buttons at the top right of the diagram copy or save all of it as a picture.
+- The buttons at the right of the diagram's tools copy or save all of it as a picture.
 
 ## Where they're kept
 

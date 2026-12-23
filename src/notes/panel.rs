@@ -1,5 +1,5 @@
-//! The Notes sidebar: today's page, what's bookmarked, the days, and notes in folders; for the
-//! project or for everywhere, with a search over all their text.
+//! The Notes sidebar: today's page, a calendar of the days, what's bookmarked, and notes in
+//! folders; for everywhere or for a project, with a search over all their text.
 
 use super::{Entry, NoteEvent};
 use crate::editor::{Editor, EditorEvent, EditorMode};
@@ -7,6 +7,7 @@ use crate::request::Request;
 use crate::ui::{self, PopMenu, pop_danger, pop_item, px};
 use crate::{list_keys, theme};
 use gpui::prelude::*;
+use chrono::{Datelike, Months, NaiveDate};
 use gpui::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -24,14 +25,16 @@ enum Row {
 
 pub struct NotesPanel {
     focus: FocusHandle,
-    /// Each project folder's name and place; the notes for everywhere are always there too.
+    /// Each project folder's name and place; the notes for everywhere are always there, first.
     projects: Vec<(String, PathBuf)>,
-    /// The set shown: an index in `projects`, or past them all: everywhere.
+    /// The set shown: everywhere (0), or one of `projects` after it.
     shown: usize,
     entries: Vec<Entry>,
     search: Entity<Editor>,
     folded: HashSet<PathBuf>,
-    all_days: bool,
+    /// The calendar is open, on the month that has this day.
+    calendar: bool,
+    month: NaiveDate,
     /// The note in front.
     current: Option<PathBuf>,
     selected: Option<PathBuf>,
@@ -72,7 +75,8 @@ impl NotesPanel {
             entries: Vec::new(),
             search,
             folded: HashSet::new(),
-            all_days: false,
+            calendar: true,
+            month: super::today(),
             current: None,
             selected: None,
             renaming: None,
@@ -92,7 +96,7 @@ impl NotesPanel {
         if projects != self.projects || self.entries.is_empty() && self._load.is_none() {
             let home = self.home();
             self.projects = projects;
-            self.shown = self.projects.iter().position(|(_, p)| *p == home).unwrap_or(0);
+            self.shown = self.projects.iter().position(|(_, p)| *p == home).map_or(0, |i| i + 1);
             self.reload(cx);
         }
     }
@@ -102,10 +106,13 @@ impl NotesPanel {
             // Its set of notes is the one listed.
             if let Some(n) = &note {
                 let home = super::home_of(n);
-                let ix = self.projects.iter().position(|(_, p)| *p == home).or_else(|| (home == super::everywhere()).then_some(self.projects.len()));
+                let ix = self.projects.iter().position(|(_, p)| *p == home).map(|i| i + 1).or_else(|| (home == super::everywhere()).then_some(0));
                 if let Some(ix) = ix.filter(|ix| *ix != self.shown) {
                     self.shown = ix;
                     self.reload(cx);
+                }
+                if let Some(d) = super::day_of(n) {
+                    self.month = d;
                 }
                 self.selected = note.clone();
             }
@@ -116,7 +123,7 @@ impl NotesPanel {
 
     /// The folder of the notes shown.
     pub fn home(&self) -> PathBuf {
-        self.projects.get(self.shown).map_or_else(super::everywhere, |p| p.1.clone())
+        self.shown.checked_sub(1).and_then(|i| self.projects.get(i)).map_or_else(super::everywhere, |p| p.1.clone())
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -145,9 +152,23 @@ impl NotesPanel {
         self.open(&p, cx);
     }
 
+    /// Where a new note or folder goes: in the folder selected, beside the note selected, else at the top.
+    fn place(&self) -> PathBuf {
+        let home = self.home();
+        let dir = self.selected.as_ref().filter(|s| super::day_of(s).is_none()).and_then(|s| if s.is_dir() { Some(s.clone()) } else { s.parent().map(Path::to_path_buf) });
+        dir.filter(|d| d.starts_with(&home) && d.is_dir()).unwrap_or(home)
+    }
+
+    /// Unfolds what a new note or folder is in.
+    fn unfold(&mut self, dir: &Path) {
+        self.folded.retain(|f| !dir.starts_with(f));
+    }
+
     /// A new empty note in `dir`, opened with its title ready to type.
     pub fn new_note(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
-        let p = super::free(&dir.unwrap_or_else(|| self.home()), "Untitled", ".md");
+        let dir = dir.unwrap_or_else(|| self.place());
+        self.unfold(&dir);
+        let p = super::free(&dir, "Untitled", ".md");
         match super::write(&p, "\n") {
             Ok(()) => {
                 self.open(&p, cx);
@@ -158,11 +179,14 @@ impl NotesPanel {
     }
 
     fn new_folder(&mut self, dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let p = super::free(&dir.unwrap_or_else(|| self.home()), "New folder", "");
+        let dir = dir.unwrap_or_else(|| self.place());
+        self.unfold(&dir);
+        let p = super::free(&dir, "New folder", "");
         if let Err(e) = std::fs::create_dir_all(&p) {
             return self.say(NoteEvent::Say(format!("Couldn't make the folder: {e}"), true), cx);
         }
         self.entries = super::list(&self.home(), "");
+        self.selected = Some(p.clone());
         self.rename(p, window, cx);
     }
 
@@ -202,6 +226,9 @@ impl NotesPanel {
     fn move_to(&mut self, from: &Path, to: PathBuf, cx: &mut Context<Self>) {
         if from == to || to.starts_with(from) {
             return;
+        }
+        if let Some(rest) = self.selected.as_ref().and_then(|s| s.strip_prefix(from).ok()) {
+            self.selected = Some(if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) });
         }
         // What's typed in it a moment ago is on disk before it moves.
         self.say(NoteEvent::Moved { from: from.to_path_buf(), to }, cx);
@@ -268,13 +295,6 @@ impl NotesPanel {
             out.push(Row::Title("Bookmarks"));
             out.extend(marked.into_iter().map(|e| item(e, 0, super::day_of(&e.path).is_some())));
         }
-        let mut days: Vec<&Entry> = self.entries.iter().filter(|e| super::day_of(&e.path).is_some()).collect();
-        days.sort_by(|a, b| b.path.cmp(&a.path));
-        if !days.is_empty() {
-            out.push(Row::Title("Days"));
-            let n = if self.all_days { days.len() } else { 5 };
-            out.extend(days.into_iter().take(n).map(|e| item(e, 0, true)));
-        }
         let days = self.home().join(super::DAYS);
         let rest: Vec<&Entry> = self.entries.iter().filter(|e| !e.path.starts_with(&days)).collect();
         if !rest.is_empty() {
@@ -305,6 +325,142 @@ impl NotesPanel {
         }
     }
 
+    /// Today's page, and the calendar: a dot under each day with something written on it.
+    fn render_days(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (home, today) = (self.home(), super::today());
+        let front = self.current.as_deref().filter(|c| super::home_of(c) == home).and_then(super::day_of);
+        let line = |id: &'static str, icon: &str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(26.))
+                .mx(px(6.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme::selected_focused()).text_color(theme::fg_bright()))
+                .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
+                .child(ui::small_icon(icon, if on { theme::accent_text() } else { theme::fg_muted() }))
+                .child(div().flex_1().child(label))
+        };
+        let first = self.month.with_day(1).unwrap_or(self.month);
+        let next = first.checked_add_months(Months::new(1)).unwrap_or(first);
+        let turn = |id: &'static str, icon: &str, tip: &'static str, to: Option<NaiveDate>, cx: &mut Context<Self>| {
+            ui::icon_button(id, icon).debug_selector(move || id.into()).tooltip(ui::tooltip(tip)).on_click(cx.listener(move |p, _, _, cx| {
+                p.month = to.unwrap_or(p.month);
+                cx.notify();
+            }))
+        };
+        let cell = || div().flex_1().min_w_0().flex().flex_col().items_center().justify_center();
+        let day = |d: NaiveDate, cx: &mut Context<Self>| {
+            let path = super::day(&home, d);
+            let e = self.entries.iter().find(|e| e.path == path && !e.blank).cloned();
+            let (now, shown) = (d == today, front == Some(d));
+            let sel = d.format("%Y-%m-%d").to_string();
+            let written = e.is_some();
+            let tip = match &e {
+                Some(e) if e.todos > 0 => format!("{}: {} of {} done", super::day_label(d, true), e.done, e.todos),
+                Some(_) => format!("{}: has notes", super::day_label(d, true)),
+                None => format!("{}: nothing yet", super::day_label(d, true)),
+            };
+            let ink = if now { theme::on(theme::accent()) } else { theme::accent() };
+            cell().h(px(30.)).child(
+                div()
+                    .id(SharedString::from(format!("notes-day-{sel}")))
+                    .debug_selector(move || format!("notes-day-{sel}{}", if written { "-written" } else { "" }))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if shown { theme::accent() } else { transparent_black() })
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(if written { theme::fg_bright() } else { theme::fg_muted() })
+                    .when(written, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .map(|d| if now { d.bg(theme::accent()).text_color(ink) } else { d.hover(|s| s.bg(theme::hover())) })
+                    .tooltip(ui::tooltip_text(tip))
+                    .child(d.day().to_string())
+                    .when(written, |d| d.child(div().absolute().bottom(px(2.)).left_0().right_0().flex().justify_center().child(div().size(px(4.)).rounded_full().bg(ink))))
+                    .on_click(cx.listener(move |p, _, w, cx| {
+                        w.focus(&p.focus, cx);
+                        p.open(&path, cx);
+                    }))
+                    .when_some(e, |d, e| {
+                        d.on_mouse_down(MouseButton::Right, cx.listener(move |p, ev: &MouseDownEvent, _, cx| {
+                            p.open_menu(Some(e.clone()), ev.position, cx);
+                            cx.stop_propagation();
+                        }))
+                    }),
+            )
+        };
+        let calendar = self.calendar.then(|| {
+            // Weeks from Monday; the places before the 1st and after the last are empty.
+            let before = first.weekday().num_days_from_monday() as usize;
+            let days = (next - first).num_days() as usize;
+            let weeks: Vec<Div> = (0..(before + days).div_ceil(7))
+                .map(|w| div().flex().children((0..7).map(|c| match (w * 7 + c).checked_sub(before).filter(|n| *n < days) {
+                    Some(n) => day(first + chrono::Duration::days(n as i64), cx),
+                    None => cell().h(px(30.)),
+                })))
+                .collect();
+            div()
+                .debug_selector(|| "notes-month".into())
+                .flex()
+                .flex_col()
+                .flex_none()
+                .mx(px(12.))
+                .mt(px(4.))
+                .mb(px(6.))
+                .p(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme::border())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .mb(px(2.))
+                        .child(turn("notes-month-back", "chevron-left", "The month before", first.checked_sub_months(Months::new(1)), cx))
+                        .child(
+                            div()
+                                .id("notes-month-now")
+                                .flex_1()
+                                .text_center()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::fg_bright())
+                                .cursor_pointer()
+                                .tooltip(ui::tooltip("Back to this month"))
+                                .on_click(cx.listener(|p, _, _, cx| {
+                                    p.month = super::today();
+                                    cx.notify();
+                                }))
+                                .child(first.format("%B %Y").to_string()),
+                        )
+                        .child(turn("notes-month-next", "chevron-right", "The month after", Some(next), cx)),
+                )
+                .child(div().flex().children(["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|n| cell().h(px(20.)).text_size(px(10.)).text_color(theme::fg_muted()).child(n))))
+                .children(weeks)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(1.))
+            .child(line("notes-today", "note", "Today", front == Some(today)).tooltip(ui::tooltip("Today's page (:today)")).on_click(cx.listener(|p, _, _, cx| p.open_today(cx))))
+            .child(line("notes-calendar", "calendar", "Calendar", false).child(ui::small_icon(if self.calendar { "chevron-down" } else { "chevron-right" }, theme::fg_muted())).on_click(cx.listener(|p, _, _, cx| {
+                p.calendar = !p.calendar;
+                cx.notify();
+            })))
+            .children(calendar)
+    }
+
     fn render_item(&self, ix: usize, e: Entry, depth: usize, day: bool, cx: &mut Context<Self>) -> AnyElement {
         let (current, selected) = (self.current.as_ref() == Some(&e.path), self.selected.as_ref() == Some(&e.path));
         let label = match super::day_of(&e.path) {
@@ -330,8 +486,8 @@ impl NotesPanel {
             .pr(px(6.))
             .rounded(px(5.))
             .cursor_pointer()
-            .when(current || selected, |d| d.bg(if current { theme::selected_focused() } else { theme::hover() }))
-            .when(!current, |d| d.hover(|s| s.bg(theme::hover())))
+            .when(current || selected, |d| d.bg(if selected { theme::selected_focused() } else { theme::hover() }))
+            .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
             .child(ui::small_icon(if e.folder && open { "folder-open" } else { icon }, if current { theme::accent_text() } else { theme::fg_muted() }))
             .child(match input {
                 Some(ed) => div().flex_1().min_w_0().h(px(20.)).px(px(4.)).rounded(px(3.)).border_1().border_color(theme::focus_border()).bg(theme::bg_input()).child(ed).into_any_element(),
@@ -378,7 +534,6 @@ impl Render for NotesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.search.read(cx).text().trim().is_empty();
         let rows = self.rows(searching);
-        let days = self.entries.iter().filter(|e| super::day_of(&e.path).is_some()).count();
         let mut list: Vec<AnyElement> = Vec::new();
         for (ix, r) in rows.into_iter().enumerate() {
             list.push(match r {
@@ -393,18 +548,12 @@ impl Render for NotesPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::fg_muted())
                     .child(div().flex_1().child(t))
-                    .when(t == "Days" && days > 5, |d| {
-                        d.child(ui::link("notes-all-days", if self.all_days { "Fewer" } else { "All" }).font_weight(FontWeight::NORMAL).on_click(cx.listener(|p, _, _, cx| {
-                            p.all_days = !p.all_days;
-                            cx.notify();
-                        })))
-                    })
                     .into_any_element(),
                 Row::Item { e, depth, day } => self.render_item(ix, e, depth, day, cx),
             });
         }
         let nothing = list.is_empty();
-        let tabs: Vec<(usize, String)> = self.projects.iter().map(|p| p.0.clone()).chain(["Everywhere".to_string()]).enumerate().collect();
+        let tabs: Vec<(usize, String)> = ["Everywhere".to_string()].into_iter().chain(self.projects.iter().map(|p| p.0.clone())).enumerate().collect();
         let menu = self.menu.as_ref().map(|m| ui::pop_menu(m, |p| &mut p.menu, window, cx));
         let typing = self.renaming.is_some() || self.search.read(cx).focus_handle(cx).contains_focused(window, cx);
         div()
@@ -443,7 +592,7 @@ impl Render for NotesPanel {
                     .child(ui::icon_button("notes-new", "plus").debug_selector(|| "notes-new".into()).tooltip(ui::tooltip("New note")).on_click(cx.listener(|p, _, _, cx| p.new_note(None, cx)))),
             )
             .child(div().flex().flex_none().flex_wrap().mx(px(12.)).mb(px(6.)).p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(theme::hover()).children(tabs.into_iter().map(|(i, label)| {
-                let on = i == self.shown.min(self.projects.len());
+                let on = i == self.shown;
                 div()
                     .id(("notes-of", i))
                     .debug_selector(move || format!("notes-of-{i}"))
@@ -465,16 +614,8 @@ impl Render for NotesPanel {
                         p.reload(cx);
                     }))
             })))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(6.))
-                    .mx(px(12.))
-                    .mb(px(4.))
-                    .child(ui::field(self.search.clone(), self.search.read(cx).focus_handle(cx).contains_focused(window, cx)).flex_1())
-                    .child(ui::button("notes-today", "Today", Some("calendar"), ui::Btn::Secondary).debug_selector(|| "notes-today".into()).px(px(8.)).tooltip(ui::tooltip("Today's page (:today)")).on_click(cx.listener(|p, _, _, cx| p.open_today(cx)))),
-            )
+            .child(div().flex().flex_none().mx(px(12.)).mb(px(6.)).child(ui::field(self.search.clone(), self.search.read(cx).focus_handle(cx).contains_focused(window, cx)).flex_1()))
+            .when(!searching, |d| d.child(self.render_days(cx)))
             .child(match nothing {
                 true if searching => ui::empty_state("search", "Nothing found", "No note has these words.").into_any_element(),
                 true => ui::empty_state("note", "No notes yet", "Start with today's page, or + for a note of its own.").into_any_element(),
@@ -495,6 +636,12 @@ impl Render for NotesPanel {
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(|p, ev: &MouseDownEvent, _, cx| p.open_menu(None, ev.position, cx)))
                     .children(list)
+                    // Clicked under them: nothing is selected, so what's new goes at the top.
+                    .child(div().id("notes-under").debug_selector(|| "notes-under".into()).flex_1().min_h(px(24.)).on_click(cx.listener(|p, _, w, cx| {
+                        w.focus(&p.focus, cx);
+                        p.selected = None;
+                        cx.notify();
+                    })))
                     .into_any_element(),
             })
             .children(menu)

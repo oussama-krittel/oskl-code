@@ -127,6 +127,8 @@ pub struct NotePage {
     /// Where each diagram is drawn, and how much smaller.
     pub(super) boards: Rc<RefCell<HashMap<usize, (Bounds<Pixels>, f32)>>>,
     pub(super) drag: Option<Drag>,
+    /// The page has the keyboard: a diagram's tools go when it doesn't.
+    pub(super) focused: bool,
     /// The pointer over a diagram: the shape under it.
     pub(super) over: Option<(usize, Option<u32>)>,
     /// The next shape's color.
@@ -220,6 +222,7 @@ impl NotePage {
             head: Pos::default(),
             shape: None,
             picked: None,
+            focused: false,
             look: None,
             goal: None,
             marked: None,
@@ -1973,6 +1976,7 @@ impl Render for NotePage {
         if self._names.is_none() {
             self.read_names(cx);
         }
+        self.focused = self.focus.is_focused(window);
         // Where last time's texts were is enough for the lists drawn at the cursor.
         let pick = self.render_pick(cx);
         let link_box = self.link_box.as_ref().and_then(|(input, r, _)| {

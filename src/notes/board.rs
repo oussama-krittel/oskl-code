@@ -271,6 +271,12 @@ impl Board {
         })
     }
 
+    /// The shapes wholly inside a box drawn from `p` to `q`: one it only touches isn't meant.
+    pub fn inside(&self, p: (f32, f32), q: (f32, f32)) -> Vec<u32> {
+        let (l, r, t, b) = (p.0.min(q.0), p.0.max(q.0), p.1.min(q.1), p.1.max(q.1));
+        self.shapes.iter().filter(|s| s.x >= l && s.x + s.w <= r && s.y >= t && s.y + s.h <= b).map(|s| s.id).collect()
+    }
+
     /// Those shapes and the arrows between them, on their own.
     pub fn part(&self, ids: &[u32]) -> Board {
         let mut b = Board { h: MIN_H, shapes: self.shapes.iter().filter(|s| ids.contains(&s.id)).cloned().collect(), arrows: self.arrows.clone() };

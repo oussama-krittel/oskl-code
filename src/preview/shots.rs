@@ -2,7 +2,7 @@
 //! `OSKL_SHOTS="file|picture.png|width|height|page"` (one per line), then run this test.
 
 use super::PreviewView;
-use gpui::{AppContext, px, size};
+use gpui::{AppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px, size};
 
 #[test]
 fn draw_previews_to_pictures() {
@@ -45,6 +45,18 @@ fn draw_previews_to_pictures() {
                         crate::notes::write(&crate::notes::day(&home, crate::notes::today()), "- [x] a\n- [ ] b\n- [ ] c\n").unwrap();
                         crate::notes::write(&to, &std::fs::read_to_string(note).unwrap()).unwrap();
                         ws.update(cx, |ws, cx| ws.show_note(to, window, cx));
+                    } else if let Some(d) = commands.get(step).and_then(|c| c.strip_prefix("drag=")) {
+                        // `drag=x,y,x,y`, or `drag=x,y` for a click.
+                        let n: Vec<f32> = d.split(',').filter_map(|v| v.parse().ok()).collect();
+                        let (from, to) = (point(px(n[0]), px(n[1])), point(px(n[n.len() - 2]), px(n[n.len() - 1])));
+                        let button = MouseButton::Left;
+                        let go = |to, pressed| PlatformInput::MouseMove(MouseMoveEvent { position: to, pressed_button: pressed, modifiers: Default::default() });
+                        let down = PlatformInput::MouseDown(MouseDownEvent { button, position: from, modifiers: Default::default(), click_count: 1, first_mouse: false });
+                        let up = PlatformInput::MouseUp(MouseUpEvent { button, position: to, modifiers: Default::default(), click_count: 1 });
+                        for e in [go(from, None), down, go(from + (to - from) * 0.5, Some(button)), go(to, Some(button)), up] {
+                            window.dispatch_event(e, cx);
+                            window.draw(cx).clear(cx);
+                        }
                     } else if let Some(t) = commands.get(step).and_then(|c| c.strip_prefix("theme=")) {
                         crate::theme::set(crate::theme::Theme::from_id(t));
                     } else if let Some(l) = commands.get(step).and_then(|c| c.strip_prefix("layout=")) {

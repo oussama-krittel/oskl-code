@@ -272,8 +272,8 @@ impl NotePage {
         // The corner of the picked one.
         if let Some((_, id)) = self.one_shape().filter(|o| o.0 == b)
             && let Some(s) = self.board(b).and_then(|bd| bd.shape(id))
-            && (s.x + s.w - x).abs() < 8.
-            && (s.y + s.h - y).abs() < 8.
+            && (s.x + s.w + 3. - x).abs() < 9.
+            && (s.y + s.h + 3. - y).abs() < 9.
         {
             let start = (s.w, s.h);
             self.end_shape(cx);
@@ -348,8 +348,7 @@ impl NotePage {
             }
             Drag::Area { b, from, at } => {
                 *at = self.on_board(*b, p);
-                let (l, r, t, m) = (from.0.min(at.0), from.0.max(at.0), from.1.min(at.1), from.1.max(at.1));
-                let ids = self.board(*b).map(|bd| bd.shapes.iter().filter(|s| s.x < r && s.x + s.w > l && s.y < m && s.y + s.h > t).map(|s| s.id).collect()).unwrap_or_default();
+                let ids = self.board(*b).map(|bd| bd.inside(*from, *at)).unwrap_or_default();
                 self.picked = Some((*b, ids));
             }
             Drag::Height { b, from, start, moved } => {
@@ -401,6 +400,37 @@ impl NotePage {
     }
 
     // ------------------------------------------------------------ drawing
+
+    /// Around a picked shape: a frame in the theme's color, a little off it, with its corners marked.
+    fn frame(s: &Shape, k: f32) -> AnyElement {
+        const OFF: f32 = 5.;
+        const DOT: f32 = 7.;
+        let id = s.id;
+        let corner = |right: bool, bottom: bool| {
+            div()
+                .absolute()
+                .map(|d| if right { d.right(gpui::px(-DOT / 2. - 0.75)) } else { d.left(gpui::px(-DOT / 2. - 0.75)) })
+                .map(|d| if bottom { d.bottom(gpui::px(-DOT / 2. - 0.75)) } else { d.top(gpui::px(-DOT / 2. - 0.75)) })
+                .size(gpui::px(DOT))
+                .rounded(gpui::px(2.))
+                .bg(theme::bg_editor())
+                .border(gpui::px(1.5))
+                .border_color(theme::accent())
+        };
+        div()
+            .debug_selector(move || format!("note-picked-{id}"))
+            .absolute()
+            .left(gpui::px(s.x * k - OFF))
+            .top(gpui::px(s.y * k - OFF))
+            .w(gpui::px(s.w * k + OFF * 2.))
+            .h(gpui::px(s.h * k + OFF * 2.))
+            .rounded(gpui::px(3.))
+            .border(gpui::px(1.5))
+            .border_color(theme::accent())
+            .bg(theme::accent().opacity(0.07))
+            .children([(false, false), (true, false), (false, true), (true, true)].map(|(r, b)| corner(r, b)))
+            .into_any_element()
+    }
 
     fn paint_form(s: &Shape, k: f32, picked: bool) -> impl IntoElement + use<> {
         let line = board::color(s.color, dark());
@@ -454,7 +484,7 @@ impl NotePage {
 
     fn render_shape(&self, b: usize, s: &Shape, k: f32) -> AnyElement {
         let writing = self.shape == Some(s.id) && self.head.b == b;
-        let picked = writing || self.picked.as_ref().is_some_and(|p| p.0 == b && p.1.contains(&s.id));
+        let picked = writing || self.focused && self.picked.as_ref().is_some_and(|p| p.0 == b && p.1.contains(&s.id));
         let target = matches!(self.drag, Some(Drag::Arrow { b: on, .. }) if on == b) && self.over == Some((b, Some(s.id)));
         let line = board::color(s.color, dark());
         let id = s.id;
@@ -493,23 +523,34 @@ impl NotePage {
     }
 
     pub(super) fn render_board(&self, ix: usize, x: &Board, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.picked.as_ref().is_some_and(|p| p.0 == ix) || self.shape.is_some() && self.head.b == ix;
-        let ids: Vec<u32> = self.picked.clone().filter(|p| p.0 == ix).map(|p| p.1).or(self.shape.filter(|_| self.head.b == ix).map(|s| vec![s])).unwrap_or_default();
+        // Clicked away from, it's only its drawing: the tools and what's picked show while it's in use.
+        let active = self.focused && (self.picked.as_ref().is_some_and(|p| p.0 == ix) || self.shape.is_some() && self.head.b == ix);
+        let ids: Vec<u32> = self.picked.clone().filter(|p| active && p.0 == ix).map(|p| p.1).or(self.shape.filter(|_| self.head.b == ix).map(|s| vec![s])).unwrap_or_default();
         // Drawn smaller when the page is narrower than what's on it.
         let room = self.scroll_width() - 48. * ui::scale() - 72. * ui::scale() - 2.;
         let k = (room.clamp(200., 780. * ui::scale()) / (x.extent().0 + 8.)).min(ui::scale()).max(0.25);
         let stop = |d: Stateful<Div>| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
+        // Over the page above the diagram, so nothing moves when it comes and goes.
         let bar = div()
+            .debug_selector(move || format!("board-bar-{ix}"))
+            .occlude()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_full()
+            .mb(px(6.))
             .flex()
-            .flex_none()
             .items_center()
             .gap(px(2.))
-            .h(px(32.))
+            .h(px(34.))
             .px(px(6.))
             .cursor_default()
-            .border_b_1()
-            .border_color(theme::border())
+            .rounded(px(9.))
+            .border_1()
+            .border_color(theme::border_input())
+            .bg(theme::bg_popup())
+            .shadow_md()
             .children(Form::ALL.map(|(form, icon, tip)| {
                 stop(ui::icon_button(SharedString::from(format!("{icon}-{ix}")), icon)).debug_selector(move || format!("board-{icon}")).tooltip(ui::tooltip(tip)).on_click(cx.listener(move |p, _, w, cx| {
                     w.focus(&p.focus_handle(cx), cx);
@@ -559,7 +600,9 @@ impl NotePage {
             .iter()
             .map(|a| {
                 let (p, q) = x.line(a);
-                let on = ids.contains(&a.id);
+                // One between two picked shapes goes with them.
+                let with = |e: End| matches!(e, End::On(s) if ids.contains(&s));
+                let on = ids.contains(&a.id) || with(a.from) && with(a.to);
                 (p, q, if on { theme::accent() } else { board::color(a.color, dark()) }, if on { 2.4 } else { 1.6 })
             })
             .collect();
@@ -628,18 +671,18 @@ impl NotePage {
         let handles = self.over.filter(|o| o.0 == ix && !matches!(self.drag, Some(Drag::Shapes { moved: true, .. } | Drag::Size { .. }))).and_then(|o| x.shape(o.1?)).map(|s| {
             sides(s).map(|p| div().absolute().left(gpui::px(p.0 * k - 5.)).top(gpui::px(p.1 * k - 5.)).size(gpui::px(10.)).rounded(gpui::px(5.)).bg(theme::accent()).border_2().border_color(theme::bg_editor()).cursor(CursorStyle::Crosshair).into_any_element())
         });
-        let corner = self.one_shape().filter(|o| o.0 == ix).and_then(|o| x.shape(o.1)).map(|s| div().absolute().left(gpui::px((s.x + s.w) * k - 5.)).top(gpui::px((s.y + s.h) * k - 5.)).size(gpui::px(9.)).rounded(gpui::px(2.)).bg(theme::bg_editor()).border_1().border_color(theme::accent()).cursor(CursorStyle::ResizeUpLeftDownRight));
+        let frames: Vec<AnyElement> = if active && self.shape.is_none() { x.shapes.iter().filter(|s| ids.contains(&s.id)).map(|s| Self::frame(s, k)).collect() } else { Vec::new() };
+        let corner = self.one_shape().filter(|o| active && o.0 == ix).and_then(|o| x.shape(o.1)).map(|s| div().absolute().left(gpui::px((s.x + s.w) * k + 0.5)).top(gpui::px((s.y + s.h) * k + 0.5)).size(gpui::px(9.)).rounded(gpui::px(2.)).bg(theme::bg_editor()).border_1().border_color(theme::accent()).cursor(CursorStyle::ResizeUpLeftDownRight));
         let shapes: Vec<AnyElement> = x.shapes.iter().map(|s| self.render_shape(ix, s, k)).collect();
         let words: Vec<AnyElement> = words.collect();
 
         div()
+            .relative()
             .my(px(8.))
             .debug_selector(move || format!("note-board-{ix}"))
             .rounded(px(9.))
             .border_1()
             .border_color(if active { theme::accent().opacity(0.55) } else { theme::border() })
-            .overflow_hidden()
-            .child(bar)
             .child(
                 div()
                     .id(("board-ground", ix))
@@ -670,11 +713,12 @@ impl NotePage {
                     .child(ground)
                     .children(words)
                     .children(shapes)
+                    .children(frames)
                     .children(handles.into_iter().flatten())
                     .children(corner)
                     .children(area.map(|(p, q)| div().absolute().left(gpui::px(p.0.min(q.0) * k)).top(gpui::px(p.1.min(q.1) * k)).w(gpui::px((p.0 - q.0).abs() * k)).h(gpui::px((p.1 - q.1).abs() * k)).border_1().border_color(theme::accent()).bg(theme::accent().opacity(0.08))))
                     .when(x.shapes.is_empty(), |d| {
-                        d.child(div().absolute().size_full().flex().flex_col().items_center().justify_center().gap(px(4.)).text_size(px(12.5)).text_color(theme::fg_muted()).child("Click a shape above, or double-click here").child("Pull an arrow from a shape's side · Tab adds the next one"))
+                        d.child(div().absolute().size_full().flex().flex_col().items_center().justify_center().gap(px(4.)).text_size(px(12.5)).text_color(theme::fg_muted()).child(if active { "Click a shape above, or double-click here" } else { "Click to draw" }).when(active, |d| d.child("Pull an arrow from a shape's side · Tab adds the next one")))
                     })
                     .child(stop(div().id(("board-height", ix)).absolute().bottom_0().left_0().w_full().h(px(7.)).cursor(CursorStyle::ResizeUpDown)).on_mouse_down(MouseButton::Left, cx.listener(move |p, ev: &MouseDownEvent, _, cx| {
                         let from = p.on_board(ix, ev.position).1;
@@ -684,6 +728,7 @@ impl NotePage {
                         cx.notify();
                     }))),
             )
+            .when(active, |d| d.child(bar))
             .into_any_element()
     }
 }

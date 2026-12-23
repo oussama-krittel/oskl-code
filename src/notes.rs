@@ -125,6 +125,8 @@ pub struct Entry {
     pub bookmarked: bool,
     pub done: usize,
     pub todos: usize,
+    /// Nothing is written on it.
+    pub blank: bool,
     /// The first line found that has the words searched for.
     pub line: String,
 }
@@ -140,7 +142,7 @@ pub fn list(home: &Path, words: &str) -> Vec<Entry> {
             .collect();
         all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         for (folder, _, path) in all {
-            let mut e = Entry { path: path.clone(), folder, depth, bookmarked: false, done: 0, todos: 0, line: String::new() };
+            let mut e = Entry { path: path.clone(), folder, depth, bookmarked: false, done: 0, todos: 0, blank: false, line: String::new() };
             if folder {
                 if words.is_empty() {
                     out.push(e);
@@ -159,6 +161,7 @@ pub fn list(home: &Path, words: &str) -> Vec<Entry> {
                 e.depth = 0;
             }
             (e.bookmarked, e.done, e.todos) = doc::glance(&text);
+            e.blank = doc::blank(&text);
             out.push(e);
         }
     }

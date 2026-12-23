@@ -141,6 +141,11 @@ fn notes_link_move_and_are_kept_apart(cx: &mut TestAppContext) {
     write(&home.join("Ideas.md"), "Blue shelves\n").unwrap();
     write(&everywhere().join("Mine.md"), "x\n").unwrap();
     std::fs::write(project.join("orders.ts"), "let a = 1\n").unwrap();
+    // Everywhere comes first; the project's are one click away.
+    ws.update_in(cx, |ws, w, cx| ws.command("notes", w, cx));
+    draw(cx);
+    at(cx, "note-row-Mine");
+    click(cx, "notes-of-1");
     ws.update_in(cx, |ws, w, cx| ws.command("note", w, cx));
     draw(cx);
     // A new note: its title first.
@@ -172,10 +177,121 @@ fn notes_link_move_and_are_kept_apart(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     draw(cx);
     assert!(list(&home, "").iter().any(|e| e.bookmarked));
-    click(cx, "notes-of-1");
+    click(cx, "notes-of-0");
     at(cx, "note-row-Mine");
     assert!(cx.debug_bounds("note-row-Colors").is_none());
     assert!(!day(&home, today()).exists(), "a day nothing was written on has no file");
+    std::fs::remove_dir_all(base()).ok();
+}
+
+#[gpui::test]
+fn a_box_picks_whole_shapes_and_the_tools_go_when_clicked_away(cx: &mut TestAppContext) {
+    let (ws, _, cx) = setup(cx);
+    let f = everywhere().join("Plan.md");
+    let mut b = super::super::board::Board::default();
+    let ids = [(100., 60.), (400., 60.), (250., 260.)].map(|(x, y)| b.add(Form::Box, x, y, 1));
+    for (i, j) in [(0, 1), (2, 0), (2, 1)] {
+        b.join(End::On(ids[i]), End::On(ids[j]), 0);
+    }
+    let mut doc = Doc::from_md("above\n");
+    doc.blocks.push(Block::new(Kind::Board(b), Default::default()));
+    write(&f, &doc.to_md()).unwrap();
+    open(&ws, cx, &f);
+    draw(cx);
+    let p = note(&ws, cx);
+    let picked = |p: &Entity<NotePage>, cx: &mut VisualTestContext| p.read_with(cx, |p, _| p.picked.clone().map(|x| x.1));
+    assert!(cx.debug_bounds("board-bar-2").is_none(), "only the drawing until it's clicked");
+    let ground = at(cx, "board-ground-2");
+    let (one, two, low) = (at(cx, "note-shape-1"), at(cx, "note-shape-2"), at(cx, "note-shape-3"));
+    // Around the two at the top, and over a part of the third.
+    let (from, to) = (one.origin - point(gpui::px(12.), gpui::px(12.)), point(two.right() + gpui::px(12.), low.center().y));
+    drag(cx, from, to);
+    assert_eq!(picked(&p, cx), Some(vec![ids[0], ids[1]]));
+    at(cx, "note-picked-1");
+    at(cx, "note-picked-2");
+    assert!(cx.debug_bounds("note-picked-3").is_none());
+    at(cx, "board-bar-2");
+    assert_eq!(at(cx, "board-ground-2"), ground, "nothing moves when the tools come");
+    // Both move, their arrows with them; the third stays.
+    let grab = one.center();
+    drag(cx, grab, grab + point(gpui::px(48.), gpui::px(40.)));
+    assert!(at(cx, "note-shape-1").left() > one.left() && at(cx, "note-shape-2").left() > two.left());
+    assert_eq!(at(cx, "note-shape-3"), low);
+    p.read_with(cx, |p, _| {
+        let Kind::Board(b) = &p.doc.blocks[2].kind else { panic!() };
+        let (start, end) = b.line(&b.arrows[1]);
+        let (a, z) = (b.shape(ids[2]).unwrap(), b.shape(ids[0]).unwrap());
+        assert!((start.1 - a.y).abs() < 8. && (end.1 - z.y - z.h).abs() < 8., "{start:?} {end:?}");
+    });
+    // Away: in the text, or anywhere else in the window.
+    let away = ground.origin - point(gpui::px(-20.), gpui::px(60.));
+    cx.simulate_click(away, Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("board-bar-2").is_none() && cx.debug_bounds("note-picked-1").is_none());
+    click(cx, "note-shape-3");
+    at(cx, "board-bar-2");
+    click(cx, "notes-month-next");
+    click(cx, "note-row-Plan");
+    std::fs::remove_dir_all(base()).ok();
+}
+
+#[gpui::test]
+fn what_is_new_goes_in_the_selected_folder(cx: &mut TestAppContext) {
+    let (ws, _, cx) = setup(cx);
+    let home = everywhere();
+    write(&home.join("Design/Colors.md"), "x\n").unwrap();
+    ws.update_in(cx, |ws, w, cx| ws.command("notes", w, cx));
+    draw(cx);
+    // Selected by a click (which folds it too).
+    click(cx, "note-row-Design");
+    click(cx, "notes-new");
+    assert_eq!(note(&ws, cx).read_with(cx, |p, _| p.path.clone()), home.join("Design/Untitled.md"));
+    at(cx, "note-row-Untitled");
+    // Beside the note selected.
+    click(cx, "note-row-Colors");
+    click(cx, "notes-new-folder");
+    typed(cx, "Icons");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(home.join("Design/Icons").is_dir());
+    // The new folder is the one selected.
+    click(cx, "notes-new");
+    assert!(home.join("Design/Icons/Untitled.md").exists());
+    // Nothing selected: at the top.
+    click(cx, "notes-under");
+    click(cx, "notes-new");
+    assert!(home.join("Untitled.md").exists());
+    std::fs::remove_dir_all(base()).ok();
+}
+
+#[gpui::test]
+fn the_calendar_marks_the_days_written_on(cx: &mut TestAppContext) {
+    let (ws, _, cx) = setup(cx);
+    let first = chrono::Datelike::with_day(&today(), 1).unwrap();
+    let [a, b, c] = [0, 1, 2].map(|n| first + chrono::Duration::days(n));
+    write(&day(&everywhere(), a), "- [ ] shelves\n").unwrap();
+    write(&day(&everywhere(), b), "\n").unwrap();
+    ws.update_in(cx, |ws, w, cx| ws.command("notes", w, cx));
+    draw(cx);
+    let sel = |d: chrono::NaiveDate, on: bool| -> &'static str { format!("notes-day-{d}{}", if on { "-written" } else { "" }).leak() };
+    at(cx, sel(a, true));
+    at(cx, sel(b, false));
+    // A click opens that day, made once something is written.
+    click(cx, sel(c, false));
+    let p = note(&ws, cx);
+    assert_eq!(p.read_with(cx, |p, _| p.path.clone()), day(&everywhere(), c));
+    typed(cx, "labels");
+    p.update(cx, |p, cx| {
+        p.save_now();
+        cx.emit(Request::Note(NoteEvent::Changed));
+    });
+    draw(cx);
+    at(cx, sel(c, true));
+    // Another month, and folded away.
+    click(cx, "notes-month-back");
+    assert!(cx.debug_bounds(sel(a, true)).is_none());
+    click(cx, "notes-calendar");
+    assert!(cx.debug_bounds("notes-month").is_none());
     std::fs::remove_dir_all(base()).ok();
 }
 
