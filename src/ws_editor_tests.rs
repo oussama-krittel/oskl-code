@@ -681,7 +681,16 @@ fn a_drag_goes_to_a_program_that_asks_for_every_movement(cx: &mut TestAppContext
     let term = terminal_showing(&ws, cx);
     // As Claude Code asks: clicks, drags, then all movement (which the engine keeps alone). What it
     // is sent shows on the screen, echoed.
-    term.read_with(cx, |t, _| t.run_sh("clear; printf '\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006hrea''dy'; cat -v"));
+    let program = if cfg!(windows) {
+        crate::terminal::windows_program(
+            r#"[Console]::Write("${e}[2J${e}[H${e}[?1000h${e}[?1002h${e}[?1003h${e}[?1006hready")
+$in = [Console]::OpenStandardInput(); $b = New-Object byte[] 256
+while (($n = $in.Read($b, 0, 256)) -gt 0) { [Console]::Write([Text.Encoding]::ASCII.GetString($b, 0, $n).Replace("$e", "^[")) }"#,
+        )
+    } else {
+        "clear; printf '\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006hrea''dy'; cat -v".to_string()
+    };
+    term.read_with(cx, |t, _| t.run(&program));
     assert!(shown_within(&term, "ready", cx));
     let (a, b) = term.read_with(cx, |t, _| (t.cell_center(4, 3), t.cell_center(9, 5)));
     let none = gpui::Modifiers::none();

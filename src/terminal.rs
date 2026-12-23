@@ -1724,6 +1724,21 @@ impl Render for TerminalView {
     }
 }
 
+/// What to type in the terminal's shell to run a Windows program: here a script of PowerShell's
+/// that reads its keys and mouse as they are sent, as `vim` and others do. `$e` is Escape.
+#[cfg(test)]
+pub fn windows_program(script: &str) -> String {
+    static FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!("oskl-program-{}-{}.ps1", std::process::id(), FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let raw = r#"$e = [char]27
+Add-Type -Name K -Namespace W -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint m);'
+[W.K]::SetConsoleMode([W.K]::GetStdHandle(-10), 0x200) | Out-Null
+[W.K]::SetConsoleMode([W.K]::GetStdHandle(-11), 7) | Out-Null
+"#;
+    std::fs::write(&file, format!("{raw}{script}\n")).unwrap();
+    format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}'", file.display())
+}
+
 /// What to type in the terminal's shell to run a line of `sh`.
 #[cfg(test)]
 fn for_shell(line: &str) -> String {
@@ -1897,8 +1912,9 @@ mod tests {
             (g.cell_px, g.grid) = ((16., 32.), (100, 30));
         }
         // Two red pixels, raw RGBA.
-        Notifier(started.sender.clone()).notify((super::for_shell(r"printf '\033_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=\033\\'") + "\r").into_bytes());
-        let placed = (0..80).any(|_| {
+        let draw = if cfg!(windows) { super::windows_program(r#"[Console]::Write("${e}_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=${e}\")"#) } else { r"printf '\033_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=\033\\'".to_string() };
+        Notifier(started.sender.clone()).notify((draw + "\r").into_bytes());
+        let placed = (0..if cfg!(windows) { 300 } else { 80 }).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let term = started.term.lock();
             let grid = term.grid();
