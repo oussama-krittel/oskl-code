@@ -87,7 +87,7 @@ pub(crate) fn lights(window: &Window) -> bool {
 }
 
 pub(super) fn kbd(text: impl Into<SharedString>) -> Div {
-    div().flex_none().px(px(4.)).rounded(px(3.)).bg(theme::badge()).text_color(theme::fg_bright()).text_size(px(11.)).child(text.into())
+    div().flex_none().px(px(4.)).rounded(px(3.)).bg(theme::badge()).text_color(theme::fg_bright()).text_size(px(11.)).child(crate::keybindings::shown(text))
 }
 
 fn shortcut(name: &str, fallback: &str) -> String {

@@ -7908,7 +7908,7 @@ impl Workspace {
                 .items_center()
                 .gap(px(4.))
                 .px(px(6.))
-                .child(div().px(px(4.)).rounded(px(3.)).bg(theme::badge()).text_color(theme::fg_bright()).child(key.to_string()))
+                .child(div().px(px(4.)).rounded(px(3.)).bg(theme::badge()).text_color(theme::fg_bright()).child(crate::keybindings::shown(key.to_string())))
                 .child(div().text_color(theme::fg_muted()).child(label.to_string()))
         };
         let pane_count = self.panes.len();

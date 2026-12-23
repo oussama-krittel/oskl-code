@@ -554,7 +554,7 @@ pub fn hairline() -> Div {
 
 /// A line of help or detail: small, dim; it wraps.
 pub fn hint(text: impl Into<SharedString>) -> Div {
-    div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(text.into())
+    div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(crate::keybindings::shown(text))
 }
 
 /// An icon button that stays lit while what it switches is on.

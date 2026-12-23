@@ -761,6 +761,8 @@ mod tests {
             ("⌃⇧Tab or ⌘Enter", "Ctrl+Shift+Tab or Ctrl+Enter"),
             ("⌘⇧+  ⌘⇧−", "Ctrl+Shift++  Ctrl+Shift+-"),
             ("⌥⌘R", "Ctrl+Alt+R"),
+            ("⌘⌥ jkil", "Ctrl+Alt jkil"),
+            ("⌘", "Ctrl"),
             ("Kept in your Keychain", "Kept in your password store"),
         ] {
             assert_eq!(text_elsewhere(mac), there);

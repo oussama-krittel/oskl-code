@@ -67,6 +67,38 @@ jobs:
       - name: Build the app
         if: always() && hashFiles('bin.txt') != ''
         run: cargo build --locked --bin oskl
+      - name: Install, start and remove the download (Linux)
+        if: always() && runner.os == 'Linux' && hashFiles('bin.txt') != ''
+        run: |
+          sudo apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers >/dev/null
+          OSKL_BINARY=target/debug/oskl ./packaging/linux/build.sh "$PWD/files"
+          mkdir un; tar -xzf files/*.tar.gz -C un
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          ./un/oskl-code/install.sh
+          test -f "$HOME/.local/share/applications/dev.oskl.code.desktop"
+          export ZED_ALLOW_EMULATED_GPU=1
+          code=0; timeout 15 xvfb-run -a dbus-run-session -- "$HOME/.local/bin/oskl" "$PWD/packaging" || code=$?
+          test $code = 124 # still running when its time was up
+          ./un/oskl-code/install.sh --remove
+          test ! -e "$HOME/.local/bin/oskl" && test ! -e "$HOME/.local/share/oskl-code"
+      - name: Install, start and remove the download (Windows)
+        if: always() && runner.os == 'Windows' && hashFiles('bin.txt') != ''
+        shell: pwsh
+        run: |
+          $env:OSKL_BINARY = "target\debug\oskl.exe"
+          ./packaging/windows/build.ps1 files
+          Expand-Archive files\OSKL-Code-Windows-x64.zip un
+          & cmd /c "un\oskl-code\install.cmd < NUL"
+          if ($LASTEXITCODE) { throw "the installer failed" }
+          $app = "$env:LOCALAPPDATA\Programs\oskl-code"
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\OSKL Code.lnk")) { throw "no entry in the Start menu" }
+          & "$app\bin\oskl.cmd" "$PWD\packaging"
+          Start-Sleep 12
+          $p = Get-Process oskl-code -ErrorAction SilentlyContinue
+          if (-not $p) { throw "it isn't running" }
+          Stop-Process $p; Start-Sleep 2
+          & cmd /c "un\oskl-code\install.cmd -Remove < NUL"
+          if (Test-Path $app) { throw "it is still there" }
       - name: Look at it
         if: always() && runner.os == 'Windows' && hashFiles('bin.txt') != ''
         shell: pwsh

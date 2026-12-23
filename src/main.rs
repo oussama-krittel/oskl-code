@@ -215,6 +215,13 @@ fn main() {
     std::thread::spawn(tools::init_shell_path);
     // Diagram pictures left in the temp folder by earlier runs.
     std::thread::spawn(preview::clean_old_temp_files);
+    // The program an update replaced: it was running then, so Windows kept it.
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        if let Some(app) = update::running_app() {
+            update::clean(&app);
+        }
+    });
 
     // Folders opened from macOS (Dock recent items, Finder "Open With", `open -a`).
     let (url_tx, mut url_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
