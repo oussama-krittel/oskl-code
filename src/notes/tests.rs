@@ -236,6 +236,43 @@ fn a_box_picks_whole_shapes_and_the_tools_go_when_clicked_away(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn pasted_lists_and_looks_come_as_they_were(cx: &mut TestAppContext) {
+    let (ws, _, cx) = setup(cx);
+    let paste = |cx: &mut VisualTestContext, t: &str, html: Option<&str>| {
+        super::super::clip::HTML.with(|h| *h.borrow_mut() = html.map(String::from));
+        cx.write_to_clipboard(ClipboardItem::new_string(t.into()));
+        cx.simulate_keystrokes("cmd-v");
+        draw(cx);
+    };
+    // Into a new note, still on its title: the list goes under it, all of it.
+    ws.update_in(cx, |ws, w, cx| ws.command("note", w, cx));
+    draw(cx);
+    let p = note(&ws, cx);
+    paste(cx, "1. Sync\n2. Docker\n3. Linux", None);
+    assert_eq!(md(&p, cx), "1. Sync\n2. Docker\n3. Linux\n");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(md(&p, cx).trim(), "");
+    // With a first line, that's the name.
+    ws.update_in(cx, |ws, w, cx| ws.command("note", w, cx));
+    draw(cx);
+    let p = note(&ws, cx);
+    paste(cx, "What is left\n\n• Sync\n• Docker", None);
+    assert_eq!(p.read_with(cx, |p, _| p.doc.blocks[0].text.text.clone()), "What is left");
+    assert_eq!(md(&p, cx), "- Sync\n- Docker\n");
+    // Under the last item: more items, with their looks.
+    cx.simulate_keystrokes("enter");
+    paste(cx, "Linux\nWindows", Some("<ul><li><b>Linux</b></li><li><i>Windows</i></li></ul>"));
+    assert_eq!(md(&p, cx), "- Sync\n- Docker\n- **Linux**\n- *Windows*\n");
+    // Plain lines in a list are items; one word goes in the line.
+    cx.simulate_keystrokes("enter");
+    paste(cx, "Mac\nBrowser", None);
+    paste(cx, " view", None);
+    assert_eq!(md(&p, cx), "- Sync\n- Docker\n- **Linux**\n- *Windows*\n- Mac\n- Browser view\n");
+    super::super::clip::HTML.with(|h| *h.borrow_mut() = None);
+    std::fs::remove_dir_all(base()).ok();
+}
+
+#[gpui::test]
 fn what_is_new_goes_in_the_selected_folder(cx: &mut TestAppContext) {
     let (ws, _, cx) = setup(cx);
     let home = everywhere();

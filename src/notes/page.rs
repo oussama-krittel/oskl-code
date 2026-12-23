@@ -1343,11 +1343,13 @@ impl NotePage {
             }
         }
         if let Some(t) = clip.text().filter(|t| !t.is_empty()) {
-            self.paste_text(&t.replace("\r\n", "\n"), cx);
+            // Looks only matter where there can be some.
+            let html = if self.typing() && self.shape.is_none() && !self.doc.blocks[self.head.b].kind.is_code() { super::clip::formatted() } else { None };
+            self.paste_text(&t.replace("\r\n", "\n"), html.as_deref(), cx);
         }
     }
 
-    fn paste_text(&mut self, t: &str, cx: &mut Context<Self>) {
+    fn paste_text(&mut self, t: &str, html: Option<&str>, cx: &mut Context<Self>) {
         self.picked = None;
         if !self.typing() {
             return;
@@ -1356,8 +1358,8 @@ impl NotePage {
         if self.shape.is_some() || self.doc.blocks[a.b].kind.is_code() {
             return self.insert(t, cx);
         }
-        if a.b < self.doc.first() {
-            return self.insert(t.lines().next().unwrap_or(""), cx);
+        if a.b < self.doc.first() && t.trim().lines().count() < 2 {
+            return self.insert(t.trim(), cx);
         }
         // An address over a word makes it a link.
         if a.b == z.b && a.at < z.at && is_web(t.trim()) {
@@ -1365,8 +1367,23 @@ impl NotePage {
             self.doc.blocks[a.b].text.restyle(a.at..z.at, |s| s.link = Some(t.trim().into()));
             return self.changed(cx);
         }
-        let mut blocks = Doc::from_md(t).blocks;
+        let mut blocks = html.and_then(super::clip::from_html).unwrap_or_else(|| super::clip::from_text(t));
         self.step(Step::Other);
+        if a.b < self.doc.first() {
+            // On the title: its first line names a note with no name yet, the rest goes under it.
+            let named = !(a.at == 0 && (z.b > a.b || z.at == self.doc.blocks[a.b].text.len()));
+            let first = &blocks[0];
+            if !named && blocks.len() > 1 && matches!(first.kind, Kind::Text | Kind::Heading(_)) && first.text.len() <= 100 && !first.text.text.contains('\n') {
+                self.cut_out();
+                self.doc.blocks[a.b].text = Rich::plain(blocks.remove(0).text.text);
+            }
+            let under = self.doc.first();
+            if self.doc.blocks.get(under).is_none_or(|b| b.kind != Kind::Text || !b.text.is_empty()) {
+                self.doc.blocks.insert(under, Block::empty());
+            }
+            self.head = Pos { b: under, at: 0 };
+            self.anchor = self.head;
+        }
         self.cut_out();
         let Pos { b, at } = self.head;
         if let [one] = &blocks[..]
@@ -1388,12 +1405,26 @@ impl NotePage {
             self.anchor = self.head;
             return self.changed(cx);
         }
+        // Into a list: a list goes under its item's depth, and plain lines are items too.
+        let (kind, depth) = (self.doc.blocks[b].kind.clone(), self.doc.blocks[b].indent);
+        let joins = blocks[0].kind == Kind::Text;
+        if kind.is_list() {
+            let lines = blocks.iter().all(|x| x.kind == Kind::Text);
+            for x in &mut blocks {
+                if lines {
+                    x.kind = if matches!(kind, Kind::Todo(_)) { Kind::Todo(false) } else { kind.clone() };
+                }
+                if x.kind.is_list() {
+                    x.indent = (x.indent + depth).min(5);
+                }
+            }
+        }
         let n = self.doc.blocks[b].text.len();
         let tail = self.doc.blocks[b].text.slice(at..n);
         self.doc.blocks[b].text.splice(at..n, Rich::default());
         if self.doc.blocks[b].text.is_empty() {
             self.doc.blocks.remove(b);
-        } else if blocks[0].kind == Kind::Text {
+        } else if joins {
             let first = blocks.remove(0);
             self.doc.blocks[b].text.push(first.text);
         }

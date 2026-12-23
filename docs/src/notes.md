@@ -35,6 +35,7 @@ Everything has a button in the bar above the page, or type:
 - ⌘B is bold, ⌘I italic, ⇧⌘X struck through, ⇧⌘H highlighted, ⌘E code and ⌘U a link. Typing `**bold**` works too.
 - Tab puts a to-do under the one above it, ⇧Tab brings it back. ⌥↑ and ⌥↓, or the handle on the left, move a line up or down: the order is the priority.
 - The bar shows how many to-dos are done, and so does each note in the list.
+- Paste a list, whatever its signs (`1.`, `•`, `-`, `☐`), and it's a list here too. From a web page, a chat, Word or Google Docs, bold, italic, links, headings, quotes and code come along.
 - Paste or drop pictures onto the page.
 - ⌘-click a link to open it. Rename a note and the links to it follow.
 - The bookmark at the top right (⇧⌘B) keeps a note at the top of the list.
