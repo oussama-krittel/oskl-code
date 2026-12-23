@@ -22,7 +22,8 @@ fn gh_command() -> std::process::Command {
     // (The tests' fake is a shell script, which Windows doesn't run by itself.)
     if cfg!(all(test, windows)) && std::env::var_os("OSKL_GH").is_some() {
         let mut c = crate::tools::command(Path::new("sh"));
-        c.arg(bin);
+        // (Its `sh` would take `{owner}` in what it is given for a pattern.)
+        c.arg(bin).env("MSYS", "noglob");
         return c;
     }
     crate::tools::command(&bin)

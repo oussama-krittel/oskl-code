@@ -16,6 +16,8 @@ $app = Join-Path $work "oskl-code"
 New-Item -ItemType Directory -Force "$app\licenses", $Out | Out-Null
 Copy-Item $binary "$app\oskl-code.exe"
 Copy-Item packaging\windows\icon.ico, packaging\windows\install.cmd, packaging\windows\install.ps1 $app
+& "$PSScriptRoot\console.ps1" $app
+Copy-Item packaging\windows\ConPTY-LICENSE.txt "$app\licenses"
 Copy-Item LICENSE "$app\licenses\OSKL-Code.txt"
 Copy-Item assets\fonts\SymbolsNerdFont-LICENSE.txt, assets\fonts\linux\DejaVu-LICENSE.txt "$app\licenses"
 Set-Content -NoNewline "$app\VERSION" $version

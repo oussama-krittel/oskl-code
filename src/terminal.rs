@@ -349,6 +349,8 @@ impl TerminalView {
 
     fn handle_event(&mut self, ev: TermEvent, cx: &mut Context<Self>) {
         match ev {
+            // Windows names a console after the program in it: the tab says that better.
+            TermEvent::Title(t) if cfg!(windows) && t.to_lowercase().ends_with(".exe") => {}
             TermEvent::Title(t) => {
                 self.title = t;
                 self.named = true;
@@ -1883,8 +1885,6 @@ mod tests {
 
     /// A real shell running a program that draws a picture (Kitty graphics, as `kitty icat`
     /// does): it lands in the grid as its placeholder cell.
-    // (Windows' console, between the program and the terminal, doesn't pass pictures on.)
-    #[cfg(not(windows))]
     #[test]
     fn a_program_draws_a_picture_through_the_pty() {
         use alacritty_terminal::event::Notify;
@@ -1897,7 +1897,7 @@ mod tests {
             (g.cell_px, g.grid) = ((16., 32.), (100, 30));
         }
         // Two red pixels, raw RGBA.
-        Notifier(started.sender.clone()).notify(&b"printf '\\033_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=\\033\\\\'\r"[..]);
+        Notifier(started.sender.clone()).notify((super::for_shell(r"printf '\033_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=\033\\'") + "\r").into_bytes());
         let placed = (0..80).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let term = started.term.lock();

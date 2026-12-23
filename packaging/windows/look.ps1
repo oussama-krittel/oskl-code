@@ -25,7 +25,9 @@ Shot "1-start"
 Press "{ESC}"; Shot "2-window"
 Press "^p"; Press "orders"; Press "{ENTER}" 2500; Shot "3-file"
 Press "^t" 5000; Press "cd src{ENTER}" 2500; Press "dir{ENTER}" 2500; Shot "4-terminal"
-Press "^p"; Press "readme"; Press "{ENTER}" 2000; Press "^k"; Press "v" 5000; Shot "5-markdown"
+Press "^+p"; Press "readme"; Press "{ENTER}" 2000; Press "^k"; Press "v" 5000; Shot "5-markdown"
+Press "%+g" 2000; Shot "6-git"
+Press "^," 2000; Shot "7-settings"
 $app.Refresh()
 if ($app.HasExited) { Write-Output "it ended: $($app.ExitCode)"; Get-Content "$Out\log.txt"; exit 1 }
 "memory: {0:N0} MB private, {1:N0} MB working set" -f ($app.PrivateMemorySize64 / 1MB), ($app.WorkingSet64 / 1MB)

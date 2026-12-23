@@ -48,6 +48,12 @@ jobs:
           cargo test --locked --no-run --message-format short 2>&1 | tee build.txt
           test "${PIPESTATUS[0]}" = 0
           sed -n 's/.*Executable.*(\(.*\))$/\1/p' build.txt | tail -1 | tr '\\' '/' > bin.txt
+      - name: The console the app comes with
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./packaging/windows/console.ps1 target\debug\deps
+          Copy-Item target\debug\deps\conpty.dll, target\debug\deps\OpenConsole.exe target\debug
       - name: Test
         run: |
           git config --global user.name "Sam Lee"; git config --global user.email sam@example.com
