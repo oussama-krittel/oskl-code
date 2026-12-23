@@ -136,7 +136,7 @@ impl PrView {
         let when = crate::pr_panel::github_time(&l.created_at).map(crate::util::relative_time).unwrap_or_default();
         let range = l.start_line.filter(|s| Some(*s) < l.line).map(|s| lines_label(Some(s as usize), l.line.unwrap_or(0) as usize));
         let opener: crate::preview::Opener = Rc::new(|path, _, _, _| {
-            let _ = std::process::Command::new("open").arg(path).spawn();
+            let _ = crate::system::open(path);
         });
         div()
             .flex()
@@ -297,7 +297,7 @@ impl PrView {
         let editing = edit.as_ref().is_some_and(|(t, _, _)| self.editing.as_ref() == Some(t));
         let tools = edit.filter(|_| !editing && self.mine(&who)).map(|(t, text, del)| self.tools(t, text, del, cx));
         let opener: crate::preview::Opener = Rc::new(|path, _, _, _| {
-            let _ = std::process::Command::new("open").arg(path).spawn();
+            let _ = crate::system::open(path);
         });
         ui::card()
             .child(

@@ -362,7 +362,7 @@ pub fn open_external(target: &str) -> std::io::Result<()> {
     }
     #[cfg(not(test))]
     {
-        std::process::Command::new("open").arg(target).spawn().map(|_| ())
+        crate::system::open(target)
     }
 }
 
@@ -384,13 +384,7 @@ pub fn open_default(path: &Path) -> Result<(), String> {
     }
     #[cfg(not(test))]
     {
-        let out = std::process::Command::new("open").arg(path).output().map_err(|e| e.to_string())?;
-        let said = String::from_utf8_lossy(&out.stderr);
-        match out.status.success() {
-            true => Ok(()),
-            false if said.contains("No application") => Err("no app is set to open this kind of file (Finder: Get Info, Open with)".into()),
-            false => Err(said.lines().next().unwrap_or("macOS refused").to_string()),
-        }
+        crate::system::open_and_wait(path)
     }
 }
 

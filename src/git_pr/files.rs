@@ -237,7 +237,7 @@ impl PrView {
         let root = self.repo.read(cx).root.clone();
         let first = self.first_line_md();
         let opener: crate::preview::Opener = Rc::new(|path, _, _, _| {
-            let _ = std::process::Command::new("open").arg(path).spawn();
+            let _ = crate::system::open(path);
         });
         let comment = |who: String, badge: Option<&'static str>, lines: Option<String>, md: Option<Rc<Markdown>>, del: Option<AnyElement>| {
             div()

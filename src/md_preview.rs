@@ -66,7 +66,7 @@ impl Render for MdPreview {
         };
         let body: AnyElement = if self.previewing {
             let opener: Opener = Rc::new(|path, _, _, _| {
-                let _ = std::process::Command::new("open").arg(path).spawn();
+                let _ = crate::system::open(path);
             });
             div()
                 .id("md-preview")

@@ -329,7 +329,7 @@ impl TerminalView {
 
     /// The shell is running a program (anything started from it that hasn't ended).
     pub fn busy(&self) -> bool {
-        !self.exited && std::process::Command::new("/usr/bin/pgrep").args(["-P", &self.pid.to_string()]).output().is_ok_and(|o| !o.stdout.is_empty())
+        !self.exited && crate::system::has_children(self.pid)
     }
 
     /// The tab's name: what the shell titled itself, else the shell and the folder it's in.
@@ -346,7 +346,7 @@ impl TerminalView {
         let pid = self.pid;
         self.cwd_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
-            let Some(now) = process_cwd(pid) else { return };
+            let Some(now) = crate::system::folder_of(pid) else { return };
             this.update(cx, |view, cx| {
                 if view.cwd != now {
                     view.cwd = now;
@@ -777,33 +777,6 @@ fn link_in(token: &str) -> Option<Link> {
         let word = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         util::sha_like(word).then(|| Link::Commit(word.to_string()))
     })
-}
-
-/// The folder a process is in now. Asked of macOS directly (`proc_pidinfo`), never `lsof`.
-#[cfg(target_os = "macos")]
-fn process_cwd(pid: u32) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    unsafe extern "C" {
-        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
-    }
-    // PROC_PIDVNODEPATHINFO fills a `proc_vnodepathinfo`: the current folder's vnode info (152
-    // bytes) and path (1024), then the root folder's.
-    const FLAVOR: i32 = 9;
-    const SIZE: usize = 2352;
-    const PATH_AT: usize = 152;
-    let mut buf = [0u8; SIZE];
-    let got = unsafe { proc_pidinfo(pid as i32, FLAVOR, 0, buf.as_mut_ptr().cast(), SIZE as i32) };
-    if got < (PATH_AT + 1) as i32 {
-        return None;
-    }
-    let path = &buf[PATH_AT..PATH_AT + 1024];
-    let end = path.iter().position(|b| *b == 0).filter(|e| *e > 0)?;
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&path[..end])))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn process_cwd(_: u32) -> Option<PathBuf> {
-    None
 }
 
 impl Drop for TerminalView {
@@ -1718,14 +1691,6 @@ mod tests {
         std::fs::write(dir.join("notes.md"), "").unwrap();
         assert_eq!(link_in_line("open notes.md now", 7, &dir), Some((Link::File("notes.md".into(), 1), 5..13)));
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_shells_folder_is_read_from_its_process() {
-        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
-        assert_eq!(super::process_cwd(std::process::id()).and_then(|p| p.canonicalize().ok()), Some(here));
-        assert_eq!(super::process_cwd(u32::MAX - 1), None);
     }
 
     fn ks(key: &str, m: Modifiers, ch: Option<&str>) -> Keystroke {

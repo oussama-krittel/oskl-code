@@ -724,7 +724,7 @@ async fn authorization_code(o: &OAuth2, client: &reqwest::Client) -> Result<Toke
             q.append_pair("code_challenge", &challenge).append_pair("code_challenge_method", "S256");
         }
     }
-    std::process::Command::new("open").arg(auth.as_str()).spawn().map_err(|e| anyhow!("can't open the browser: {e}"))?;
+    crate::system::open(auth.as_str()).map_err(|e| anyhow!("can't open the browser: {e}"))?;
     // The browser comes back with ?code=…&state=…
     let (mut sock, _) = tokio::time::timeout(Duration::from_secs(300), listener.accept()).await.map_err(|_| anyhow!("no answer from the browser in 5 minutes"))??;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

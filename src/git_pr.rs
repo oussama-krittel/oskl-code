@@ -1106,7 +1106,7 @@ fn state_label(d: &PrDetail) -> (&'static str, Hsla) {
 
 fn open_url(url: &str) {
     if !url.is_empty() {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        let _ = crate::system::open(url);
     }
 }
 

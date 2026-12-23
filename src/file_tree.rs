@@ -867,7 +867,7 @@ impl FileTree {
         if paths.is_empty() {
             paths.push(self.root.clone());
         }
-        if let Err(e) = std::process::Command::new("open").arg("-R").args(&paths).spawn() {
+        if let Err(e) = crate::system::reveal(&paths) {
             cx.emit(Request::Error(format!("Couldn't open Finder: {e}")));
         }
         cx.notify();

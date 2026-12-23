@@ -64,6 +64,7 @@ mod sel;
 mod session;
 mod signature;
 mod symbols;
+mod system;
 mod settings;
 mod table;
 mod term_gfx;
