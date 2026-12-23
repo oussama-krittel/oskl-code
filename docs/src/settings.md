@@ -8,7 +8,7 @@ summary: Settings, the command line, and updates.
 
 ⌘, opens Settings in the sidebar: theme, zoom, layout, sidebar side, editor, Markdown, updates and shortcuts. Many settings are also in the status bar (Format, Wrap, Minimap, Auto Save) and on the command line.
 
-They're kept in `~/.config/oskl/settings` as plain `key = value` lines: `sidebar`, `nav`, `spaces`, `theme`, `ui_zoom`, `font_size`, `autosave`, `formatonsave`, `blame`, `wrap`, `minimap`, `stickyscroll`, `mdopen`, `updates`. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.
+They're kept in `~/.config/oskl/settings` (in your user folder, on Windows too) as plain `key = value` lines: `sidebar`, `nav`, `spaces`, `theme`, `ui_zoom`, `font_size`, `autosave`, `formatonsave`, `blame`, `wrap`, `minimap`, `stickyscroll`, `mdopen`, `updates`. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.
 
 ## Shortcuts
 
@@ -16,7 +16,7 @@ They're kept in `~/.config/oskl/settings` as plain `key = value` lines: `sidebar
 
 ### Shortcuts as a file
 
-**Export…** saves every command with its keys, what it does and where it works as a JSON file. Edit it by hand, or give it to an AI assistant and ask for the keys you want: the file explains its own format and lists the keys macOS keeps for itself.
+**Export…** saves every command with its keys, what it does and where it works as a JSON file. Edit it by hand, or give it to an AI assistant and ask for the keys you want: the file explains its own format and lists the keys your system keeps for itself.
 
 **Import…** reads the file back and shows what would change before anything does: each command with its old and new keys, and what can't be used and why (a key that's already taken, a name it doesn't know). Only the commands in the file change, so a short file with three of them is fine:
 

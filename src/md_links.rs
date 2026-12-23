@@ -81,7 +81,7 @@ pub fn pick(notes: &[PathBuf], from_dir: &Path, name: &str) -> Option<PathBuf> {
     notes
         .iter()
         .filter(|p| {
-            let k = key(&p.to_string_lossy());
+            let k = key(&crate::system::slashed(p));
             k == want || k.ends_with(&suffix)
         })
         .min_by_key(|p| (distance(from_dir, p.parent().unwrap_or(Path::new(""))), p.components().count()))

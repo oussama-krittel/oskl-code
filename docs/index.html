@@ -14,15 +14,16 @@
   <span class="version" title="These docs are for this version">1.1.0</span>
   <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
   <div id="results" hidden></div>
-  <nav class="links"><a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+  <nav class="links"><a href="index.html#install">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
 </header>
 <div class="frame">
 <aside class="side"><ul><li><a href="index.html" class="here">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html">Notes and diagrams</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
 <main>
 <h1>OSKL Code</h1>
-<p>A fast, light code editor for macOS. Native, drawn by the GPU, about 130 MB of memory with a project open, and it opens instantly. VS Code's keys and layout, with Git, databases, an API client and a real terminal built in.</p>
+<p>A fast, light code editor for macOS, Windows and Linux. Native, drawn by the GPU, about 130 MB of memory with a project open on a Mac, and it opens instantly. VS Code's keys and layout, with Git, databases, an API client and a real terminal built in.</p>
 <p><img src="img/layout-title-bar.png" alt="OSKL Code with its views as tabs in the title bar, three repositories in Source Control and two files side by side" loading="lazy"></p>
 <h2 id="install"><a class="anchor" href="#install">#</a>Install</h2>
+<h3 id="macos"><a class="anchor" href="#macos">#</a>macOS</h3>
 <p>macOS 13 or later, Apple Silicon or Intel.</p>
 <ol>
 <li>Download <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">OSKL-Code-macOS.dmg</a>.</li>
@@ -33,10 +34,36 @@
 <p>With Homebrew instead:</p>
 <pre><code>brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code
 brew install --cask oskl-code</code></pre>
+<h3 id="windows"><a class="anchor" href="#windows">#</a>Windows</h3>
+<p>Windows 10 or 11, 64-bit. <a href="https://git-scm.com/download/win">Git for Windows</a> is needed for Git.</p>
+<ol>
+<li>Download <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip">OSKL-Code-Windows-x64.zip</a> and extract it.</li>
+<li>Double-click <code>install.cmd</code> in the folder. It installs the app for you alone (no administrator needed), with an entry in the Start menu and the <code>oskl</code> command.</li>
+<li>If Windows says it doesn't know the app (it isn't signed yet), click <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+</ol>
+<h3 id="linux"><a class="anchor" href="#linux">#</a>Linux</h3>
+<p>A desktop with Wayland or X11, and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer).</p>
+<ol>
+<li>Download <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz">OSKL-Code-Linux-x64.tar.gz</a>, or <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz">arm64</a>.</li>
+<li>Extract it and run the installer. It installs the app for you alone, with an entry in your desktop's menu and the <code>oskl</code> command:</li>
+</ol>
+<pre><code>tar -xzf OSKL-Code-Linux-x64.tar.gz
+./oskl-code/install.sh</code></pre>
+<p><code>install.cmd -Remove</code> on Windows and <code>./oskl-code/install.sh --remove</code> on Linux take it away again.</p>
+<h3 id="updates"><a class="anchor" href="#updates">#</a>Updates</h3>
 <p>Once installed, the app tells you when a new version is out and installs it when you click Update: see <a href="settings.html#updates">Updates</a>.</p>
+<h2 id="keys-on-windows-and-linux"><a class="anchor" href="#keys-on-windows-and-linux">#</a>Keys on Windows and Linux</h2>
+<p>These pages show the keys of a Mac. Elsewhere the app shows its own everywhere (menus, tooltips, Settings › Shortcuts); they follow from the Mac's like this:</p>
+<table><thead><tr><th>Mac</th><th>Windows and Linux</th></tr></thead><tbody>
+<tr><td>⌘ (⌘P, ⌘⇧F)</td><td>Ctrl (Ctrl+P, Ctrl+Shift+F)</td></tr>
+<tr><td>⌃ or ⌥ (⌃⇧G, ⌥↑)</td><td>Alt (Alt+Shift+G, Alt+↑)</td></tr>
+<tr><td>⌥← ⌥→, a word at a time</td><td>Ctrl+← Ctrl+→</td></tr>
+<tr><td>⌘← ⌘→, the line's ends</td><td>Home, End</td></tr>
+<tr><td>⌘ and a letter in a terminal (⌘C, ⌘T)</td><td>Ctrl+Shift and the letter (plain Ctrl+C goes to the program)</td></tr>
+</tbody></table>
 <h2 id="first-five-minutes"><a class="anchor" href="#first-five-minutes">#</a>First five minutes</h2>
 <ul>
-<li><strong>Open a folder:</strong> ⌘O, drop a folder on the Dock icon, or pick one on the welcome screen. ⌘⇧N opens another project in a new window, ⌘` switches between them.</li>
+<li><strong>Open a folder:</strong> ⌘O, pick one on the welcome screen, or on a Mac drop one on the Dock icon. ⌘⇧N opens another project in a new window, ⌘` switches between them.</li>
 <li><strong>Find a file:</strong> ⌘P and a few letters. Add <code>:42</code> to go to a line (<code>app.ts:42</code>).</li>
 <li><strong>Split:</strong> ⌘\ splits right, ⌘⇧\ down. ⌘⌥ and an arrow moves between splits.</li>
 <li><strong>Terminal:</strong> ⌘T in the split you're in, or ⌃` for one at the bottom.</li>
@@ -62,7 +89,7 @@ brew install --cask oskl-code</code></pre>
 </tbody></table>
 <footer>Docs for OSKL Code 1.1.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/index.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
 </main>
-<aside class="toc"><p>On this page</p><ul><li><a href="#install">Install</a></li><li><a href="#first-five-minutes">First five minutes</a></li><li><a href="#what-s-in-it">What&#x27;s in it</a></li></ul></aside>
+<aside class="toc"><p>On this page</p><ul><li><a href="#install">Install</a></li><li><a href="#keys-on-windows-and-linux">Keys on Windows and Linux</a></li><li><a href="#first-five-minutes">First five minutes</a></li><li><a href="#what-s-in-it">What&#x27;s in it</a></li></ul></aside>
 </div>
 <script src="search.js"></script>
 </body>

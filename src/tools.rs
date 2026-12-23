@@ -301,7 +301,7 @@ pub fn format(root: &Path, path: &Path, text: &str) -> Result<(String, String), 
             return format_sql(&e, text);
         }
         if matches!(e.as_str(), "py" | "pyi") {
-            let Some((bin, name, args)) = python_formatter(&p, dir, root) else { return Err("No Python formatter found. Install one: brew install ruff".into()) };
+            let Some((bin, name, args)) = python_formatter(&p, dir, root) else { return Err(format!("No Python formatter found. Install one: {}", crate::system::to_install("ruff", "ruff"))) };
             let mut c = command(&bin);
             c.args(args);
             return finish(run_within(c, name.into(), Some(text), &cwd, Some(FORMAT_LIMIT)));
@@ -327,7 +327,7 @@ pub fn format(root: &Path, path: &Path, text: &str) -> Result<(String, String), 
                 "rustfmt" => "rustup",
                 n => n,
             };
-            return Err(format!("{name} not found. Install it: brew install {brew}"));
+            return Err(format!("{name} not found. Install it: {}", crate::system::to_install(name, brew)));
         };
         let mut c = command(&bin);
         c.args(args);
@@ -507,7 +507,8 @@ mod terraform_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("A.java");
         match super::format(&dir, &file, "class A{void f(){int x=1;}}\n") {
-            Ok((out, _)) => assert_eq!(out, "class A {\n  void f() {\n    int x = 1;\n  }\n}\n"),
+            // (Older clang-formats keep the short method on one line.)
+            Ok((out, _)) => assert!(out.starts_with("class A {\n  void f() {") && out.contains("int x = 1;") && out.ends_with("}\n}\n"), "{out}"),
             Err(e) => assert!(e.contains("No Java formatter"), "{e}"),
         }
         std::fs::remove_dir_all(&dir).ok();

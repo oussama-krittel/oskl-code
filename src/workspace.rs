@@ -1716,7 +1716,7 @@ impl Workspace {
         let mut current_file: Option<String> = None;
         for line in lines.iter_mut() {
             let t = line.text.to_string();
-            if !t.starts_with(' ') && (t.starts_with('/') || t.contains('.')) && !t.contains(' ') {
+            if !t.starts_with(' ') && (t.starts_with(crate::system::SEPARATORS) || t.contains('.')) && !t.contains(' ') {
                 current_file = Some(t.trim().to_string());
             } else if line.loc.is_none()
                 && let Some(file) = &current_file
@@ -8175,7 +8175,7 @@ fn resolve(root: &Path, p: &str) -> PathBuf {
 }
 
 fn path_items(root: &Path, head: &str, prefix_args: &str, arg: &str) -> Vec<CmdItem> {
-    let (dir_part, name_prefix) = match arg.rsplit_once('/') {
+    let (dir_part, name_prefix) = match arg.rsplit_once(crate::system::SEPARATORS) {
         Some((d, n)) => (format!("{d}/"), n),
         None => (String::new(), arg),
     };

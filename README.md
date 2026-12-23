@@ -3,21 +3,26 @@
 </p>
 
 <p align="center">
-  <b>A fast, light code editor for macOS.</b><br>
-  Native, drawn by the GPU: about 130 MB of memory with a project open, and it opens instantly. No Electron.
+  <b>A fast, light code editor for macOS, Windows and Linux.</b><br>
+  Native, drawn by the GPU: about 130 MB of memory with a project open on a Mac, and it opens instantly. No Electron.
 </p>
 
 <p align="center">
   <a href="https://github.com/oussama-krittel/oskl-code/releases/latest"><img src="https://img.shields.io/github/v/release/oussama-krittel/oskl-code?label=release" alt="Latest release"></a>
   <a href="https://github.com/oussama-krittel/oskl-code/releases"><img src="https://img.shields.io/github/downloads/oussama-krittel/oskl-code/total" alt="Downloads"></a>
-  <img src="https://img.shields.io/badge/macOS-13%2B-black?logo=apple" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-black" alt="macOS, Windows and Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust" alt="Built with Rust">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/oussama-krittel/oskl-code" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg"><b>⬇ Download for macOS</b></a>
-  &nbsp;·&nbsp; <a href="https://oussama-krittel.github.io/oskl-code/"><b>Docs</b></a>
+  <b>⬇ Download for</b> <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg"><b>macOS</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip"><b>Windows</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz"><b>Linux</b></a> (<a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz">arm64</a>)
+</p>
+
+<p align="center">
+  <a href="https://oussama-krittel.github.io/oskl-code/"><b>Docs</b></a>
   &nbsp;·&nbsp; <a href="#install">Install</a>
 </p>
 
@@ -29,9 +34,9 @@
 
 | | OSKL Code | Typical Electron editor |
 |---|---|---|
-| Memory with a project open | ~130 MB | 500 MB – 1.5 GB |
+| Memory with a project open (macOS) | ~130 MB | 500 MB – 1.5 GB |
 | Startup | instant | seconds |
-| Download | ~80 MB, Apple Silicon and Intel | 300+ MB |
+| Download (macOS) | ~80 MB, Apple Silicon and Intel | 300+ MB |
 
 One native process written in Rust, drawn on the GPU with GPUI (the framework behind Zed). Big repositories and many splits stay smooth.
 
@@ -50,6 +55,8 @@ One native process written in Rust, drawn on the GPU with GPUI (the framework be
 
 ## Install
 
+### macOS
+
 macOS 13 or later, Apple Silicon or Intel.
 
 1. Download [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg).
@@ -63,11 +70,35 @@ brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code
 brew install --cask oskl-code
 ```
 
+### Windows
+
+Windows 10 or 11, 64-bit. [Git for Windows](https://git-scm.com/download/win) is needed for Git.
+
+1. Download [OSKL-Code-Windows-x64.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip) and extract it.
+2. Double-click `install.cmd` in the folder. It installs the app for you alone (no administrator needed), with an entry in the Start menu and the `oskl` command.
+3. If Windows says it doesn't know the app (it isn't signed yet), click **More info**, then **Run anyway**.
+
+### Linux
+
+A desktop with Wayland or X11, and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer).
+
+1. Download [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz), or [arm64](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz).
+2. Extract it and run the installer. It installs the app for you alone, with an entry in your desktop's menu and the `oskl` command:
+
+```bash
+tar -xzf OSKL-Code-Linux-x64.tar.gz
+./oskl-code/install.sh
+```
+
+`install.cmd -Remove` on Windows and `./oskl-code/install.sh --remove` on Linux take it away again.
+
+### Updates
+
 The app tells you when a new version is out and installs it when you click **Update**.
 
 ### Build from source
 
-With Rust and Xcode Command Line Tools installed:
+On a Mac, with Rust and Xcode Command Line Tools installed (for Windows and Linux see [CONTRIBUTING.md](CONTRIBUTING.md#building)):
 
 ```bash
 git clone https://github.com/oussama-krittel/oskl-code.git

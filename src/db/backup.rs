@@ -41,13 +41,26 @@ fn install_hint(tool: &str) -> &'static str {
     }
 }
 
+/// Where Windows' installers put these tools, without adding them to PATH: a folder for each version.
+fn installed_dirs() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let programs = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_default();
+    let versions = |d: &str| std::fs::read_dir(programs.join(d)).into_iter().flatten().flatten().map(|e| e.path().join("bin")).collect::<Vec<_>>();
+    let mut dirs: Vec<PathBuf> = ["PostgreSQL", "MySQL", "MongoDB/Tools"].into_iter().flat_map(versions).collect();
+    // The newest first.
+    dirs.sort_by(|a, b| b.cmp(a));
+    dirs
+}
+
 /// The full path of `tool`, from the login shell's PATH and the usual places.
 pub fn find_tool(tool: &str) -> Result<PathBuf, String> {
     crate::tools::search_path()
         .into_iter()
         .chain(MORE_DIRS.iter().map(PathBuf::from))
-        .map(|d| d.join(tool))
-        .find(|p| p.is_file())
+        .chain(installed_dirs())
+        .find_map(|d| crate::tools::runs_from(&d, tool))
         .ok_or_else(|| format!("{tool} isn't installed (it isn't on your PATH). {}", install_hint(tool)))
 }
 

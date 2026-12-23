@@ -14,7 +14,7 @@
   <span class="version" title="These docs are for this version">1.1.0</span>
   <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
   <div id="results" hidden></div>
-  <nav class="links"><a href="https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+  <nav class="links"><a href="index.html#install">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
 </header>
 <div class="frame">
 <aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html">Notes and diagrams</a></li><li><a href="settings.html" class="here">Settings and commands</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
@@ -22,11 +22,11 @@
 <h1>Settings and commands</h1>
 <h2 id="settings"><a class="anchor" href="#settings">#</a>Settings</h2>
 <p>⌘, opens Settings in the sidebar: theme, zoom, layout, sidebar side, editor, Markdown, updates and shortcuts. Many settings are also in the status bar (Format, Wrap, Minimap, Auto Save) and on the command line.</p>
-<p>They're kept in <code>~/.config/oskl/settings</code> as plain <code>key = value</code> lines: <code>sidebar</code>, <code>nav</code>, <code>spaces</code>, <code>theme</code>, <code>ui_zoom</code>, <code>font_size</code>, <code>autosave</code>, <code>formatonsave</code>, <code>blame</code>, <code>wrap</code>, <code>minimap</code>, <code>stickyscroll</code>, <code>mdopen</code>, <code>updates</code>. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.</p>
+<p>They're kept in <code>~/.config/oskl/settings</code> (in your user folder, on Windows too) as plain <code>key = value</code> lines: <code>sidebar</code>, <code>nav</code>, <code>spaces</code>, <code>theme</code>, <code>ui_zoom</code>, <code>font_size</code>, <code>autosave</code>, <code>formatonsave</code>, <code>blame</code>, <code>wrap</code>, <code>minimap</code>, <code>stickyscroll</code>, <code>mdopen</code>, <code>updates</code>. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.</p>
 <h2 id="shortcuts"><a class="anchor" href="#shortcuts">#</a>Shortcuts</h2>
 <p><strong>Settings › Shortcuts</strong> (⌘K ⌘S) lists every shortcut, searchable. Click one to change it; pause after ⌘K to see what can follow. The <a href="shortcuts.html">shortcuts page</a> has the full list.</p>
 <h3 id="shortcuts-as-a-file"><a class="anchor" href="#shortcuts-as-a-file">#</a>Shortcuts as a file</h3>
-<p><strong>Export…</strong> saves every command with its keys, what it does and where it works as a JSON file. Edit it by hand, or give it to an AI assistant and ask for the keys you want: the file explains its own format and lists the keys macOS keeps for itself.</p>
+<p><strong>Export…</strong> saves every command with its keys, what it does and where it works as a JSON file. Edit it by hand, or give it to an AI assistant and ask for the keys you want: the file explains its own format and lists the keys your system keeps for itself.</p>
 <p><strong>Import…</strong> reads the file back and shows what would change before anything does: each command with its old and new keys, and what can't be used and why (a key that's already taken, a name it doesn't know). Only the commands in the file change, so a short file with three of them is fine:</p>
 <pre><code>{ &quot;shortcuts&quot;: [{ &quot;command&quot;: &quot;editor::FindUsages&quot;, &quot;keys&quot;: &quot;cmd-shift-u&quot; }] }</code></pre>
 <p>After an import, <strong>Undo import</strong> puts the shortcuts from before it back.</p>

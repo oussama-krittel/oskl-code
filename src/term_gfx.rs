@@ -12,8 +12,9 @@
 use base64::Engine as _;
 use gpui::RenderImage;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::{fs::File, io::Read};
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 /// First placeholder character; the row and column of the cell in the picture are added to it.

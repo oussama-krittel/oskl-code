@@ -204,11 +204,11 @@ pub fn section_header(id: impl Into<ElementId>, title: &str, open: bool, toggle:
 }
 
 pub fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit(crate::system::SEPARATORS).next().unwrap_or(path)
 }
 
 pub fn file_dir(path: &str) -> &str {
-    path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+    path.rsplit_once(crate::system::SEPARATORS).map(|(d, _)| d).unwrap_or("")
 }
 
 pub struct TextTooltip(SharedString);

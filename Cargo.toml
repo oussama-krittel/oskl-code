@@ -2,12 +2,12 @@
 name = "oskl"
 version = "1.1.0"
 edition = "2024"
-description = "A fast, lightweight code editor for macOS"
+description = "A fast, lightweight code editor for macOS, Windows and Linux"
 license = "MIT"
 
 [dependencies]
 alacritty_terminal = "0.26"
-# Databases: one background thread runs them all (tokio, current-thread); TLS is macOS's own
+# Databases: one background thread runs them all (tokio, current-thread); TLS is the system's own
 # except for MongoDB, whose driver only does rustls.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util", "fs"] }
 tokio-util = { version = "0.7", default-features = false, features = ["compat", "io"] }
@@ -31,7 +31,7 @@ base64 = "0.22"
 mongodb = "3"
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
-# API requests: an HTTP client (HTTP/2, macOS TLS, proxies), WebSocket, scripts (QuickJS),
+# API requests: an HTTP client (HTTP/2, the system's TLS, proxies), WebSocket, scripts (QuickJS),
 # JSONPath and JSON Schema for tests, hashes for Digest and AWS signatures.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy", "charset", "multipart", "stream", "gzip", "brotli", "deflate", "zstd", "socks"] }
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
@@ -63,7 +63,7 @@ miniz_oxide = "0.8"
 memchr = "2"
 quick-xml = "0.41"
 encoding_rs = "0.8.42"
-# PDF pages drawn by macOS go to the GPU as bitmaps (the same crates GPUI uses).
+# PDF pages go to the GPU as bitmaps (the same crates GPUI uses).
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 notify = "6"
@@ -139,6 +139,10 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# Build scripts only run while building: nothing to strip (and Rust's own tool for it fails on a Mac).
+[profile.release.build-override]
+strip = false
 
 [profile.dev]
 opt-level = 1

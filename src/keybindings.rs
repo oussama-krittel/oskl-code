@@ -120,7 +120,7 @@ fn text_elsewhere(t: &str) -> String {
         '⇧' => Some("shift-"),
         _ => None,
     };
-    let t = t.replace("Reveal in Finder", "Show in File Manager").replace("open Finder", "open the file manager").replace("app macOS uses", "app your system uses").replace("your Keychain", "your password store").replace("the Keychain", "the password store");
+    let t = t.replace("Reveal in Finder", if cfg!(windows) { "Show in File Explorer" } else { "Show in File Manager" }).replace("open Finder", if cfg!(windows) { "open File Explorer" } else { "open the file manager" }).replace("app macOS uses", "app your system uses").replace("your Keychain", "your password store").replace("the Keychain", "the password store");
     let (mut out, mut rest) = (String::new(), t.as_str());
     while let Some(at) = rest.find(['⌘', '⌃', '⌥', '⇧']) {
         out.push_str(&rest[..at]);

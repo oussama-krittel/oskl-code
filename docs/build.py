@@ -171,7 +171,7 @@ def shortcuts_page():
 
 def page(meta, body, nav, toc, name):
     title = meta.get("title", "OSKL Code")
-    summary = meta.get("summary", "How to use OSKL Code, a fast, light code editor for macOS.")
+    summary = meta.get("summary", "How to use OSKL Code, a fast, light code editor for macOS, Windows and Linux.")
     source = name.replace(".html", ".md")
     edit = f'<a href="{REPO}/blob/main/docs/src/{source}">Edit this page</a> · ' if (SRC / source).exists() else ""
     on_page = "".join(f'<li><a href="#{a}">{html.escape(t)}</a></li>' for a, t in toc)
@@ -194,7 +194,7 @@ def page(meta, body, nav, toc, name):
   <span class="version" title="These docs are for this version">{VERSION}</span>
   <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
   <div id="results" hidden></div>
-  <nav class="links"><a href="{REPO}/releases/latest/download/OSKL-Code-macOS.dmg">Download</a><a href="{REPO}">GitHub</a></nav>
+  <nav class="links"><a href="index.html#install">Download</a><a href="{REPO}">GitHub</a></nav>
 </header>
 <div class="frame">
 <aside class="side"><ul>{links}</ul></aside>

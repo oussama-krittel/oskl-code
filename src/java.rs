@@ -503,7 +503,7 @@ pub fn format_command(path: &Path, dir: &Path, root: &Path) -> Result<(Command, 
         c.arg(format!("--assume-filename={}", path.to_string_lossy()));
         return Ok((c, "clang-format"));
     }
-    Err("No Java formatter found. Install one: brew install google-java-format".into())
+    Err(format!("No Java formatter found. Install one: {}", crate::system::to_install("google-java-format", "google-java-format")))
 }
 
 // ---------------------------------------------------------------- go to definition

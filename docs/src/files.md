@@ -11,11 +11,11 @@ summary: The explorer, finding files and symbols, search and replace, and previe
 - A single click previews a file and keeps the keyboard in the explorer; a double click or Enter opens it to edit.
 - ⌘-click adds a file or folder to the selection or takes it out, ⇧-click (or ⇧↑ and ⇧↓) selects a range, ⌘A selects everything shown and Esc goes back to one. Delete, cut, copy, paste, duplicate, open, copy path and dragging then act on all of them, and right-click has a menu for them (two files: **Compare Selected**).
 - Drag files and folders onto a folder to move them there, after asking; hold ⌥ to copy. Dragged into a split, files open there.
-- Right-click for New File, New Folder, Rename (F2), Delete (⌘⌫, to the Trash after asking), Cut, Copy, Paste, Duplicate, Copy Path, Reveal in Finder and Open in Terminal.
+- Right-click for New File, New Folder, Rename (F2), Delete (⌘⌫, to the Trash after asking), Cut, Copy, Paste, Duplicate, Copy Path, Reveal in Finder (Show in File Explorer on Windows, Show in File Manager on Linux) and Open in Terminal.
 - Files are coloured by their Git status; ignored files are dimmed.
 - **Add Folder to Workspace** (right-click, or `:add-folder`) adds another root folder, remembered with the project.
 - **Compare:** Select for Compare, then Compare with Selected. `:compare-clipboard` compares the file, or its selection, with the clipboard.
-- **Open in Default App** (⌥⌘O) opens a file the way Finder would.
+- **Open in Default App** (⌥⌘O) opens a file with the app your system uses for it.
 
 ![The explorer with two files side by side](img/files.png)
 
@@ -41,7 +41,7 @@ In a file, ⌘F finds and ⌥⌘F replaces. With several lines selected, the sea
 
 - **Pictures** (PNG, JPEG, GIF, WebP and more) open as pictures with their size; a click switches the background between dark and light.
 - **Markdown and SVG:** ⇧⌘V shows the page in place, ⌃⌘V beside the text, following as you type.
-- **PDF** pages are drawn by macOS, with their text selectable.
+- **PDF** pages, with their text selectable.
 - **Word** (.docx) shows as real pages: fonts, tables, pictures, headers, footers and page numbers.
 - **PowerPoint** (.pptx) shows its slides, with their shapes, charts, tables and pictures. **One at a time** fits a slide to the split; the arrow keys go through them.
 - **Excel** (.xlsx, and the older .xls) shows a table per sheet, big files included; **CSV** a table.

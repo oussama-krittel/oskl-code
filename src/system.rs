@@ -51,6 +51,25 @@ pub fn slashed(p: &Path) -> String {
     if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() }
 }
 
+/// What stands between a path's folders: Windows takes both.
+pub const SEPARATORS: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+
+/// `path:12:3 …` as the path and what follows its first colon (none: ""). A drive's own colon
+/// (`C:\a.rs:12`) is part of the path.
+pub fn split_place(s: &str) -> (&str, &str) {
+    let b = s.as_bytes();
+    let drive = if b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\') { 2 } else { 0 };
+    match s[drive..].find(':') {
+        Some(i) => (&s[..drive + i], &s[drive + i + 1..]),
+        None => (s, ""),
+    }
+}
+
+/// How to install a missing tool, for a message: Homebrew's command on a Mac, its name elsewhere.
+pub fn to_install(tool: &str, brew: &str) -> String {
+    if cfg!(target_os = "macos") { format!("brew install {brew}") } else { format!("{tool}, somewhere on your PATH") }
+}
+
 /// Only this user can read the file these options make. (On Windows the user's own folder,
 /// where the app's files are, already keeps others out.)
 pub fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
@@ -218,7 +237,6 @@ pub fn folder_of(pid: u32) -> Option<PathBuf> {
 /// `tar`: Windows has one of its own (Git's, which may come first on PATH, reads no ZIPs).
 pub const TAR: &str = if cfg!(windows) { r"C:\Windows\System32\tar.exe" } else { "tar" };
 
-#[cfg(not(windows))]
 /// The shell to use when `$SHELL` doesn't say.
 pub const SHELL: &str = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" };
 
@@ -265,6 +283,10 @@ mod tests {
 
     #[test]
     fn windows_paths_read_as_people_write_them() {
+        assert_eq!(split_place(r"C:\shop\a.rs:12:3"), (r"C:\shop\a.rs", "12:3"));
+        assert_eq!(split_place("src/a.rs:12"), ("src/a.rs", "12"));
+        assert_eq!(split_place("a:12"), ("a", "12"));
+        assert_eq!(split_place(r"C:\shop\a.rs"), (r"C:\shop\a.rs", ""));
         let plain = |s: &str| plain_path(PathBuf::from(s)).to_string_lossy().into_owned();
         assert_eq!(plain(r"\\?\C:\shop\a.rs"), r"C:\shop\a.rs");
         assert_eq!(plain(r"\\?\UNC\server\share\a"), r"\\server\share\a");

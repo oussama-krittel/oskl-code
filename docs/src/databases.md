@@ -10,7 +10,7 @@ The Data view (⌥⌘4). PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis a
 
 ## Connecting
 
-Add a connection with its host, port, user and password (for SQLite, the file). Passwords are kept in the macOS Keychain. Connect through an SSH tunnel, make a connection read-only (it asks before anything that writes), and give it a colour, which shows as a dot on its tabs.
+Add a connection with its host, port, user and password (for SQLite, the file). Passwords are kept in the macOS Keychain, Windows' Credential Manager or your Linux desktop's keyring. Connect through an SSH tunnel, make a connection read-only (it asks before anything that writes), and give it a colour, which shows as a dot on its tabs.
 
 A SQLite file (`.db`, `.sqlite`, `.sqlite3`, `.db3`) opens from the explorer or ⌘P: a double click or Enter connects to it and shows its tables.
 

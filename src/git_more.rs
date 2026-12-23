@@ -226,6 +226,14 @@ impl Bisect {
     }
 }
 
+/// The answer git writes at the end of a bisect's log: "# first bad commit: [sha] subject", with
+/// quotes around "bad" since Git 2.55.
+fn first_bad(log: &str) -> Option<(String, String)> {
+    let line = log.lines().rev().find_map(|l| l.strip_prefix("# first bad commit: [").or_else(|| l.strip_prefix("# first 'bad' commit: [")))?;
+    let (sha, subject) = line.split_once("] ")?;
+    Some((sha.to_string(), subject.to_string()))
+}
+
 /// The bisect in progress, if any (a cheap look at `.git` while there is none).
 pub fn bisect_state(root: &Path) -> Option<Bisect> {
     let dir = git_dir(root)?;
@@ -242,12 +250,7 @@ pub fn bisect_state(root: &Path) -> Option<Bisect> {
             vars.lines().find_map(|l| l.strip_prefix("bisect_steps=")).and_then(|n| n.trim().parse().ok())
         })
         .flatten();
-    // git writes the answer at the end of the log: "# first bad commit: [sha] subject".
-    let found = std::fs::read_to_string(dir.join("BISECT_LOG")).ok().and_then(|log| {
-        let line = log.lines().rev().find_map(|l| l.strip_prefix("# first bad commit: ["))?;
-        let (sha, subject) = line.split_once("] ")?;
-        Some((sha.to_string(), subject.to_string()))
-    });
+    let found = std::fs::read_to_string(dir.join("BISECT_LOG")).ok().and_then(|log| first_bad(&log));
     Some(Bisect { bad, good: goods.len(), steps, found })
 }
 
@@ -637,6 +640,14 @@ mod tests {
         sh("git switch -qc feature");
         assert_eq!(default_branch_checked_out(&dir), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_bisects_answer_is_read_from_old_and_new_git() {
+        for log in ["git bisect start\n# first bad commit: [abc] c5\n", "git bisect start\n# first 'bad' commit: [abc] c5\n"] {
+            assert_eq!(first_bad(log), Some(("abc".into(), "c5".into())));
+        }
+        assert_eq!(first_bad("git bisect start\n# bad: [abc] c7\n"), None);
     }
 
     #[test]

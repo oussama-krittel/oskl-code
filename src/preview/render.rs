@@ -111,9 +111,8 @@ pub(super) fn open_link(url: &str, base: &Path, open: &Opener, window: &mut Wind
 pub(super) fn split_file_ref(url: &str) -> (&str, Option<usize>) {
     let (path, frag) = url.split_once('#').unwrap_or((url, ""));
     let line = frag.strip_prefix('L').and_then(|l| l.split('-').next()?.parse().ok());
-    let mut parts = path.splitn(3, ':');
-    let p = parts.next().unwrap_or("");
-    match parts.next().and_then(|l| l.parse().ok()) {
+    let (p, rest) = crate::system::split_place(path);
+    match rest.split(':').next().and_then(|l| l.parse().ok()) {
         Some(l) => (p, Some(l)),
         None => (path, line),
     }

@@ -5,11 +5,13 @@ summary: Install OSKL Code and find your way around in five minutes.
 
 # OSKL Code
 
-A fast, light code editor for macOS. Native, drawn by the GPU, about 130 MB of memory with a project open, and it opens instantly. VS Code's keys and layout, with Git, databases, an API client and a real terminal built in.
+A fast, light code editor for macOS, Windows and Linux. Native, drawn by the GPU, about 130 MB of memory with a project open on a Mac, and it opens instantly. VS Code's keys and layout, with Git, databases, an API client and a real terminal built in.
 
 ![OSKL Code with its views as tabs in the title bar, three repositories in Source Control and two files side by side](img/layout-title-bar.png)
 
 ## Install
+
+### macOS
 
 macOS 13 or later, Apple Silicon or Intel.
 
@@ -28,11 +30,47 @@ brew tap oussama-krittel/oskl-code https://github.com/oussama-krittel/oskl-code
 brew install --cask oskl-code
 ```
 
+### Windows
+
+Windows 10 or 11, 64-bit. [Git for Windows](https://git-scm.com/download/win) is needed for Git.
+
+1. Download [OSKL-Code-Windows-x64.zip](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Windows-x64.zip) and extract it.
+2. Double-click `install.cmd` in the folder. It installs the app for you alone (no administrator needed), with an entry in the Start menu and the `oskl` command.
+3. If Windows says it doesn't know the app (it isn't signed yet), click **More info**, then **Run anyway**.
+
+### Linux
+
+A desktop with Wayland or X11, and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer).
+
+1. Download [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-x64.tar.gz), or [arm64](https://github.com/oussama-krittel/oskl-code/releases/latest/download/OSKL-Code-Linux-arm64.tar.gz).
+2. Extract it and run the installer. It installs the app for you alone, with an entry in your desktop's menu and the `oskl` command:
+
+```
+tar -xzf OSKL-Code-Linux-x64.tar.gz
+./oskl-code/install.sh
+```
+
+`install.cmd -Remove` on Windows and `./oskl-code/install.sh --remove` on Linux take it away again.
+
+### Updates
+
 Once installed, the app tells you when a new version is out and installs it when you click Update: see [Updates](settings.html#updates).
+
+## Keys on Windows and Linux
+
+These pages show the keys of a Mac. Elsewhere the app shows its own everywhere (menus, tooltips, Settings › Shortcuts); they follow from the Mac's like this:
+
+| Mac | Windows and Linux |
+|---|---|
+| ⌘ (⌘P, ⌘⇧F) | Ctrl (Ctrl+P, Ctrl+Shift+F) |
+| ⌃ or ⌥ (⌃⇧G, ⌥↑) | Alt (Alt+Shift+G, Alt+↑) |
+| ⌥← ⌥→, a word at a time | Ctrl+← Ctrl+→ |
+| ⌘← ⌘→, the line's ends | Home, End |
+| ⌘ and a letter in a terminal (⌘C, ⌘T) | Ctrl+Shift and the letter (plain Ctrl+C goes to the program) |
 
 ## First five minutes
 
-- **Open a folder:** ⌘O, drop a folder on the Dock icon, or pick one on the welcome screen. ⌘⇧N opens another project in a new window, ⌘\` switches between them.
+- **Open a folder:** ⌘O, pick one on the welcome screen, or on a Mac drop one on the Dock icon. ⌘⇧N opens another project in a new window, ⌘\` switches between them.
 - **Find a file:** ⌘P and a few letters. Add `:42` to go to a line (`app.ts:42`).
 - **Split:** ⌘\\ splits right, ⌘⇧\\ down. ⌘⌥ and an arrow moves between splits.
 - **Terminal:** ⌘T in the split you're in, or ⌃\` for one at the bottom.

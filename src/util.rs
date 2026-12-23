@@ -76,8 +76,8 @@ pub fn fuzzy(query: &str, candidate: &str) -> Option<(i64, Vec<usize>)> {
 pub fn parse_location(line: &str) -> Option<(String, usize, usize)> {
     for token in line.split_whitespace() {
         let token = token.trim_matches(|c: char| c == '(' || c == ')' || c == ',' || c == '\'' || c == '"');
-        let mut parts = token.split(':');
-        let path = parts.next()?;
+        let (path, rest) = crate::system::split_place(token);
+        let mut parts = rest.split(':');
         if path.is_empty() || !path.contains('.') {
             continue;
         }

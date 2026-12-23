@@ -5,12 +5,18 @@ Thanks for taking a look. OSKL Code is a small project and every fix, bug report
 ## Where to start
 
 - Issues labelled [good first issue](https://github.com/oussama-krittel/oskl-code/labels/good%20first%20issue) are small and point at the file to change. Leave a comment if you pick one up so nobody does the same work twice.
-- Found a bug? Open an issue with your macOS version, what you did, and what happened. A screenshot or a short recording helps a lot.
+- Found a bug? Open an issue with your system and its version, what you did, and what happened. A screenshot or a short recording helps a lot.
 - Want to add something bigger? Open an issue first and describe it, so we can agree on the approach before you spend time on it.
 
 ## Building
 
-You need a Mac (macOS 13 or later), Xcode Command Line Tools and Rust. `rust-toolchain.toml` pins the Rust version, so rustup picks the right one for you.
+You need Rust, and:
+
+- **macOS** 13 or later: Xcode Command Line Tools.
+- **Linux:** the packages in [`.github/actions/linux/action.yml`](.github/actions/linux/action.yml).
+- **Windows:** Visual Studio's C++ build tools with the Windows SDK, and Git for Windows (the tests use its `sh`).
+
+`rust-toolchain.toml` pins the Rust version, so rustup picks the right one for you.
 
 ```bash
 git clone https://github.com/oussama-krittel/oskl-code.git
@@ -19,7 +25,9 @@ cargo run -- .        # debug build, opens this repo in the editor
 cargo test            # unit and UI tests
 ```
 
-The first build takes a few minutes. While working on the app, `PROFILE=local ./packaging/build-app.sh` builds and installs it much faster: it skips the last optimizations and builds again only what changed.
+The first build takes a few minutes. While working on the app, `PROFILE=local ./packaging/build-app.sh` builds and installs it much faster: it skips the last optimizations and builds again only what changed. `packaging/linux/build.sh` and `packaging/windows/build.ps1` make the downloads for the other two.
+
+Every push is tested on Linux and Windows by the Check workflow. What a system does its own way is in `src/system.rs` and the files named after a system beside it (`_windows`, `_mac`, `_other`).
 
 ## Pull requests
 
@@ -50,10 +58,10 @@ cargo test            # unit and UI tests (the UI tests use real clicks and keys
 | `src/complete.rs`, `src/definition.rs` | Suggestions, tag closing, go to definition |
 | `packaging/build-app.sh` | Builds and installs the `.app` |
 | `packaging/render-icon.sh` | Draws the icon again after a change to `packaging/logo-art.svg` |
-| `.github/workflows/release.yml`, `Casks/oskl-code.rb` | Release builds (`.dmg`, `.zip`) and the Homebrew cask |
+| `.github/workflows/release.yml`, `Casks/oskl-code.rb` | Release builds for macOS, Windows and Linux, and the Homebrew cask |
 | `.github/workflows/libraries.yml` | Builds the libraries on `main` when they change, for releases to reuse |
 
-**Releasing:** set `version` in `Cargo.toml`, rebuild the docs (they show the version), then push a matching tag (`git tag v1.0.0 && git push origin v1.0.0`). The Release workflow builds for Apple Silicon and Intel at the same time, joins the two into one app and attaches the `.dmg`, the `.zip` and `SHA256SUMS.txt` to a draft release; write the notes (below) and publish it. The download link, Homebrew and the app's own update check always take the latest release. Run the workflow by hand from the Actions tab to build the files without a release.
+**Releasing:** set `version` in `Cargo.toml`, rebuild the docs (they show the version), then push a matching tag (`git tag v1.0.0 && git push origin v1.0.0`). The Release workflow builds for macOS (Apple Silicon and Intel, joined into one app), Linux (x64, arm64) and Windows (x64) at the same time and attaches the files and `SHA256SUMS.txt` to a draft release; write the notes (below) and publish it. The download link, Homebrew and the app's own update check always take the latest release. Run the workflow by hand from the Actions tab to build the files without a release.
 
 GPUI compiles its Metal shaders when the app starts (the `runtime_shaders` feature), so you don't need to download the Metal toolchain. To precompile them instead, run `xcodebuild -downloadComponent MetalToolchain` and remove that feature in `Cargo.toml`.
 

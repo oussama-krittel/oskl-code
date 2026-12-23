@@ -249,8 +249,9 @@ fn parse_clang(text: &str, file: &Path, dir: &Path) -> Vec<Diag> {
     let want = canon(file);
     text.lines()
         .filter_map(|l| {
-            let mut parts = l.splitn(5, ':');
-            let (path, row, col, kind, msg) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.trim(), parts.next()?.trim());
+            let (path, rest) = crate::system::split_place(l);
+            let mut parts = rest.splitn(4, ':');
+            let (row, col, kind, msg) = (parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.trim(), parts.next()?.trim());
             let severity = match kind {
                 "error" | "fatal error" => Severity::Error,
                 "warning" => Severity::Warning,

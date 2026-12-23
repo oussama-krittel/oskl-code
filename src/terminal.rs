@@ -277,7 +277,7 @@ impl TerminalView {
         let shell = String::from("powershell");
         #[cfg(not(windows))]
         let shell = std::env::var("SHELL").unwrap_or_else(|_| if cfg!(target_os = "macos") { "zsh" } else { crate::system::SHELL }.into());
-        let title = shell.rsplit('/').next().unwrap_or("shell").to_string();
+        let title = shell.rsplit(crate::system::SEPARATORS).next().unwrap_or("shell").to_string();
         Self {
             focus: cx.focus_handle(),
             term,

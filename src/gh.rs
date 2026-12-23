@@ -14,7 +14,7 @@ fn gh_bin() -> std::path::PathBuf {
         return bin.into();
     }
     let dirs = crate::tools::search_path().into_iter().chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(Into::into));
-    dirs.map(|d| d.join("gh")).find(|p| p.is_file()).unwrap_or_else(|| "gh".into())
+    dirs.into_iter().find_map(|d| crate::tools::runs_from(&d, "gh")).unwrap_or_else(|| "gh".into())
 }
 
 fn gh(root: &Path, args: &[&str]) -> Result<String> {

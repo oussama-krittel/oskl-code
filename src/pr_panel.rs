@@ -377,7 +377,7 @@ impl PrPanel {
                 .child(div().text_color(theme::fg_muted()).child("Fetching pull requests from GitHub…"))
                 .into_any_element(),
             Some(Err(e)) if e.contains("No such file") || e.contains("not found") => {
-                ui::empty_state("pull-request", "GitHub CLI not found", "Install it (brew install gh), then sign in with gh auth login.").into_any_element()
+                ui::empty_state("pull-request", "GitHub CLI not found", if cfg!(target_os = "macos") { "Install it (brew install gh), then sign in with gh auth login." } else { "Install it from cli.github.com, then sign in with gh auth login." }).into_any_element()
             }
             Some(Err(e)) if e.contains("auth") => ui::empty_state("pull-request", "Sign in to GitHub", "Run gh auth login in a terminal, then refresh.").into_any_element(),
             Some(Err(e)) => ui::empty_state("warning", "Couldn't list the pull requests", e.lines().next().unwrap_or("").to_string()).into_any_element(),
