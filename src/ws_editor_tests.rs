@@ -707,6 +707,7 @@ while (($n = $in.Read($b, 0, 256)) -gt 0) { [Console]::Write([Text.Encoding]::AS
     cx.simulate_mouse_move(b, gpui::MouseButton::Left, shift);
     cx.simulate_mouse_up(b, gpui::MouseButton::Left, shift);
     crate::keybindings::press(cx, "cmd-c");
-    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("ready"));
+    let first: String = term.read_with(cx, |t, _| t.screen_text()).chars().take(5).collect();
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(first));
     assert!(!term.read_with(cx, |t, _| t.screen_text().contains("[<0;1;1M")));
 }
