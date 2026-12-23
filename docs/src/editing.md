@@ -64,7 +64,7 @@ The function, class or heading you're in stays at the top (up to three levels; a
 
 ## Markdown
 
-A Markdown file opens as text, as its page, or both side by side: Settings › Markdown, or the Code, Preview and Beside switch in its bar. The page draws tables, task lists, Mermaid diagrams and code, follows links between files, and exports to HTML or PDF.
+A Markdown file opens as text, as its page, or both side by side: Settings › Markdown, or the Code, Preview and Beside switch in its bar. The page draws tables, task lists, Mermaid diagrams and code, follows links between files, and exports to HTML or PDF (on Windows and Linux a PDF is made with your browser: Edge, Chrome, Chromium or Brave).
 
 ## New files
 
