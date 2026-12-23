@@ -510,3 +510,45 @@ fn shortcuts_are_imported_from_a_file_after_a_look_and_can_be_undone(cx: &mut Te
     assert!(!works(cx, "ctrl-alt-cmd-f16") && works(cx, "ctrl-cmd-o"), "as before");
     assert!(crate::keybindings::Config::before_import().is_none());
 }
+
+#[gpui::test]
+fn documents_and_pictures_go_full_screen(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        repo(dir);
+        std::fs::write(dir.join("dot.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><rect width='20' height='10'/></svg>").unwrap();
+        let body = "<w:document><w:body><w:p><w:r><w:t>Dear team</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r><w:r><w:t>Thanks</w:t></w:r></w:p></w:body></w:document>";
+        crate::office::tests::zip(&dir.join("letter.docx"), &[("word/document.xml", body)]);
+    });
+    open(&ws, cx, "letter.docx");
+    for _ in 0..200 {
+        if shown(cx, "page-0") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(shown(cx, "title-bar") && shown(cx, "page-0"));
+    click(cx, "present");
+    assert!(shown(cx, "present") && shown(cx, "present-note") && shown(cx, "page-0"));
+    assert!(ws.read_with(cx, |ws, _| ws.shown.is_some()));
+    // Only the page: the bars around it are gone, and the arrows go through its pages.
+    let page = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |ws, cx| match &ws.tabs[ws.active.unwrap()].kind {
+            TabKind::Preview(v) => v.read(cx).page_shown(cx),
+            _ => panic!(),
+        })
+    };
+    assert_eq!(page(&ws, cx), 0);
+    cx.simulate_keystrokes("right");
+    assert_eq!(page(&ws, cx), 1);
+    cx.simulate_keystrokes("escape");
+    assert!(shown(cx, "title-bar") && ws.read_with(cx, |ws, _| ws.shown.is_none()));
+    // The keys do the same, and the keyboard is back in the document after.
+    cx.simulate_keystrokes("cmd-enter");
+    assert!(ws.read_with(cx, |ws, _| ws.shown.is_some()));
+    cx.simulate_keystrokes("cmd-enter");
+    assert!(ws.read_with(cx, |ws, _| ws.shown.is_none()));
+    // Nothing to show: nothing happens.
+    open(&ws, cx, "notes.md");
+    ws.update_in(cx, |ws, window, cx| ws.run_command("fullscreen", window, cx));
+    assert!(ws.read_with(cx, |ws, _| ws.shown.is_none()));
+}

@@ -42,5 +42,8 @@ In a file, ⌘F finds and ⌥⌘F replaces. With several lines selected, the sea
 - **Pictures** (PNG, JPEG, GIF, WebP and more) open as pictures with their size; a click switches the background between dark and light.
 - **Markdown and SVG:** ⇧⌘V shows the page in place, ⌃⌘V beside the text, following as you type.
 - **PDF** pages are drawn by macOS, with their text selectable.
-- **Word** (.docx) shows as a page with its fonts, colours, tables and pictures; **Excel** (.xlsx) as tables, one per sheet; **CSV** as a table.
+- **Word** (.docx) shows as real pages: fonts, tables, pictures, headers, footers and page numbers.
+- **PowerPoint** (.pptx) shows its slides, with their shapes, charts, tables and pictures. **One at a time** fits a slide to the split; the arrow keys go through them.
+- **Excel** (.xlsx) shows a table per sheet, big files included; **CSV** a table.
+- **Full screen:** ⌘Enter, `:present` or the button in the split's bar shows a document, a sheet, slides or a picture on the whole screen. The arrows turn pages, Esc comes back.
 - **`.env` files** show their values as dots except on the cursor's line, here and in diffs and search results, so sharing your screen is safe.

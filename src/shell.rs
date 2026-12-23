@@ -429,6 +429,7 @@ impl Workspace {
             .child(divider())
             .child(tab("nav-data", "Data", Side::Databases, "Databases", 0, self, cx))
             .child(tab("nav-api", "API", Side::Api, "API: requests, collections, environments", 0, self, cx))
+            .child(tab("nav-notes", "Notes", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", 0, self, cx))
             // The project's name in the middle of the bar (beside the sidebar: on top of it); it
             // opens the project switcher.
             .when(docked, |d| d.child(div().flex_1()))

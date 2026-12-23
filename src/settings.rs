@@ -111,8 +111,12 @@ pub const UI_ZOOM_MIN: f32 = 0.7;
 pub const UI_ZOOM_MAX: f32 = 1.6;
 pub const UI_ZOOM_STEP: f32 = 0.1;
 
-fn path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/oskl/settings"))
+pub fn path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    // Tests run side by side, each on a thread of its own: what one saves isn't another's start.
+    #[cfg(test)]
+    let home = home.join(format!("{:?}", std::thread::current().id()));
+    Some(home.join(".config/oskl/settings"))
 }
 
 impl Settings {

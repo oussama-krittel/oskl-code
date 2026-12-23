@@ -42,6 +42,8 @@ One native process written in Rust, drawn on the GPU with GPUI (the framework be
 - **Pull requests:** review, comment and merge GitHub pull requests without leaving the app.
 - **Databases:** PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis and RabbitMQ.
 - **An API client:** HTTP, WebSocket and gRPC, with collections kept as Bruno files in your project.
+- **Notes:** to-dos, daily pages and simple diagrams together on one page, per project or for everywhere.
+- **Documents:** Word, PowerPoint, Excel, PDF and pictures open in the app, full screen too.
 - **A real terminal**, in any split.
 
 **How to use all of it: [the docs](https://oussama-krittel.github.io/oskl-code/).**

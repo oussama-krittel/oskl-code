@@ -168,6 +168,8 @@ pub struct PdfView {
     sharp_zoom: f32,
     settle: Option<Task<()>>,
     pub area: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// Nothing but the pages (full screen).
+    bare: bool,
     width: f32,
     scale: f32,
     /// The text, read by PDFKit on the first press (selecting, copying).
@@ -196,6 +198,7 @@ impl PdfView {
             sharp_zoom: 1.,
             settle: None,
             area: Default::default(),
+            bare: false,
             width: 0.,
             scale: 2.,
             text: None,
@@ -302,7 +305,7 @@ impl PdfView {
 
     /// How wide a page is shown (points), at the zoom.
     fn page_w(&self) -> f32 {
-        (self.width - 48.).clamp(200., 900.) * self.zoom
+        self.width_for(self.zoom)
     }
 
     /// Pinch: magnifies from the fitted size (half to five times), sharp once it pauses.
@@ -321,6 +324,37 @@ impl PdfView {
             }));
         }
         cx.notify();
+    }
+
+    pub fn set_bare(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.bare = on;
+        self.relayout();
+        cx.notify();
+    }
+
+    /// Keys that move through the pages. True when it was one.
+    pub fn key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let m = &ev.keystroke.modifiers;
+        if m.platform || m.control || m.alt || self.sizes.is_empty() {
+            return false;
+        }
+        let at = self.list.logical_scroll_top().item_ix;
+        let screen = self.area.get().size.height * 0.9;
+        let go = |v: &mut Self, n: usize| v.list.scroll_to(ListOffset { item_ix: n.min(v.sizes.len() - 1), offset_in_item: gpui::px(0.) });
+        match ev.keystroke.key.as_str() {
+            "right" => go(self, at + 1),
+            "left" => go(self, at.saturating_sub(1)),
+            "home" => go(self, 0),
+            "end" => go(self, usize::MAX),
+            "down" => self.list.scroll_by(gpui::px(60.)),
+            "up" => self.list.scroll_by(gpui::px(-60.)),
+            "space" if m.shift => self.list.scroll_by(-screen),
+            "pageup" => self.list.scroll_by(-screen),
+            "pagedown" | "space" => self.list.scroll_by(screen),
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     fn relayout(&mut self) {
@@ -358,7 +392,13 @@ impl PdfView {
     }
 
     fn width_for(&self, zoom: f32) -> f32 {
-        (self.width - 48.).clamp(200., 900.) * zoom
+        let widest = match self.sizes.first() {
+            // Full screen, a wide page (slides made into a PDF) fills the screen.
+            Some((w, h)) if self.bare && w > h => ((self.area.get().size.height / gpui::px(1.) - 16.) * w / h).max(900.),
+            _ if self.bare => 1100.,
+            _ => 900.,
+        };
+        (self.width - 48.).clamp(200., widest.max(200.)) * zoom
     }
 
     fn render_page(&mut self, n: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -458,7 +498,7 @@ impl Render for PdfView {
                     )
                     .child(list(self.list.clone(), cx.processor(|v: &mut PdfView, ix: usize, _, cx| v.render_page(ix, cx))).size_full()),
             )
-            .child(
+            .children((!self.bare).then(|| {
                 div()
                     .flex_none()
                     .h(px(24.))
@@ -472,8 +512,8 @@ impl Render for PdfView {
                     .text_size(px(11.))
                     .text_color(theme::fg_dim())
                     .child(format!("Page {} of {}", first.min(self.sizes.len()), self.sizes.len()))
-                    .when((self.zoom - 1.).abs() > 0.01, |d| d.child(format!("{}%", (self.zoom * 100.).round()))),
-            )
+                    .when((self.zoom - 1.).abs() > 0.01, |d| d.child(format!("{}%", (self.zoom * 100.).round())))
+            }))
     }
 }
 

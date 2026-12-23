@@ -112,6 +112,11 @@ pub fn init_fonts(names: Vec<String>) {
     let _ = INSTALLED.set(names.into_iter().collect());
 }
 
+/// Whether this Mac has a font (documents name their own).
+pub fn has_font(name: &str) -> bool {
+    INSTALLED.get().is_some_and(|set| set.contains(name))
+}
+
 /// `want` if this Mac has it, else Menlo (GPUI's own fallback isn't monospaced).
 fn installed(want: &'static str) -> &'static str {
     match INSTALLED.get() {

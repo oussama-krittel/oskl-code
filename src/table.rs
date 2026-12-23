@@ -10,6 +10,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
+mod paper;
+
 /// Files bigger than this are mapped from disk instead of read into memory.
 const MAP_OVER: u64 = 32 * 1024 * 1024;
 /// The most of one cell shown (the rest is cut, with an ellipsis).
@@ -32,7 +34,8 @@ impl Text {
 enum Store {
     /// Delimited text: the text, where each row starts, the separator.
     Delimited { text: Text, starts: Vec<usize>, sep: u8 },
-    Cells(Vec<Vec<String>>),
+    /// A workbook's sheet, drawn as it looks in Excel.
+    Book(paper::Paper),
 }
 
 /// How a spreadsheet cell looks (from the workbook's styles).
@@ -55,6 +58,9 @@ pub struct Look {
     /// 0 as usual (numbers right, text left), 1 left, 2 center, 3 right.
     pub align: u8,
     pub wrap: bool,
+    /// 0 at the bottom (as usual), 1 in the middle, 2 at the top.
+    pub valign: u8,
+    pub indent: u8,
 }
 
 impl Look {
@@ -64,18 +70,6 @@ impl Look {
     }
 }
 
-/// A spreadsheet's look: each cell's style, merged cells, the default row height.
-pub struct Paper {
-    pub looks: Vec<Vec<u32>>,
-    pub palette: Arc<Vec<Look>>,
-    /// A merged range's first cell → its last (row, col).
-    pub merges: std::collections::HashMap<(usize, usize), (usize, usize)>,
-    /// Cells inside a merged range (not its first) → its first.
-    pub covered: std::collections::HashMap<(usize, usize), (usize, usize)>,
-    /// Points.
-    pub row_h: f32,
-}
-
 pub struct Sheet {
     pub name: String,
     store: Store,
@@ -83,8 +77,6 @@ pub struct Sheet {
     /// The first row names the columns (CSV); otherwise columns are lettered (A, B…).
     header: bool,
     widths: Vec<f32>,
-    /// A spreadsheet drawn as it looks in Excel (white, gridlines, its colors and borders).
-    paper: Option<Paper>,
 }
 
 /// The separator a delimited file uses (by its name, else by its first line).
@@ -163,56 +155,15 @@ impl Sheet {
         let first = b.split(|c| *c == b'\n').next().unwrap_or(&[]);
         let sep = separator(path, &String::from_utf8_lossy(first));
         let starts = row_starts(b);
-        let mut s = Sheet { name: String::new(), store: Store::Delimited { text, starts, sep }, cols: 0, header: true, widths: Vec::new(), paper: None };
+        let mut s = Sheet { name: String::new(), store: Store::Delimited { text, starts, sep }, cols: 0, header: true, widths: Vec::new() };
         s.measure();
         Ok(s)
-    }
-
-    /// A workbook's sheet, with its looks, column widths and merged cells.
-    pub fn spreadsheet(d: crate::office::SheetData, palette: Arc<Vec<Look>>) -> Sheet {
-        let mut merges = std::collections::HashMap::new();
-        let mut covered = std::collections::HashMap::new();
-        for (r0, c0, r1, c1) in d.merges {
-            merges.insert((r0, c0), (r1, c1));
-            if (r1 - r0 + 1) * (c1 - c0 + 1) > 20_000 {
-                continue;
-            }
-            for r in r0..=r1 {
-                for c in c0..=c1 {
-                    if (r, c) != (r0, c0) {
-                        covered.insert((r, c), (r0, c0));
-                    }
-                }
-            }
-        }
-        let mut s = Sheet {
-            name: d.name,
-            store: Store::Cells(d.rows),
-            cols: 0,
-            header: false,
-            widths: Vec::new(),
-            paper: Some(Paper { looks: d.looks, palette, merges, covered, row_h: d.row_h.unwrap_or(15.).clamp(8., 60.) }),
-        };
-        s.measure();
-        // Excel's widths (characters) where the sheet sets them; its default otherwise.
-        // Empty columns past the data too, like a sheet (at least A to Z).
-        let n = s.cols.max(d.widths.len().min(200)).max(26);
-        s.cols = n;
-        s.widths = (0..s.cols).map(|c| d.widths.get(c).copied().flatten().map(|w| (w * 7. + 5.).round()).unwrap_or(64.)).collect();
-        s
-    }
-
-    fn look(&self, r: usize, c: usize) -> Option<&Look> {
-        let p = self.paper.as_ref()?;
-        let (r, c) = p.covered.get(&(r, c)).copied().unwrap_or((r, c));
-        let ix = *p.looks.get(r)?.get(c)? as usize;
-        p.palette.get(ix).filter(|l| **l != Look::default())
     }
 
     pub fn rows(&self) -> usize {
         match &self.store {
             Store::Delimited { starts, .. } => starts.len(),
-            Store::Cells(r) => r.len(),
+            Store::Book(p) => p.cells.rows(),
         }
     }
 
@@ -224,7 +175,14 @@ impl Sheet {
                 let e = starts.get(i + 1).copied().unwrap_or(b.len());
                 fields(&b[a..e], *sep)
             }
-            Store::Cells(r) => r.get(i).cloned().unwrap_or_default(),
+            Store::Book(p) => {
+                let mut out = Vec::new();
+                for c in p.cells.row(i, 0) {
+                    out.resize(c.col(), String::new());
+                    out.push(c.text().into_owned());
+                }
+                out
+            }
         }
     }
 
@@ -290,11 +248,15 @@ pub struct TableView {
     /// A gesture's direction, decided when it starts: true sideways, false up and down.
     sideways: Option<bool>,
     last_scroll: Option<std::time::Instant>,
+    /// What the selected cells add up to, for this sheet and selection.
+    sums: Option<Sums>,
 }
+
+type Sums = ((usize, (usize, usize), (usize, usize)), Option<SharedString>);
 
 impl TableView {
     pub fn new(sheets: Vec<Sheet>, rainbow: bool, cx: &mut Context<Self>) -> TableView {
-        TableView { sheets, current: 0, list: UniformListScrollHandle::new(), zoom: 1., rainbow, area: Default::default(), sel: None, sel_end: None, dragging: false, resizing: None, focus: cx.focus_handle(), hx: 0., hx_max: 0., sideways: None, last_scroll: None }
+        TableView { sheets, current: 0, list: UniformListScrollHandle::new(), zoom: 1., rainbow, area: Default::default(), sel: None, sel_end: None, dragging: false, resizing: None, focus: cx.focus_handle(), hx: 0., hx_max: 0., sideways: None, last_scroll: None, sums: None }
     }
 
     #[cfg(test)]
@@ -306,7 +268,7 @@ impl TableView {
     #[cfg(test)]
     pub fn cell_text(&self, r: usize, c: usize) -> String {
         let Some(s) = self.sheets.get(self.current) else { return String::new() };
-        s.row(r).get(c).map(|t| t.trim_start_matches(crate::office::NUMBER).to_string()).unwrap_or_default()
+        s.row(r).get(c).map(|t| t.to_string()).unwrap_or_default()
     }
 
     fn select(&mut self, r: usize, c: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -314,7 +276,7 @@ impl TableView {
             self.sel_end = Some((r, c));
         } else {
             // A merged range selects as its first cell.
-            let (r, c) = self.sheets.get(self.current).and_then(|s| s.paper.as_ref()).and_then(|p| p.covered.get(&(r, c)).copied()).unwrap_or((r, c));
+            let (r, c) = self.sheets.get(self.current).and_then(Sheet::paper).and_then(|p| p.merge(r, c)).map_or((r, c), |m| (m.0, m.1));
             self.sel = Some((r, c));
             self.sel_end = None;
         }
@@ -352,7 +314,7 @@ impl TableView {
         (r0..=r1)
             .map(|r| {
                 let row = s.row(r);
-                (c0..=c1).map(|c| row.get(c).map(|t| t.trim_start_matches(crate::office::NUMBER).to_string()).unwrap_or_default()).collect::<Vec<_>>().join("\t")
+                (c0..=c1).map(|c| row.get(c).map(|t| t.to_string()).unwrap_or_default()).collect::<Vec<_>>().join("\t")
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -377,10 +339,13 @@ impl TableView {
         let (r, c) = if extend { self.sel_end.unwrap_or(at) } else { at };
         let Some(s) = self.sheets.get(self.current) else { return };
         let header = s.header as usize;
-        let last_row = if s.paper.is_some() { s.rows().max(1) + 29 } else { s.rows().saturating_sub(1).max(header) };
+        let page = self.page_rows();
+        let last_row = if s.paper().is_some() { s.rows().max(1) + 29 } else { s.rows().saturating_sub(1).max(header) };
         let (nr, nc) = match ev.keystroke.key.as_str() {
             "up" => (r.saturating_sub(1).max(header), c),
             "down" => ((r + 1).min(last_row), c),
+            "pageup" => (r.saturating_sub(page).max(header), c),
+            "pagedown" => ((r + page).min(last_row), c),
             "left" => (r, c.saturating_sub(1)),
             "right" | "tab" => (r, (c + 1).min(s.cols.saturating_sub(1))),
             "escape" => {
@@ -393,23 +358,46 @@ impl TableView {
         };
         if extend {
             self.sel_end = Some((nr, nc));
-            self.list.scroll_to_item(nr - header, gpui::ScrollStrategy::Top);
+            self.show_cell(nr, nc, header);
             cx.stop_propagation();
             cx.notify();
             return;
         }
         self.sel_end = None;
         // Past a merged range it covers, to the next cell.
-        let (nr, nc) = s.paper.as_ref().and_then(|p| p.covered.get(&(nr, nc)).copied()).filter(|o| *o != (r, c)).unwrap_or((nr, nc));
+        let (nr, nc) = match s.paper().and_then(|p| p.merge(nr, nc)) {
+            Some(m) if (m.0, m.1) != (r, c) => (m.0, m.1),
+            Some(m) => match ev.keystroke.key.as_str() {
+                "down" | "pagedown" => ((m.2 + 1).min(last_row), nc),
+                "right" | "tab" => (nr, (m.3 + 1).min(s.cols.saturating_sub(1))),
+                _ => (nr, nc),
+            },
+            None => (nr, nc),
+        };
         self.sel = Some((nr, nc));
-        self.list.scroll_to_item(nr - header, gpui::ScrollStrategy::Top);
+        self.show_cell(nr, nc, header);
         cx.stop_propagation();
         cx.notify();
     }
 
+    fn show_cell(&mut self, r: usize, c: usize, header: usize) {
+        if self.sheets.get(self.current).is_some_and(|s| s.paper().is_some()) {
+            self.reveal(r, c);
+        } else {
+            self.list.scroll_to_item(r - header, gpui::ScrollStrategy::Top);
+        }
+    }
+
     /// Replaces the content (the file changed), keeping the sheet and the scroll.
     pub fn replace(&mut self, sheets: Vec<Sheet>, cx: &mut Context<Self>) {
-        self.sheets = sheets;
+        let mut old = std::mem::replace(&mut self.sheets, sheets);
+        // Each sheet stays where it was scrolled to.
+        for s in &mut self.sheets {
+            if let (Some(o), Some(p)) = (old.iter_mut().find(|o| o.name == s.name).and_then(Sheet::paper_mut), s.paper_mut()) {
+                p.keep_place(o);
+            }
+        }
+        self.sums = None;
         self.current = self.current.min(self.sheets.len().saturating_sub(1));
         cx.notify();
     }
@@ -422,9 +410,6 @@ impl TableView {
 
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(s) = self.sheets.get(self.current) else { return div().into_any_element() };
-        if s.paper.is_some() {
-            return self.render_paper_row(s, ix, cx);
-        }
         let z = self.zoom;
         let r = if s.header { ix + 1 } else { ix };
         let cells = s.row(r);
@@ -488,44 +473,7 @@ impl TableView {
     }
 }
 
-/// Excel's own colors: the sheet is white whatever the theme, as the colors in it expect.
-const PAPER: u32 = 0xFFFFFF;
-const GRID: u32 = 0xE1E1E1;
-const HEAD: u32 = 0xF3F3F3;
-const HEAD_TEXT: u32 = 0x5C5C5C;
-const INK: u32 = 0x000000;
-
-/// One device pixel on a Retina screen: the line Excel draws for a thin border.
-const HAIR: f32 = 0.5;
-/// Excel's selection.
-const SELECT: u32 = 0x217346;
-const HEAD_SEL: u32 = 0xD3E3D6;
-
-/// Borders of `w` points on these sides (left 1, right 2, top 4, bottom 8).
-fn edges<E: Styled>(mut el: E, sides: u8, w: f32) -> E {
-    let w: gpui::AbsoluteLength = gpui::px(w).into();
-    let b = &mut el.style().border_widths;
-    if sides & 1 != 0 {
-        b.left = Some(w);
-    }
-    if sides & 2 != 0 {
-        b.right = Some(w);
-    }
-    if sides & 4 != 0 {
-        b.top = Some(w);
-    }
-    if sides & 8 != 0 {
-        b.bottom = Some(w);
-    }
-    el
-}
-
 impl TableView {
-    /// How far the sheet is scrolled sideways (row numbers stay put by that much).
-    fn hoff(&self) -> f32 {
-        self.hx
-    }
-
     /// Scrolling: each gesture goes one way, the way it mostly goes when it starts, so
     /// scrolling down never drifts sideways (Shift + wheel scrolls sideways).
     fn scroll(&mut self, ev: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,6 +492,13 @@ impl TableView {
         if matches!(ev.touch_phase, gpui::TouchPhase::Ended) {
             self.sideways = None;
         }
+        if self.sheets.get(self.current).is_some_and(|s| s.paper().is_some()) {
+            cx.stop_propagation();
+            if if side { self.scroll_paper(dx, 0.) } else { self.scroll_paper(0., dy) } {
+                cx.notify();
+            }
+            return;
+        }
         if side {
             // Sideways only: the rows don't move up or down meanwhile.
             cx.stop_propagation();
@@ -554,126 +509,6 @@ impl TableView {
             }
         }
     }
-
-    fn render_paper_row(&self, s: &Sheet, r: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let z = self.zoom;
-        let p = s.paper.as_ref().unwrap();
-        let h = p.row_h * 1.333 * z;
-        let cells = s.row(r);
-        let mut out: Vec<gpui::AnyElement> = Vec::new();
-        let mut c = 0;
-        while c < s.cols {
-            // A merge's first cell spans its columns; the cells it covers on this row are skipped.
-            let span_end = p.merges.get(&(r, c)).map(|(_, c1)| (*c1).min(s.cols - 1)).unwrap_or(c);
-            let covered_left = p.covered.get(&(r, c)).is_some_and(|(r0, _)| *r0 == r);
-            if covered_left {
-                c += 1;
-                continue;
-            }
-            let w: f32 = s.widths[c..=span_end].iter().sum::<f32>() * z;
-            let inside_merge = p.covered.contains_key(&(r, c));
-            let raw = if inside_merge { "" } else { cells.get(c).map(String::as_str).unwrap_or("") };
-            let numeric = raw.starts_with(crate::office::NUMBER);
-            let text = cut(raw.trim_start_matches(crate::office::NUMBER));
-            let look = s.look(r, c).cloned().unwrap_or_default();
-            let align = match look.align {
-                1 => 1,
-                2 => 2,
-                3 => 3,
-                _ if numeric => 3,
-                _ => 1,
-            };
-            let size = look.size.unwrap_or(11.) * 1.2 * z;
-            let b = look.borders;
-            // The active cell has Excel's frame; the rest of a range is tinted.
-            let selected = self.sel == Some((r, c));
-            let ranged = !selected && self.in_range(r, c);
-            let col = c;
-            let mut cell = div()
-                .relative()
-                .w(px(w))
-                .h(px(h))
-                .flex_none()
-                .flex()
-                .items_center()
-                .px(px(4. * z))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .bg(theme::c(look.fill.unwrap_or(PAPER)))
-                .text_size(px(size))
-                .text_color(theme::c(look.color.unwrap_or(INK)))
-                .when(align == 2, |d| d.justify_center())
-                .when(align == 3, |d| d.justify_end())
-                .when(look.bold, |d| d.font_weight(FontWeight::BOLD))
-                .when(look.italic, |d| d.italic())
-                .when(look.underline, |d| d.underline())
-                .when(look.strike, |d| d.line_through())
-                .when(ranged, |d| d.bg(theme::c(HEAD_SEL)))
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |t, ev: &gpui::MouseDownEvent, w, cx| t.select(r, col, ev.modifiers.shift, w, cx)))
-                .on_mouse_move(cx.listener(move |t, ev: &gpui::MouseMoveEvent, _, cx| {
-                    if ev.dragging() {
-                        t.drag_over(r, col, cx);
-                    }
-                }));
-            // Its own borders where it has them (as heavy as set); hairline gridlines elsewhere.
-            cell = if b == 0 {
-                edges(cell, 2 | 8, HAIR).border_color(theme::c(GRID))
-            } else {
-                edges(cell, b, look.border_w.max(HAIR)).border_color(theme::c(look.border_color.unwrap_or(INK)))
-            };
-            // The selected cell: Excel's green frame. Text too long for it opens in place, as
-            // wide as its column, down over the cells below until it all shows.
-            let full = raw.trim_start_matches(crate::office::NUMBER);
-            let long = selected && self.sel_end.is_none() && (full.contains('\n') || full.chars().count() as f32 * size * 0.55 > w - 8. * z);
-            let cell = cell.when(selected && !long, |d| d.child(div().absolute().top_0().left_0().size_full().border_2().border_color(theme::c(SELECT))));
-            let cell = cell.when(long, |d| {
-                d.child(gpui::deferred(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(px(w))
-                        .min_h(px(h))
-                        .px(px(4. * z))
-                        .py(px(3. * z))
-                        .bg(theme::c(look.fill.unwrap_or(PAPER)))
-                        .border_2()
-                        .border_color(theme::c(SELECT))
-                        .shadow_md()
-                        .text_size(px(size))
-                        .text_color(theme::c(look.color.unwrap_or(INK)))
-                        .when(look.bold, |d| d.font_weight(FontWeight::BOLD))
-                        .when(look.italic, |d| d.italic())
-                        .whitespace_normal()
-                        .child(full.to_string()),
-                ).with_priority(1))
-            });
-            out.push(cell.child(text).into_any_element());
-            c = span_end + 1;
-        }
-        let row_on = self.sel.is_some_and(|(sr, _)| sr == r);
-        div()
-            .id(("tbl-row", r))
-            .relative()
-            .flex()
-            .h(px(h))
-            .bg(theme::c(PAPER))
-            .child(div().w(px(46. * z)).flex_none())
-            .children(out)
-            // The row's number, pinned at the left however far the sheet scrolls sideways.
-            .child(row_number(r + 1, h, z, row_on).absolute().top_0().left(px(self.hoff())))
-            .into_any_element()
-    }
-}
-
-fn row_number(n: usize, h: f32, z: f32, on: bool) -> gpui::Div {
-    edges(div().w(px(46. * z)).h(px(h)).flex().items_center().justify_center(), 2 | 8, HAIR)
-        .border_color(theme::c(0xC8C8C8))
-        .bg(theme::c(if on { HEAD_SEL } else { HEAD }))
-        .text_size(px(11. * z))
-        .text_color(theme::c(if on { SELECT } else { HEAD_TEXT }))
-        .when(on, |d| d.font_weight(FontWeight::BOLD))
-        .child(n.to_string())
 }
 
 fn cut(t: &str) -> String {
@@ -685,54 +520,16 @@ fn number_cell(n: usize, z: f32) -> gpui::Div {
 }
 
 impl Render for TableView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_paper = self.sheets.get(self.current).is_some_and(|s| s.paper().is_some());
+        let paper = is_paper.then(|| self.render_paper(window, cx));
+        let sums = is_paper.then(|| self.sums()).flatten();
         let Some(s) = self.sheets.get(self.current) else {
             return div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child("Empty");
         };
         let z = self.zoom;
-        let paper = s.paper.is_some();
-        let total_w: f32 = (s.widths.iter().sum::<f32>() + if paper { 46. } else { 52. }) * z;
+        let total_w: f32 = (s.widths.iter().sum::<f32>() + 52.) * z;
         let head_cells: Vec<String> = if s.header { s.row(0) } else { (0..s.cols).map(column_name).collect() };
-        let sel_col = self.sel.map(|(_, c)| c);
-        let hoff = self.hoff();
-        let paper_header = div()
-            .relative()
-            .flex()
-            .flex_none()
-            .h(px(20. * z))
-            .bg(theme::c(HEAD))
-            .text_size(px(11. * z))
-            .text_color(theme::c(HEAD_TEXT))
-            .child(div().w(px(46. * z)).h_full().flex_none())
-            .children((0..s.cols).map(|c| {
-                let on = sel_col == Some(c);
-                edges(div().relative().w(px(s.widths[c] * z)).h_full().flex_none().flex().items_center().justify_center(), 2 | 8, HAIR)
-                    .border_color(theme::c(0xC8C8C8))
-                    .when(on, |d| d.bg(theme::c(HEAD_SEL)).text_color(theme::c(SELECT)).font_weight(FontWeight::BOLD))
-                    .overflow_hidden()
-                    .child(column_name(c))
-                    // Drag its right edge to make the column wider or narrower.
-                    .child(
-                        div()
-                            .id(("tbl-resize", c))
-                            .debug_selector(move || format!("tbl-resize-{c}"))
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .w(px(8.))
-                            .h_full()
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |t, ev: &gpui::MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let w = t.sheets.get(t.current).and_then(|s| s.widths.get(c).copied()).unwrap_or(64.);
-                                    t.resizing = Some((c, ev.position.x, w));
-                                }),
-                            ),
-                    )
-            }))
-            .child(edges(div().absolute().top_0().left(px(hoff)).w(px(46. * z)).h_full().bg(theme::c(HEAD)), 2 | 8, HAIR).border_color(theme::c(0xC8C8C8)));
         let header = div()
             .flex()
             .flex_none()
@@ -758,10 +555,7 @@ impl Render for TableView {
                     .child(head_cells.get(c).map(|t| cut(t)).unwrap_or_default())
             }));
         let rows = s.rows().saturating_sub(s.header as usize);
-        // A spreadsheet goes on past its last row, empty, like Excel's does.
-        let shown_rows = if paper { (rows + 30).max(100) } else { rows };
-        let body = uniform_list("tbl-rows", shown_rows, cx.processor(|t: &mut TableView, range: Range<usize>, _, cx| range.map(|ix| t.render_row(ix, cx)).collect::<Vec<_>>())).track_scroll(&self.list).flex_1();
-        let _ = &mut *cx;
+        let body = uniform_list("tbl-rows", if is_paper { 0 } else { rows }, cx.processor(|t: &mut TableView, range: Range<usize>, _, cx| range.map(|ix| t.render_row(ix, cx)).collect::<Vec<_>>())).track_scroll(&self.list).flex_1();
         let tabs = (self.sheets.len() > 1).then(|| {
             div().flex().flex_none().gap(px(2.)).px(px(6.)).h(px(28.)).items_center().border_t_1().border_color(theme::border()).bg(theme::bg_side()).children(self.sheets.iter().enumerate().map(|(i, sh)| {
                 let on = i == self.current;
@@ -776,7 +570,11 @@ impl Render for TableView {
                     .when(on, |d| d.bg(theme::selected_focused()).text_color(theme::fg_bright()))
                     .when(!on, |d| d.text_color(theme::fg_dim()).hover(|st| st.bg(theme::hover())))
                     .on_click(cx.listener(move |t, _, _, cx| {
-                        t.current = i;
+                        if t.current != i {
+                            t.current = i;
+                            t.sel = None;
+                            t.sel_end = None;
+                        }
                         cx.notify();
                     }))
                     .child(sh.name.clone())
@@ -846,11 +644,9 @@ impl Render for TableView {
                         .left_0()
                         .size_full(),
                     )
-                    .child(if paper {
-                        // A spreadsheet: Excel's look, its own font.
-                        div().absolute().top_0().left(px(-hx)).min_w(px(total_w)).w(px(total_w)).h_full().flex().flex_col().bg(theme::c(PAPER)).font_family(".SystemUIFont").child(paper_header).child(body)
-                    } else {
-                        div().absolute().top_0().left(px(-hx)).min_w(px(total_w)).w(px(total_w)).h_full().flex().flex_col().font_family(theme::MONO_FONT).text_size(px(12.5 * z)).child(header).child(body)
+                    .map(|d| match paper {
+                        Some(sheet) => d.child(sheet),
+                        None => d.child(div().absolute().top_0().left(px(-hx)).min_w(px(total_w)).w(px(total_w)).h_full().flex().flex_col().font_family(theme::MONO_FONT).text_size(px(12.5 * z)).child(header).child(body)),
                     }),
             )
             .children(tabs)
@@ -867,6 +663,8 @@ impl Render for TableView {
                     .text_size(px(11.))
                     .text_color(theme::fg_dim())
                     .child(format!("{} rows × {} columns", group(rows), s.cols))
+                    .when(s.paper().is_some_and(|p| p.cut), |d| d.child("This sheet is very big: its last rows are left out"))
+                    .children(sums.map(|t| div().flex_1().text_right().text_color(theme::fg()).child(t)))
                     .when((z - 1.).abs() > 0.01, |d| d.child(format!("{}%", (z * 100.).round()))),
             )
     }

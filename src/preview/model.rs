@@ -725,7 +725,7 @@ pub(crate) fn slug(text: &str) -> String {
 }
 
 /// The highlighting language of a fence (` ```ts `).
-pub(super) fn code_lang(lang: &str) -> Option<highlight::Lang> {
+pub fn code_lang(lang: &str) -> Option<highlight::Lang> {
     let l = lang.to_ascii_lowercase();
     let ext = match l.as_str() {
         "typescript" => "ts",

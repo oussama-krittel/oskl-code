@@ -54,5 +54,6 @@ Once installed, the app tells you when a new version is out and installs it when
 | [Pull requests](pull-requests.html) | Review GitHub pull requests in the app |
 | [Databases](databases.html) | PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis, RabbitMQ |
 | [API client](api.html) | HTTP, WebSocket and gRPC requests, Bruno collections |
+| [Notes and diagrams](notes.html) | To-dos, daily pages, simple diagrams, per project or for everywhere |
 | [Settings and commands](settings.html) | Settings, the command line, updates |
 | [Shortcuts](shortcuts.html) | Every shortcut |

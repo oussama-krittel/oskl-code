@@ -475,7 +475,9 @@ mod tests {
         drop(s);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(sse.read(&mut buf).unwrap_or(0), 0, "stream closed");
-        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "port given back");
+        // Its thread lets go of it a moment later when the Mac is busy.
+        let free = (0..40).any(|_| TcpListener::bind(("127.0.0.1", port)).is_ok() || { std::thread::sleep(Duration::from_millis(25)); false });
+        assert!(free, "port given back");
         let _ = std::fs::remove_dir_all(&base);
     }
 

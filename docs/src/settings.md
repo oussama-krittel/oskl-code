@@ -40,6 +40,9 @@ After an import, **Undo import** puts the shortcuts from before it back.
 | `!<command>` | A shell command in the project |
 | `open <dir>`, `window <dir>`, `recent`, `add-folder <dir>` | Projects and workspaces |
 | `theme`, `zen`, `pin`, `sticky`, `autosave`, `formatonsave`, `updates` | Settings |
+| `today`, `note`, `notes` | Today's page, a new note, the list of notes |
+| `present` | The document, slides or picture in front on the whole screen |
+| `welcome` | Pick a theme and a layout, shown live |
 | `update` | Look for a new version now |
 | `keys` | The shortcuts |
 

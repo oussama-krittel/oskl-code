@@ -22,6 +22,7 @@ mod diagram;
 mod images;
 mod mermaid;
 mod model;
+pub use model::code_lang;
 mod pages;
 mod refresh;
 mod render;
@@ -30,6 +31,8 @@ mod tiles;
 mod doc_tests;
 #[cfg(test)]
 mod gfm_tests;
+#[cfg(test)]
+mod shots;
 #[cfg(test)]
 mod tests;
 use self::{builder::*, images::*, mermaid::*, model::*, render::*, tiles::*};
@@ -82,7 +85,7 @@ pub enum Kind {
     Markdown,
     /// CSV / TSV, as a table.
     Table,
-    /// Word: shown as the Markdown it reads as.
+    /// Word and PowerPoint: their pages.
     Doc,
     /// Excel: its sheets as tables.
     Sheet,
@@ -99,7 +102,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "svg" => Kind::Svg,
         "md" | "markdown" | "mdx" => Kind::Markdown,
         "csv" | "tsv" | "tab" => Kind::Table,
-        "docx" | "docm" | "dotx" | "doc" => Kind::Doc,
+        "docx" | "docm" | "dotx" | "doc" | "pptx" | "pptm" | "ppsx" | "potx" | "ppt" => Kind::Doc,
         "xlsx" | "xlsm" | "xltx" | "xls" => Kind::Sheet,
         "pdf" => Kind::Pdf,
         _ => return None,
@@ -155,7 +158,7 @@ pub struct PreviewView {
     table: Option<Entity<crate::table::TableView>>,
     table_task: Option<Task<()>>,
     /// A Word document, as Word shows it.
-    doc: Option<Entity<crate::docx::DocView>>,
+    doc: Option<Entity<crate::pages::PagesView>>,
     pdf: Option<Entity<crate::pdf::PdfView>>,
     /// A diagram's Mermaid text and its drawing (None while it's drawn).
     pub(crate) diagram: String,
@@ -210,6 +213,48 @@ pub struct PreviewView {
 }
 
 impl EventEmitter<Request> for PreviewView {}
+
+/// Full screen.
+impl PreviewView {
+    pub fn is_slides(&self, cx: &App) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.read(cx).is_slides())
+    }
+
+    /// The page of a document in view (tests).
+    #[cfg(test)]
+    pub fn page_shown(&self, cx: &App) -> usize {
+        self.doc.as_ref().map_or(0, |d| d.read(cx).current())
+    }
+
+    /// Only what is shown, without the bars around it. Slides go one at a time meanwhile: says
+    /// whether they already did, to be handed back at the end.
+    pub fn set_bare(&mut self, on: bool, single: bool, cx: &mut Context<Self>) -> bool {
+        if let Some(p) = &self.pdf {
+            p.update(cx, |p, cx| p.set_bare(on, cx));
+        }
+        let Some(d) = &self.doc else { return false };
+        d.update(cx, |d, cx| {
+            let was = d.is_single();
+            if d.is_slides() {
+                d.set_single(on || single, cx);
+            }
+            d.set_bare(on, cx);
+            was
+        })
+    }
+
+    /// Keys that move through pages and slides.
+    fn page_key(&mut self, ev: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let done = match self.kind {
+            Kind::Doc => self.doc.as_ref().is_some_and(|d| d.update(cx, |d, cx| d.key(ev, cx))),
+            Kind::Pdf => self.pdf.as_ref().is_some_and(|p| p.update(cx, |p, cx| p.key(ev, cx))),
+            _ => false,
+        };
+        if done {
+            cx.stop_propagation();
+        }
+    }
+}
 
 impl PreviewView {
     /// The headings of the page's text (⌘⇧O).
@@ -511,7 +556,7 @@ impl PreviewView {
     fn copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
         let text = match self.kind {
             Kind::Markdown => self.index.selected(&self.sel),
-            Kind::Doc => self.doc.as_ref().map(|d| d.read(cx).sel.text()).unwrap_or_default(),
+            Kind::Doc => self.doc.as_ref().map(|d| d.read(cx).selected_text()).unwrap_or_default(),
             Kind::Table | Kind::Sheet => self.table.as_ref().map(|t| t.read(cx).copy_text()).unwrap_or_default(),
             Kind::Pdf => self.pdf.as_ref().map(|p| p.read(cx).selected_text()).unwrap_or_default(),
             Kind::Diagram => self.diagram.clone(),
@@ -554,7 +599,7 @@ impl PreviewView {
     pub fn selected_text(&self, cx: &App) -> String {
         match self.kind {
             Kind::Markdown => self.index.selected(&self.sel),
-            Kind::Doc => self.doc.as_ref().map(|d| d.read(cx).sel.text()).unwrap_or_default(),
+            Kind::Doc => self.doc.as_ref().map(|d| d.read(cx).selected_text()).unwrap_or_default(),
             Kind::Table | Kind::Sheet => self.table.as_ref().map(|t| t.read(cx).copy_text()).unwrap_or_default(),
             Kind::Pdf => self.pdf.as_ref().map(|p| p.read(cx).selected_text()).unwrap_or_default(),
             Kind::Diagram => self.diagram.clone(),
@@ -660,6 +705,7 @@ impl Render for PreviewView {
                 _ => "Preview",
             })
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::page_key))
             .on_action(cx.listener(Self::copy_text))
             .on_action(cx.listener(Self::select_all_text))
             .on_action(cx.listener(|v, _: &LineDown, _, cx| v.scroll_by(40., cx)))
@@ -720,9 +766,19 @@ pub fn clean_old_temp_files() {
     let Ok(dir) = std::fs::read_dir(std::env::temp_dir()) else { return };
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let Some(rest) = name.strip_prefix("oskl-mermaid-").or_else(|| name.strip_prefix("oskl-svg-")) else { continue };
+        let Some(rest) = name.strip_prefix("oskl-mermaid-").or_else(|| name.strip_prefix("oskl-svg-")).or_else(|| name.strip_prefix("oskl-docx-")) else { continue };
         let pid = rest.split('-').next().unwrap_or("");
-        if pid != ours && !pid.is_empty() && name.ends_with(".svg") {
+        // Another copy of the app may still be showing its own.
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let running = pid.parse::<i32>().is_ok_and(|p| unsafe { kill(p, 0) } == 0);
+        if pid == ours || pid.is_empty() || running {
+            continue;
+        }
+        if name.starts_with("oskl-docx-") {
+            std::fs::remove_dir_all(e.path()).ok();
+        } else if name.ends_with(".svg") {
             std::fs::remove_file(e.path()).ok();
         }
     }

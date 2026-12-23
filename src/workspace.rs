@@ -58,6 +58,20 @@ mod ws_update;
 #[path = "ws_views.rs"]
 mod ws_views;
 
+// Notes in the workspace.
+#[path = "ws_notes.rs"]
+mod ws_notes;
+#[cfg(test)]
+pub use ws_notes::tests as notes_tests;
+
+// The first launch.
+#[path = "welcome.rs"]
+pub mod welcome;
+
+// Full screen for a preview.
+#[path = "present.rs"]
+mod present;
+
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
 mod shell;
@@ -78,9 +92,9 @@ actions!(
         Buffer1, Buffer2, Buffer3, Buffer4, Buffer5, Buffer6, Buffer7, Buffer8, Buffer9,
         Space1, Space2, Space3, Space4, Space5, Space6, Space7, Space8, Space9,
         ToSpace1, ToSpace2, ToSpace3, ToSpace4, ToSpace5, ToSpace6, ToSpace7, ToSpace8, ToSpace9,
-        LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, TogglePin, ToggleZen, ExitZen, GoToSymbol,
+        LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, TogglePin, ToggleZen, ExitZen, ShowWelcome, Present, EndPresent, GoToSymbol,
         ToggleFocusMode, ExportHtml, ExportPdf, NewUntitled, ReopenClosedTab,
-        ViewCode, ViewReview, ViewHistory, ViewData, ViewApi,
+        ViewCode, ViewReview, ViewHistory, ViewData, ViewApi, ViewNotes,
     ]
 );
 
@@ -105,6 +119,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("alt-cmd-3", ViewHistory, None),
         crate::keybindings::kb("alt-cmd-4", ViewData, None),
         crate::keybindings::kb("alt-cmd-5", ViewApi, None),
+        crate::keybindings::kb("alt-cmd-6", ViewNotes, None),
         crate::keybindings::kb("cmd-1", Buffer1, None),
         crate::keybindings::kb("cmd-2", Buffer2, None),
         crate::keybindings::kb("cmd-3", Buffer3, None),
@@ -146,6 +161,8 @@ pub fn bind_keys() {
         crate::keybindings::kb("ctrl-cmd-p", TogglePin, None),
         crate::keybindings::kb("cmd-k z", ToggleZen, None),
         crate::keybindings::kb("escape", ExitZen, Some("Workspace && zen")),
+        crate::keybindings::kb("cmd-enter", Present, Some("Preview")),
+        crate::keybindings::kb("escape", EndPresent, Some("Workspace && present")),
         crate::keybindings::kb("cmd-alt-enter", ZoomPane, None),
         crate::keybindings::kb("cmd-0", FocusSidebar, None),
         // Directions: arrows, or j ← · k ↓ · l ↑ · ; → (home row).
@@ -262,6 +279,8 @@ enum Side {
     Databases,
     /// API requests: collections, history, environments.
     Api,
+    /// Notes: the project's and the ones for everywhere.
+    Notes,
     /// The repository's pull requests (`gh`), reviewed in their own tab.
     Prs,
     /// Settings, and its Shortcuts tab (the shortcuts list).
@@ -277,8 +296,6 @@ enum CmdMode {
     Buffers,
     /// The symbols (functions, types…) of the file in the active pane.
     Symbols,
-    /// Picking the branch to compare `compare_from` to.
-    CompareTo,
     /// `:theme`: every theme, the one selected shown on the whole window until Enter or Esc.
     Themes,
 }
@@ -303,6 +320,7 @@ enum TabKind {
     Preview(Entity<PreviewView>),
     Db(Entity<crate::db_view::DbView>),
     Api(Entity<crate::api_view::ApiView>),
+    Note(Entity<crate::notes::page::NotePage>),
     Git(Entity<crate::git_panel::view::GitView>),
     /// A pull request's review.
     Pr(Entity<crate::git_panel::pr::PrView>),
@@ -486,6 +504,7 @@ fn side_name(s: Side) -> &'static str {
         Side::Git => "git",
         Side::Databases => "databases",
         Side::Api => "api",
+        Side::Notes => "notes",
         Side::Prs => "prs",
         Side::Settings => "settings",
         Side::Keys => "keys",
@@ -499,6 +518,7 @@ fn side_of(name: &str) -> Side {
         "git" => Side::Git,
         "databases" => Side::Databases,
         "api" => Side::Api,
+        "notes" => Side::Notes,
         "prs" => Side::Prs,
         "keys" => Side::Keys,
         "settings" => Side::Settings,
@@ -630,6 +650,11 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("max", "Maximize / restore this pane (⌘⌥Enter)", false),
     ("window-color", "Tint this window's title bar: window-color <#rrggbb or a name: blue, teal, green, amber, clay, rose, violet, gray> · off", true),
     ("zen", "Zen mode: hide everything but the editor (⌘K Z); again, or Esc, brings it back", false),
+    ("today", "Today's page of notes", false),
+    ("note", "New note", false),
+    ("notes", "Notes: the list", false),
+    ("welcome", "Welcome: pick the theme and the layout, with a preview", false),
+    ("fullscreen", "Full screen for this document, sheet, slides, PDF or picture (⌘Enter); Esc leaves", false),
     ("focus", "Focus mode: dims all but the paragraph you write in, its line kept in the middle", false),
     ("sort", "Sort lines (the selected ones, or the whole file)", false),
     ("uniq", "Remove duplicate lines, keeping the first (selected lines, or the whole file)", false),
@@ -681,6 +706,7 @@ pub struct Workspace {
     git_panel: Entity<GitPanel>,
     db_panel: Entity<crate::db_panel::DbPanel>,
     api_panel: Entity<crate::api_panel::ApiPanel>,
+    notes_panel: Entity<crate::notes::panel::NotesPanel>,
     pr_panel: Entity<crate::pr_panel::PrPanel>,
     search: Entity<SearchPanel>,
     usages: Entity<crate::usages_panel::UsagesPanel>,
@@ -713,7 +739,6 @@ pub struct Workspace {
     theme_back: Option<theme::Theme>,
     branches: Vec<String>,
     /// The branch being compared while the "compare to" picker is open.
-    compare_from: Option<String>,
     history: Vec<String>,
     hist_ix: Option<usize>,
     return_focus: Option<FocusHandle>,
@@ -788,6 +813,9 @@ pub struct Workspace {
     lights_pad: f32,
     /// Right-click on a view: Pin as a space.
     shell: shell::Shell,
+    /// A preview shown full screen, and nothing else.
+    shown: Option<present::Shown>,
+    welcome: Option<welcome::Welcome>,
     pane_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     split_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     dragging_split: Option<String>,
@@ -803,7 +831,7 @@ pub struct Workspace {
     _quit_sub: Option<Subscription>,
     drop_hint: Option<(usize, DropZone)>,
     extra_subs: Vec<Subscription>,
-    /// The view ⌥⌘1–5 went to last, and the tab each one had in front.
+    /// The view ⌥⌘1–6 went to last, and the tab each one had in front.
     views: ws_views::Views,
     /// Each pane's row of tabs: its scroll, and the tab last scrolled into view.
     /// The row of spaces' scroll, and the space it was last scrolled to.
@@ -818,6 +846,7 @@ impl Workspace {
         let git_panel = cx.new(|cx| GitPanel::new(repo.clone(), window, cx));
         let db_root = repo.read(cx).root.clone();
         let db_panel = cx.new(|cx| crate::db_panel::DbPanel::new(vec![db_root.clone()], cx));
+        let notes_panel = cx.new(crate::notes::panel::NotesPanel::new);
         let api_panel = cx.new(|cx| crate::api_panel::ApiPanel::new(if root_is_project(&db_root) { vec![db_root] } else { Vec::new() }, cx));
         let pr_panel = cx.new(crate::pr_panel::PrPanel::new);
         let cmd = cx.new(|cx| Editor::new(EditorMode::SingleLine, cx));
@@ -855,6 +884,7 @@ impl Workspace {
             cx.subscribe_in(&git_panel.read(cx).refs.clone(), window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&db_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&api_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
+            cx.subscribe_in(&notes_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&pr_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&cmd, window, |ws, _, ev: &EditorEvent, window, cx| ws.on_cmd_event(ev, window, cx)),
         ];
@@ -877,6 +907,7 @@ impl Workspace {
             git_panel,
             db_panel,
             api_panel,
+            notes_panel,
             pr_panel,
             usages,
             search,
@@ -904,7 +935,6 @@ impl Workspace {
             cmd_nav: false,
             theme_back: None,
             branches: Vec::new(),
-            compare_from: None,
             history: Vec::new(),
             hist_ix: None,
             return_focus: None,
@@ -965,6 +995,8 @@ impl Workspace {
             zoomed: false,
             lights_pad: 0.,
             shell: Default::default(),
+            shown: None,
+            welcome: None,
             pane_bounds: Default::default(),
             split_bounds: Default::default(),
             dragging_split: None,
@@ -1754,6 +1786,7 @@ impl Workspace {
             // Only a tab sends this (handled where it's subscribed).
             Request::Db(crate::db_view::DbRequest::Close) => {}
             Request::Api(crate::api_view::ApiRequest::Open(open) | crate::api_view::ApiRequest::Preview(open)) => self.open_api(open.clone(), window, cx),
+            Request::Note(ev) => self.note_event(ev.clone(), window, cx),
             Request::Api(crate::api_view::ApiRequest::Changed) => {
                 self.api_panel.update(cx, |p, cx| p.reload(cx));
                 cx.notify();
@@ -1765,10 +1798,6 @@ impl Workspace {
                     self.close_tab(ix, true, window, cx);
                 }
                 self.stage_resolved(rel, cx);
-            }
-            Request::CompareTo(branch) => {
-                self.compare_from = Some(branch.clone());
-                self.open_cmd(CmdMode::CompareTo, "", window, cx);
             }
             Request::Compare { base, other } => {
                 let base = base.clone().unwrap_or_else(|| self.git.read(cx).branch_label());
@@ -2544,6 +2573,7 @@ impl Workspace {
                         }
                         TabKind::Terminal(t) => Some(ItemState::Terminal { cwd: t.read(cx).cwd.clone() }),
                         TabKind::Db(v) => v.read(cx).session_state(cx).map(|(open, text)| ItemState::Db { open, text }),
+                        TabKind::Note(v) => Some(ItemState::Note { path: v.read(cx).path.clone() }),
                         TabKind::Api(v) => v.read(cx).session_state(cx).map(|(open, draft)| ItemState::Api { open, draft: draft.map(Box::new) }),
                         _ => None,
                     };
@@ -2738,6 +2768,10 @@ impl Workspace {
                         if let (Some(text), Some(TabKind::Db(v))) = (text, self.active.map(|a| &self.tabs[a].kind)) {
                             v.clone().update(cx, |v, cx| v.set_query(text, cx));
                         }
+                        opened.push(self.active.map(|a| self.tabs[a].id));
+                    }
+                    ItemState::Note { path } if path.is_file() => {
+                        self.open_note(path.clone(), window, cx);
                         opened.push(self.active.map(|a| self.tabs[a].id));
                     }
                     ItemState::Api { open, draft } => {
@@ -3239,6 +3273,7 @@ impl Workspace {
             TabKind::Preview(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Db(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Api(v) => window.focus(&v.read(cx).focus_target(cx), cx),
+            TabKind::Note(v) => window.focus(&v.read(cx).focus_target(cx), cx),
         }
     }
 
@@ -3962,6 +3997,7 @@ impl Workspace {
             }
             // "db:<type>" names the type's icon for the tab.
             TabKind::Db(v) => (v.read(cx).title().0, v.read(cx).kind().map(|k| format!("db:{}", k.id())).unwrap_or_default(), false),
+            TabKind::Note(v) => (v.read(cx).label(), "note:".into(), false),
             // "api:<method>" draws the API icon in the method's color.
             TabKind::Api(v) => {
                 let v = v.read(cx);
@@ -4143,6 +4179,7 @@ impl Workspace {
             Side::Git => window.focus(&self.git_panel.read(cx).focus_target(cx), cx),
             Side::Databases => window.focus(&self.db_panel.read(cx).focus_target(cx), cx),
             Side::Api => window.focus(&self.api_panel.read(cx).focus_target(cx), cx),
+            Side::Notes => window.focus(&self.notes_panel.read(cx).focus_target(cx), cx),
             Side::Prs => window.focus(&self.pr_panel.read(cx).focus_target(cx), cx),
             Side::Outline => window.focus(&self.focus, cx),
             Side::Usages => window.focus(&self.usages.read(cx).focus.clone(), cx),
@@ -4334,7 +4371,7 @@ impl Workspace {
                 d.update(cx, |d, cx| d.set_blame(on, cx));
                 self.blame_default = on;
             }
-            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
+            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
         }
         self.settings.blame_default = self.blame_default;
         self.settings.save();
@@ -5405,7 +5442,7 @@ impl Workspace {
         }
         self.cmd_mode = Some(mode);
         self.hist_ix = None;
-        if matches!(mode, CmdMode::Command | CmdMode::CompareTo) {
+        if matches!(mode, CmdMode::Command) {
             let root = self.git_root(cx);
             self.branches = git::branches(&root);
         }
@@ -5416,7 +5453,6 @@ impl Workspace {
                 CmdMode::Files => "file name (append :line to jump), or start with : for a command".into(),
                 CmdMode::Buffers => "files open in this pane".into(),
                 CmdMode::Symbols => "symbol in this file (a function, class, type…)".into(),
-                CmdMode::CompareTo => format!("compare {} to which branch?", self.compare_from.clone().unwrap_or_default()).into(),
                 CmdMode::Themes => "theme".into(),
             };
             c.set_text(text, cx);
@@ -5534,7 +5570,6 @@ impl Workspace {
             Some(CmdMode::Buffers) => self.buffer_items(&text, cx),
             Some(CmdMode::Symbols) => self.symbol_items(&text, cx),
             Some(CmdMode::Command) => self.command_items(&text, cx),
-            Some(CmdMode::CompareTo) => self.compare_items(&text, cx),
             Some(CmdMode::Themes) => self.theme_items(&text),
             _ => Vec::new(),
         };
@@ -5586,24 +5621,6 @@ impl Workspace {
             theme::sync_kit(cx);
             cx.refresh_windows();
         }
-    }
-
-    /// Branches to compare `compare_from` to: the current one first, then the rest.
-    fn compare_items(&self, query: &str, cx: &App) -> Vec<CmdItem> {
-        let current = self.git.read(cx).branch_label();
-        let from = self.compare_from.clone().unwrap_or_default();
-        let mut items: Vec<(bool, i64, CmdItem)> = self
-            .branches
-            .iter()
-            .filter(|b| **b != from)
-            .filter_map(|b| {
-                let (score, positions) = util::fuzzy(query, b)?;
-                let detail = if *b == current { "current branch".to_string() } else { String::new() };
-                Some((*b != current, -score, CmdItem { label: b.clone(), detail, value: b.clone(), positions, exec: true }))
-            })
-            .collect();
-        items.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-        items.into_iter().map(|(_, _, i)| i).collect()
     }
 
     fn buffer_items(&self, query: &str, cx: &App) -> Vec<CmdItem> {
@@ -5762,14 +5779,6 @@ impl Workspace {
                 if let Some(t) = picked {
                     self.set_theme(t, cx);
                     self.flash(format!("Theme: {}", t.label()), false, cx);
-                }
-            }
-            CmdMode::CompareTo => {
-                let base = self.cmd_items.get(self.cmd_sel).map(|i| i.value.clone());
-                let other = self.compare_from.take();
-                self.close_cmd(window, cx);
-                if let (Some(base), Some(other)) = (base, other) {
-                    self.open_compare(self.git_root(cx), base, other, window, cx);
                 }
             }
             CmdMode::Files => {
@@ -6239,6 +6248,11 @@ impl Workspace {
             "scm" | "sc" => self.show_git(&ShowGit, window, cx),
             "output" => self.toggle_output(&ToggleOutput, window, cx),
             "zen" => self.toggle_zen(window, cx),
+            "today" => self.open_today(window, cx),
+            "note" => self.new_note(window, cx),
+            "notes" => self.go_to_view(ws_views::View::Notes, window, cx),
+            "welcome" => self.show_welcome(window, cx),
+            "fullscreen" | "present" => self.toggle_present(window, cx),
             "focus" => self.toggle_focus_mode(&ToggleFocusMode, window, cx),
             "export-html" => self.export_html(&ExportHtml, window, cx),
             "export-pdf" => self.export_pdf(&ExportPdf, window, cx),
@@ -6404,7 +6418,7 @@ impl Workspace {
                         c.update(cx, |c, cx| c.work_changed(cx));
                     }
                 }
-                TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
+                TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
             }
         }
         for r in &meta_repos {
@@ -6482,6 +6496,7 @@ impl Workspace {
             .child(item("act-prs", "pull-request", Side::Prs, "Pull requests: list and review them (GitHub, with gh)", self, cx))
             .child(item("act-databases", "database", Side::Databases, "Databases", self, cx))
             .child(item("act-api", "api", Side::Api, "API: requests, collections, environments", self, cx))
+            .child(item("act-notes", "note", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", self, cx))
             .child(div().flex_1())
             .child(tool("tb-open", "folder", "Open Folder here (⌘O)", 16.).on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx))))
             .child(tool("tb-add-folder", "new-folder", "Add Folder to Workspace…", 16.).on_click(cx.listener(|ws, _, w, cx| ws.add_folder_prompt(w, cx))))
@@ -7029,6 +7044,7 @@ impl Workspace {
             Some(TabKind::Preview(v)) => v.clone().into_any_element(),
             Some(TabKind::Db(v)) => v.clone().into_any_element(),
             Some(TabKind::Api(v)) => v.clone().into_any_element(),
+            Some(TabKind::Note(v)) => v.clone().into_any_element(),
             Some(TabKind::Git(v)) => v.clone().into_any_element(),
             Some(TabKind::GitPart(v)) => v.clone().into_any_element(),
             Some(TabKind::Pr(v)) => v.clone().into_any_element(),
@@ -7041,6 +7057,7 @@ impl Workspace {
         let glyph = |gid: &'static str, icon: &'static str, tip: &'static str| {
             div()
                 .id(SharedString::from(format!("{gid}-{id}")))
+                .debug_selector(move || gid.to_string())
                 .flex()
                 .flex_none()
                 .items_center()
@@ -7156,7 +7173,9 @@ impl Workspace {
                                 }
                             }))
                             .child(div().text_color(if active && focused { theme::frame_focused() } else { theme::fg_muted() }).child(if i < 9 { format!("{}", i + 1) } else { "·".into() }))
-                            .child(if term { ui::small_icon("terminal", theme::frame_focused()).size(px(12.)) } else if let Some(m) = icon_name.strip_prefix("api:") {
+                            .child(if term { ui::small_icon("terminal", theme::frame_focused()).size(px(12.)) } else if icon_name == "note:" {
+                                ui::small_icon("note", theme::accent_text()).size(px(12.))
+                            } else if let Some(m) = icon_name.strip_prefix("api:") {
                                 ui::icon("api", if m.is_empty() { theme::accent() } else { theme::c(crate::api::method_color(m)) }).size(px(13.))
                             } else { match icon_name.strip_prefix("db:") {
                                 Some(kind) => ui::icon(&format!("db-{kind}"), theme::c(crate::db::Kind::ALL.into_iter().find(|k| k.id() == kind).map(|k| k.color()).unwrap_or(0x888888))).size(px(12.)),
@@ -7239,6 +7258,12 @@ impl Workspace {
                             ws.set_word_wrap(on, cx);
                         })),
                 )
+            })
+            .when(active_ix.is_some_and(|ix| matches!(self.tabs[ix].kind, TabKind::Preview(_))), |d| {
+                d.child(glyph("present", "present", "Full screen (⌘Enter)").on_click(cx.listener(move |ws, _, w, cx| {
+                    ws.set_focused_pane(id);
+                    ws.toggle_present(w, cx);
+                })))
             })
             .child(glyph("split-r", "split", "Split right (⌘\\)").on_click(cx.listener(move |ws, _, w, cx| {
                 ws.set_focused_pane(id);
@@ -7827,7 +7852,6 @@ impl Workspace {
                 CmdMode::Files => "›",
                 CmdMode::Buffers => "≡",
                 CmdMode::Symbols => "@",
-                CmdMode::CompareTo => "⇄",
                 CmdMode::Themes => "◐",
             };
             let hint = match mode {
@@ -7836,7 +7860,6 @@ impl Workspace {
                 CmdMode::Files => "↑↓ select · Enter open here · Esc cancel",
                 CmdMode::Buffers => "↑↓ select · Enter show · Esc cancel",
                 CmdMode::Symbols => "↑↓ select · Enter go there · Esc cancel",
-                CmdMode::CompareTo => "↑↓ select · Enter compare · Esc cancel",
                 CmdMode::Themes => "↑↓ shows each · Enter keeps · Esc goes back",
             };
             return base
@@ -8234,6 +8257,12 @@ impl Render for Workspace {
         preview::set_display_scale(window.scale_factor());
         let bounds_cell = self.window_bounds.clone();
         self.measure_shell(window);
+        if let Some(shown) = self.render_present(window, cx) {
+            return shown;
+        }
+        if let Some(page) = self.render_welcome_page(window, cx) {
+            return page;
+        }
         self.settle_pin(window, cx);
         let sidebar: AnyElement = match self.side {
             Side::Files => self.with_code_tabs(self.tree.clone().into_any_element(), cx),
@@ -8247,6 +8276,10 @@ impl Render for Workspace {
                 let roots = self.api_roots(cx);
                 self.api_panel.update(cx, |p, cx| p.set_roots(roots, cx));
                 self.api_panel.clone().into_any_element()
+            }
+            Side::Notes => {
+                self.sync_notes(cx);
+                self.notes_panel.clone().into_any_element()
             }
             Side::Search => self.with_code_tabs(self.search.clone().into_any_element(), cx),
             Side::Outline => {
@@ -8547,6 +8580,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &ViewHistory, w, cx| ws.go_to_view(ws_views::View::History, w, cx)))
             .on_action(cx.listener(|ws, _: &ViewData, w, cx| ws.go_to_view(ws_views::View::Data, w, cx)))
             .on_action(cx.listener(|ws, _: &ViewApi, w, cx| ws.go_to_view(ws_views::View::Api, w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewNotes, w, cx| ws.go_to_view(ws_views::View::Notes, w, cx)))
             .on_action(cx.listener(Self::open_in_default_app))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(|ws, _: &NewUntitled, window, cx| ws.new_untitled(None, window, cx)))
@@ -8611,6 +8645,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &CloseSpace, w, cx| ws.ask_close_space(ws.space, w, cx)))
             .on_action(cx.listener(|ws, _: &SpaceOverview, w, cx| ws.toggle_overview(w, cx)))
             .on_action(cx.listener(|ws, _: &ToggleZen, w, cx| ws.toggle_zen(w, cx)))
+            .on_action(cx.listener(|ws, _: &Present, w, cx| ws.toggle_present(w, cx)))
+            .on_action(cx.listener(|ws, _: &ShowWelcome, w, cx| ws.show_welcome(w, cx)))
             .on_action(cx.listener(Self::exit_zen))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_output))
@@ -8712,6 +8748,7 @@ impl Render for Workspace {
             .children(overview)
             .children(self.render_undo_toast(cx))
             .children(self.render_ask(cx))
+            .into_any_element()
     }
 }
 
@@ -8823,6 +8860,7 @@ mod ui_tests {
             crate::git_panel::bind_keys();
             crate::db_view::bind_keys();
             crate::preview::bind_keys();
+            crate::notes::page::bind_keys();
             crate::git_panel::pr::bind_keys();
             crate::api_view::bind_keys();
             crate::diff_view::bind_keys();
@@ -9620,7 +9658,7 @@ mod ui_tests {
         assert!(ws.read_with(cx, |ws, _| ws.side == super::Side::Keys), "the shortcuts list is a tab of Settings");
 
         // Saved for next time.
-        let saved = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config/oskl/settings")).unwrap();
+        let saved = std::fs::read_to_string(crate::settings::path().unwrap()).unwrap();
         assert!(saved.contains("theme = default") && saved.contains("ui_zoom = 1.00"), "{saved}");
     }
 
@@ -9758,7 +9796,7 @@ mod ui_tests {
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(view(cx).is_none(), "no minimap when it's off");
-        let saved = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config/oskl/settings")).unwrap();
+        let saved = std::fs::read_to_string(crate::settings::path().unwrap()).unwrap();
         assert!(saved.contains("minimap = off"), "{saved}");
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
@@ -9964,7 +10002,9 @@ mod ui_tests {
         assert!(ws.read_with(cx, |ws, _| ws.live.is_some()));
         click(cx, "status-live-stop");
         assert!(ws.read_with(cx, |ws, _| ws.live.is_none()));
-        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() || port != crate::live_server::DEFAULT_PORT, "stopped");
+        // Its thread lets go of the port a moment later.
+        let free = (0..40).any(|_| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(25)); false });
+        assert!(free || port != crate::live_server::DEFAULT_PORT, "stopped");
     }
 
     #[gpui::test]
@@ -10143,23 +10183,6 @@ mod ui_tests {
         click(cx, "commit-file-c.txt");
         assert!(page(cx).is_some(), "files still open in either view");
 
-        // "Compare to…": pick the other branch in a popup, the current one listed first.
-        ws.update_in(cx, |ws, window, cx| ws.handle_request(&crate::request::Request::CompareTo("main".into()), window, cx));
-        cx.run_until_parked();
-        let listed = ws.read_with(cx, |ws, _| ws.cmd_items.iter().map(|i| i.label.clone()).collect::<Vec<_>>());
-        assert_eq!(listed.first().map(String::as_str), Some("dev"), "after main itself is left out: {listed:?}");
-        assert!(!listed.contains(&"main".to_string()), "no comparing a branch with itself");
-        cx.simulate_input("feat");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(page(cx), Some(("feature...main".into(), Some((1, 2)))), "main compared to feature");
-        // From the current branch too.
-        ws.update_in(cx, |ws, window, cx| ws.handle_request(&crate::request::Request::CompareTo("feature".into()), window, cx));
-        cx.run_until_parked();
-        let first = ws.read_with(cx, |ws, _| ws.cmd_items.first().map(|i| (i.label.clone(), i.detail.clone())));
-        assert_eq!(first, Some(("main".into(), "current branch".into())));
-        cx.simulate_keystrokes("escape");
-        assert!(ws.read_with(cx, |ws, _| ws.cmd_mode.is_none()));
     }
 
     #[gpui::test]
@@ -10532,8 +10555,8 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             r#"<w:document><w:body><w:p><w:r><w:t>Dear team</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Qty</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>Thanks</w:t></w:r></w:p></w:body></w:document>"#,
         )]);
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("memo.docx"), None, false, window, cx));
-        wait_for(cx, "the document", |cx| cx.debug_bounds("docx").is_some());
-        let c = cx.debug_bounds("docx").unwrap().center();
+        wait_for(cx, "the document", |cx| cx.debug_bounds("pages").is_some());
+        let c = cx.debug_bounds("pages").unwrap().center();
         cx.simulate_click(c, gpui::Modifiers::none());
         cx.simulate_keystrokes("cmd-a");
         assert_eq!(copied(cx), "Dear team\nName\tQty\nThanks");

@@ -63,6 +63,7 @@ mimalloc = "0.1.52"
 memmap2 = "0.9"
 # Word and Excel files are ZIPs of XML: inflated and read as they stream.
 miniz_oxide = "0.8"
+memchr = "2"
 quick-xml = "0.41"
 # PDF pages drawn by macOS go to the GPU as bitmaps (the same crates GPUI uses).
 image = { version = "0.25", default-features = false }
@@ -133,3 +134,5 @@ resvg = "0.45.1"
 usvg = "0.45.1"
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["test-support"] }
+# The Mac's real fonts in a test (previews drawn to pictures).
+gpui-apple = { package = "gpui-pre-apple", version = "=0.3.12", features = ["font-kit"] }

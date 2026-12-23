@@ -4,6 +4,7 @@ mod api_view;
 
 mod assets;
 mod buffer;
+mod charts;
 mod colors;
 mod commit_view;
 mod complete;
@@ -44,16 +45,20 @@ mod native_bar;
 mod update;
 mod usages;
 mod usages_panel;
+mod notes;
 mod office;
+mod pages;
 mod pdf;
 mod pdf_text;
 mod pinch;
 mod pr_panel;
+mod pptx;
 mod preview;
 mod repo;
 mod rust_def;
 mod request;
 mod search;
+mod shapes;
 mod secrets;
 mod sel;
 mod session;
@@ -73,6 +78,7 @@ mod tserror;
 mod ui;
 mod util;
 mod workspace;
+mod xlsx;
 
 use gpui::prelude::*;
 use gpui::*;
@@ -139,6 +145,9 @@ pub fn open_window_with(root: PathBuf, file: Option<PathBuf>, cx: &mut App) {
         if let Some(file) = file {
             ws.update(cx, |ws, cx| ws.open_file(file, None, false, window, cx));
         }
+        if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            ws.update(cx, |ws, cx| ws.show_welcome(window, cx));
+        }
         ws
     })
         .expect("failed to open window");
@@ -154,8 +163,12 @@ fn move_old_settings() {
     }
 }
 
+/// Whether this is the first launch: read once, before anything is saved.
+static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() {
     move_old_settings();
+    FIRST.store(workspace::welcome::first_launch(), std::sync::atomic::Ordering::Relaxed);
     tune_allocator();
     let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     // `oskl <file>` opens the file's repo (or folder); `oskl <folder> [file]` opens the folder.
@@ -215,6 +228,7 @@ fn main() {
         dialog::bind_keys();
         db_view::bind_keys();
         preview::bind_keys();
+        notes::page::bind_keys();
         git_panel::pr::bind_keys();
         api_view::bind_keys();
         keybindings::apply(cx);
@@ -233,7 +247,7 @@ fn main() {
             })
             .detach();
         });
-        cx.set_menus(vec![Menu { name: "OSKL Code".into(), items: vec![MenuItem::action("Check for Updates…", update::CheckForUpdates), MenuItem::separator(), MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp), MenuItem::separator(), MenuItem::action("Quit OSKL Code", QuitApp)], disabled: false }]);
+        cx.set_menus(vec![Menu { name: "OSKL Code".into(), items: vec![MenuItem::action("Check for Updates…", update::CheckForUpdates), MenuItem::action("Show Welcome", workspace::ShowWelcome), MenuItem::separator(), MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp), MenuItem::separator(), MenuItem::action("Quit OSKL Code", QuitApp)], disabled: false }]);
         update::watch(cx);
         cx.set_dock_menu(vec![MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp)]);
         // Remember which project windows were open, to reopen them next launch.

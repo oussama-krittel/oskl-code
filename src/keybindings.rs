@@ -67,6 +67,9 @@ fn section(ctx: Option<&str>, name: &str) -> String {
     let ns = name.split("::").next().unwrap_or("");
     match (ctx, ns) {
         (Some("Editor"), _) => "Editor",
+        (Some("Editor && note"), _) => "Notes",
+        (Some("Editor && markdown"), _) => "Markdown",
+        (Some("Preview"), _) => "Previews",
         (Some("FileTree"), _) => "Explorer",
         (Some("GitPanel"), _) => "Source control",
         (Some("DiffView"), _) => "Diff (history)",
@@ -104,6 +107,13 @@ fn describe(name: &str, ctx: Option<&str>) -> String {
         "ToggleFindWord" => "Toggle whole word",
         "ToggleFindRegex" => "Toggle regex",
         "FindNext" | "FindPrev" if ctx.is_none() => if short == "FindNext" { "Next match" } else { "Previous match" },
+        "ViewNotes" => "Notes",
+        "Strike" => "Struck through",
+        "MdBold" => "Bold",
+        "MdItalic" => "Italic",
+        "InlineCode" => "Code",
+        "AddLink" => "Link",
+        "Bookmark" => "Bookmark the note, or not",
         "ShowFiles" => "Show explorer",
         "ShowGit" => "Show source control",
         "ToggleOutput" => "Toggle output panel",
@@ -112,6 +122,8 @@ fn describe(name: &str, ctx: Option<&str>) -> String {
         "ToggleBlame" => "Toggle blame",
         "ToggleZen" => "Zen mode: only the editor",
         "ExitZen" => "Leave zen mode",
+        "Present" => "Full screen: documents, sheets, slides, pictures",
+        "EndPresent" => "Leave full screen",
         "ZoomPane" => "Maximize split / back to all splits",
         "ClosePane" => "Close split",
         "CloseTab" => "Close the file shown in the split",
@@ -416,6 +428,12 @@ pub fn blocks_typing(keys: &str, ctx: Option<&str>) -> bool {
 }
 
 fn contexts_overlap(a: Option<&str>, b: Option<&str>) -> bool {
+    // Written text (notes, Markdown) has keys of its own that come before the window's: ⌘B is bold
+    // there and the sidebar everywhere else.
+    let text = |c: Option<&str>| c.is_some_and(|c| c.ends_with("&& note") || c.ends_with("&& markdown"));
+    if text(a) || text(b) {
+        return a == b;
+    }
     a.is_none() || b.is_none() || a == b
 }
 
@@ -565,6 +583,8 @@ mod defaults {
     pub fn load_all() {
         crate::editor::bind_keys();
         crate::workspace::bind_keys();
+        crate::notes::page::bind_keys();
+        crate::preview::bind_keys();
         crate::list_keys::bind_keys();
         crate::file_tree::bind_keys();
         crate::git_panel::bind_keys();

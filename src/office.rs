@@ -1,18 +1,11 @@
-//! Word (.docx) and Excel (.xlsx) files, readable: a document becomes Markdown (headings,
-//! bold and italic, lists, tables) shown by the Markdown preview; a workbook becomes tables,
-//! one per sheet. Both are ZIP files of XML: only the parts needed are read, as they stream.
+//! What Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files share: all are ZIP files of XML,
+//! of which only the parts needed are read. Also Excel's cell styles and number formats.
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-
-/// Starts a cell's text that came from a number.
-pub const NUMBER: char = '\u{2}';
-
-/// The most rows read from one sheet (the rest are left, and said so).
-pub const MAX_ROWS: usize = 100_000;
 
 struct Entry {
     method: u16,
@@ -68,6 +61,11 @@ impl Zip {
     }
 
     pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.packed(name)?.unpack()
+    }
+
+    /// An entry as it is in the file, to unpack elsewhere.
+    pub fn packed(&mut self, name: &str) -> Option<Packed> {
         let e = self.entries.get(name)?;
         let (method, size, offset) = (e.method, e.size as usize, e.offset as u64);
         let mut head = [0u8; 30];
@@ -77,9 +75,20 @@ impl Zip {
         self.file.seek(SeekFrom::Current(skip as i64)).ok()?;
         let mut raw = vec![0; size];
         self.file.read_exact(&mut raw).ok()?;
-        match method {
-            0 => Some(raw),
-            8 => miniz_oxide::inflate::decompress_to_vec(&raw).ok(),
+        Some(Packed { method, raw })
+    }
+}
+
+pub struct Packed {
+    method: u16,
+    raw: Vec<u8>,
+}
+
+impl Packed {
+    pub fn unpack(&self) -> Option<Vec<u8>> {
+        match self.method {
+            0 => Some(self.raw.clone()),
+            8 => miniz_oxide::inflate::decompress_to_vec(&self.raw).ok(),
             _ => None,
         }
     }
@@ -98,7 +107,8 @@ pub(crate) fn entity(g: &quick_xml::events::BytesRef) -> String {
     if let Ok(Some(c)) = g.resolve_char_ref() {
         return c.to_string();
     }
-    let name: &[u8] = g; match name {
+    let name: &[u8] = g;
+    match name {
         b"amp" => "&",
         b"lt" => "<",
         b"gt" => ">",
@@ -114,15 +124,200 @@ pub(crate) fn unescape(raw: &[u8]) -> String {
     quick_xml::escape::unescape(&s).map(|c| c.into_owned()).unwrap_or_else(|_| s.into_owned())
 }
 
-// ---------------------------------------------------------------- Excel
-
-/// "B12" → (11, 1): zero-based row and column.
-fn cell_ref(r: &str) -> Option<(usize, usize)> {
-    let letters: String = r.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-    let digits = &r[letters.len()..];
-    let col = letters.bytes().fold(0usize, |a, b| a * 26 + (b.to_ascii_uppercase() - b'A' + 1) as usize).checked_sub(1)?;
-    Some((digits.parse::<usize>().ok()?.checked_sub(1)?, col))
+/// An XML element: documents and slides are read as a tree, which the parts that need more than one
+/// look (styles, groups, tables) are far simpler to write against.
+#[derive(Clone, Debug, Default)]
+pub struct Node {
+    pub name: Box<str>,
+    pub attrs: Vec<(Box<str>, Box<str>)>,
+    pub kids: Vec<Node>,
+    /// The text right inside it.
+    pub text: String,
 }
+
+impl Node {
+    pub fn parse(x: &[u8]) -> Node {
+        let open = |e: &quick_xml::events::BytesStart| Node {
+            name: String::from_utf8_lossy(local(e.name().as_ref())).into(),
+            // `r:id` and `id` can both be there: the one with a prefix keeps it.
+            attrs: e
+                .attributes()
+                .flatten()
+                .map(|a| {
+                    let key = a.key.as_ref();
+                    let key = if key.starts_with(b"r:") || key.starts_with(b"xml:") { key } else { local(key) };
+                    (String::from_utf8_lossy(key).into(), unescape(&a.value).into())
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut stack = vec![Node::default()];
+        let mut r = Reader::from_reader(x);
+        let mut buf = Vec::new();
+        loop {
+            match r.read_event_into(&mut buf) {
+                // Nested past any real document: the rest isn't read.
+                Ok(Event::Start(_)) if stack.len() > 400 => break,
+                Ok(Event::Start(e)) => stack.push(open(&e)),
+                Ok(Event::Empty(e)) => {
+                    let n = open(&e);
+                    if let Some(top) = stack.last_mut() {
+                        top.kids.push(n);
+                    }
+                }
+                Ok(Event::Text(t)) => stack.last_mut().unwrap().text.push_str(&String::from_utf8_lossy(&t)),
+                Ok(Event::CData(t)) => stack.last_mut().unwrap().text.push_str(&String::from_utf8_lossy(&t)),
+                Ok(Event::GeneralRef(g)) => stack.last_mut().unwrap().text.push_str(&entity(&g)),
+                Ok(Event::End(_)) if stack.len() > 1 => close(&mut stack),
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+        fn close(stack: &mut Vec<Node>) {
+            let Some(n) = stack.pop() else { return };
+            let Some(top) = stack.last_mut() else { return };
+            if &*n.name == "AlternateContent" {
+                // The newer way of saying it, or the older when there's nothing in that one.
+                let mut ways = n.kids.into_iter();
+                let first = ways.next().unwrap_or_default();
+                let kids = if first.kids.is_empty() { ways.next().unwrap_or_default().kids } else { first.kids };
+                top.kids.extend(kids);
+            } else {
+                top.kids.push(n);
+            }
+        }
+        while stack.len() > 1 {
+            close(&mut stack);
+        }
+        stack.pop().unwrap_or_default()
+    }
+
+    pub fn kid(&self, name: &str) -> Option<&Node> {
+        self.kids.iter().find(|k| &*k.name == name)
+    }
+
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
+        self.kids.iter().filter(move |k| &*k.name == name)
+    }
+
+    /// Down a path of names, the first of each.
+    pub fn at(&self, path: &[&str]) -> Option<&Node> {
+        path.iter().try_fold(self, |n, p| n.kid(p))
+    }
+
+    /// The first one of this name anywhere inside.
+    pub fn find(&self, name: &str) -> Option<&Node> {
+        self.kids.iter().find_map(|k| if &*k.name == name { Some(k) } else { k.find(name) })
+    }
+
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| &**k == name).map(|(_, v)| &**v)
+    }
+
+    pub fn num(&self, name: &str) -> Option<f32> {
+        self.attr(name)?.trim().parse().ok()
+    }
+
+    /// Its `val`, as most of Word's settings are written.
+    pub fn val(&self) -> Option<&str> {
+        self.attr("val")
+    }
+
+    /// A setting that is on just by being there.
+    pub fn on(&self) -> bool {
+        self.val().is_none_or(|v| !matches!(v, "0" | "false" | "off" | "none"))
+    }
+}
+
+/// Where each relationship of a part points: (kind, file in the ZIP), by id.
+pub fn relations(z: &mut Zip, part: &str) -> HashMap<String, (String, String)> {
+    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let Some(x) = z.read(&format!("{dir}/_rels/{file}.rels")) else { return HashMap::new() };
+    let mut out = HashMap::new();
+    for r in Node::parse(&x).find("Relationships").into_iter().flat_map(|r| r.all("Relationship")) {
+        let (Some(id), Some(target)) = (r.attr("Id"), r.attr("Target")) else { continue };
+        let kind = r.attr("Type").and_then(|t| t.rsplit('/').next()).unwrap_or("").to_string();
+        let target = if r.attr("TargetMode") == Some("External") {
+            target.to_string()
+        } else if let Some(t) = target.strip_prefix('/') {
+            t.to_string()
+        } else {
+            let mut path: Vec<&str> = dir.split('/').filter(|d| !d.is_empty()).collect();
+            for p in target.split('/') {
+                match p {
+                    ".." => {
+                        path.pop();
+                    }
+                    "." => {}
+                    p => path.push(p),
+                }
+            }
+            path.join("/")
+        };
+        out.insert(id.to_string(), (kind, target));
+    }
+    out
+}
+
+/// The pictures of a document, unzipped into a folder of their own that goes with the last page
+/// that shows them.
+#[derive(Default)]
+pub struct Media {
+    dir: Option<std::path::PathBuf>,
+    saved: HashMap<String, Option<(std::path::PathBuf, f32, f32)>>,
+}
+
+impl Drop for Media {
+    fn drop(&mut self) {
+        if let Some(d) = &self.dir {
+            std::fs::remove_dir_all(d).ok();
+        }
+    }
+}
+
+impl Media {
+    /// The picture's file and its size, in pixels.
+    pub fn picture(&mut self, z: &mut Zip, target: &str) -> Option<(std::path::PathBuf, f32, f32)> {
+        if let Some(p) = self.saved.get(target) {
+            return p.clone();
+        }
+        let got = self.save(z, target);
+        self.saved.insert(target.to_string(), got.clone());
+        got
+    }
+
+    fn save(&mut self, z: &mut Zip, target: &str) -> Option<(std::path::PathBuf, f32, f32)> {
+        let ext = target.rsplit('.').next().unwrap_or("png").to_lowercase();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "webp" | "svg") {
+            return None;
+        }
+        let dir = self.dir.get_or_insert_with(|| std::env::temp_dir().join(format!("oskl-docx-{}-{}", std::process::id(), crate::api::new_id()))).clone();
+        std::fs::create_dir_all(&dir).ok()?;
+        let bytes = z.read(target)?;
+        let n = self.saved.len();
+        if ext == "svg" {
+            let file = dir.join(format!("{n}.svg"));
+            std::fs::write(&file, &bytes).ok()?;
+            return Some((file, 0., 0.));
+        }
+        let picture = image::load_from_memory(&bytes).ok()?;
+        let (w, h) = (picture.width() as f32, picture.height() as f32);
+        // A big photo is kept 2,000 pixels wide at most: sharp on the page, a fraction of the memory.
+        let file = if w > 2000. {
+            let file = dir.join(format!("{n}.png"));
+            picture.thumbnail(2000, (h * 2000. / w).round().max(1.) as u32).save(&file).ok()?;
+            file
+        } else {
+            let file = dir.join(format!("{n}.{ext}"));
+            std::fs::write(&file, &bytes).ok()?;
+            file
+        };
+        Some((file, w, h))
+    }
+}
+
+// ---------------------------------------------------------------- Excel
 
 /// Days since 1899-12-30 (Excel's dates) → "2026-03-14" (with the time when there is one).
 fn excel_date(v: f64) -> String {
@@ -137,240 +332,35 @@ pub(crate) fn guarded<T>(what: impl FnOnce() -> Result<T, String> + std::panic::
     std::panic::catch_unwind(what).unwrap_or_else(|_| Err("this file has something this reader doesn't understand".into()))
 }
 
-/// The sheets of a workbook: (name, rows), and whether some were cut at MAX_ROWS.
-pub fn xlsx(path: &Path) -> Result<(Vec<SheetData>, bool, Vec<Look>), String> {
-    let path = path.to_path_buf();
-    guarded(move || read_xlsx(&path))
-}
-
-fn read_xlsx(path: &Path) -> Result<(Vec<SheetData>, bool, Vec<Look>), String> {
-    let mut z = Zip::open(path)?;
-    // Shared strings: most text lives here, cells point to it.
-    let mut shared: Vec<String> = Vec::new();
-    if let Some(x) = z.read("xl/sharedStrings.xml") {
-        let mut r = Reader::from_reader(x.as_slice());
-        let (mut cur, mut in_t, mut in_si) = (String::new(), false, false);
-        let mut buf = Vec::new();
-        loop {
-            match r.read_event_into(&mut buf) {
-                Ok(Event::Start(e)) => match local(e.name().as_ref()) {
-                    b"si" => {
-                        in_si = true;
-                        cur.clear();
-                    }
-                    b"t" => in_t = true,
-                    _ => {}
-                },
-                Ok(Event::Text(t)) if in_t && in_si => cur.push_str(&unescape(&t)),
-                Ok(Event::GeneralRef(g)) if in_t && in_si => cur.push_str(&entity(&g)),
-                Ok(Event::End(e)) => match local(e.name().as_ref()) {
-                    b"t" => in_t = false,
-                    b"si" => {
-                        shared.push(std::mem::take(&mut cur));
-                        in_si = false;
-                    }
-                    _ => {}
-                },
-                Ok(Event::Empty(e)) if local(e.name().as_ref()) == b"si" => shared.push(String::new()),
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-            buf.clear();
-        }
-    }
-    // How each cell style looks, and how it shows numbers.
-    let theme = z.read("xl/theme/theme1.xml").map(|x| theme_colors(&x)).unwrap_or_default();
-    let styles = z.read("xl/styles.xml").map(|x| read_styles(&x, &theme)).unwrap_or_default();
-    // Sheet names, in order, and their files.
-    let rels: HashMap<String, String> = z
-        .read("xl/_rels/workbook.xml.rels")
-        .map(|x| {
-            let mut out = HashMap::new();
-            let mut r = Reader::from_reader(x.as_slice());
-            let mut buf = Vec::new();
-            loop {
-                match r.read_event_into(&mut buf) {
-                    Ok(Event::Start(e) | Event::Empty(e)) if local(e.name().as_ref()) == b"Relationship" => {
-                        if let (Some(id), Some(t)) = (attr(&e, b"Id"), attr(&e, b"Target")) {
-                            let t = t.trim_start_matches('/');
-                            out.insert(id, if t.starts_with("xl/") { t.to_string() } else { format!("xl/{t}") });
-                        }
-                    }
-                    Ok(Event::Eof) | Err(_) => break,
-                    _ => {}
-                }
-                buf.clear();
-            }
-            out
-        })
-        .unwrap_or_default();
-    let mut sheets: Vec<(String, String)> = Vec::new();
-    if let Some(x) = z.read("xl/workbook.xml") {
-        let mut r = Reader::from_reader(x.as_slice());
-        let mut buf = Vec::new();
-        loop {
-            match r.read_event_into(&mut buf) {
-                Ok(Event::Start(e) | Event::Empty(e)) if local(e.name().as_ref()) == b"sheet" => {
-                    let name = attr(&e, b"name").unwrap_or_default();
-                    if let Some(file) = attr(&e, b"id").and_then(|id| rels.get(&id).cloned()) {
-                        sheets.push((name, file));
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-            buf.clear();
-        }
-    }
-    if sheets.is_empty() {
-        return Err("no sheets in this workbook".into());
-    }
-    let mut out = Vec::new();
-    let mut cut = false;
-    for (name, file) in sheets {
-        let Some(x) = z.read(&file) else { continue };
-        let mut rows: Vec<Vec<String>> = Vec::new();
-        let mut looks: Vec<Vec<u32>> = Vec::new();
-        let mut widths: Vec<Option<f32>> = Vec::new();
-        let mut merges: Vec<(usize, usize, usize, usize)> = Vec::new();
-        let mut row_h: Option<f32> = None;
-        let mut r = Reader::from_reader(x.as_slice());
-        let mut buf = Vec::new();
-        let (mut at, mut kind, mut style, mut val, mut in_v) = ((0usize, 0usize), String::new(), 0usize, String::new(), false);
-        let mut next_row = 0usize;
-        loop {
-            match r.read_event_into(&mut buf) {
-                Ok(Event::Empty(e)) => match local(e.name().as_ref()) {
-                    // A styled cell with nothing in it (a colored or bordered blank).
-                    b"c" => {
-                        if let (Some((row, col)), Some(st)) = (attr(&e, b"r").and_then(|c| cell_ref(&c)), attr(&e, b"s").and_then(|s| s.parse::<u32>().ok()))
-                            && row < MAX_ROWS
-                            && col < 16_384
-                            && styles.xfs.get(st as usize).is_some_and(|x| x.look.visible())
-                        {
-                            put(&mut rows, &mut looks, row, col, String::new(), st);
-                        }
-                    }
-                    b"col" => {
-                        let (min, max) = (attr(&e, b"min").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1), attr(&e, b"max").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1));
-                        let hidden = attr(&e, b"hidden").is_some_and(|v| v == "1" || v == "true");
-                        if let Some(w) = attr(&e, b"width").and_then(|v| v.parse::<f32>().ok()) {
-                            for c in (min - 1)..max.min(1024) {
-                                if widths.len() <= c {
-                                    widths.resize(c + 1, None);
-                                }
-                                widths[c] = Some(if hidden { 0. } else { w });
-                            }
-                        }
-                    }
-                    b"mergeCell" => {
-                        if let Some((a, b)) = attr(&e, b"ref").and_then(|r| r.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())))
-                            && let (Some(a), Some(b)) = (cell_ref(&a), cell_ref(&b))
-                        {
-                            merges.push((a.0, a.1, b.0, b.1));
-                        }
-                    }
-                    b"sheetFormatPr" => row_h = attr(&e, b"defaultRowHeight").and_then(|v| v.parse().ok()),
-                    _ => {}
-                },
-                Ok(Event::Start(e)) => match local(e.name().as_ref()) {
-                    b"row" => {
-                        next_row = attr(&e, b"r").and_then(|n| n.parse::<usize>().ok()).map(|n| n - 1).unwrap_or(next_row);
-                    }
-                    b"c" => {
-                        at = attr(&e, b"r").and_then(|c| cell_ref(&c)).unwrap_or((next_row, rows.get(next_row).map(|r| r.len()).unwrap_or(0)));
-                        kind = attr(&e, b"t").unwrap_or_default();
-                        style = attr(&e, b"s").and_then(|s| s.parse().ok()).unwrap_or(0);
-                        val.clear();
-                    }
-                    b"v" | b"t" => in_v = true,
-                    _ => {}
-                },
-                Ok(Event::Text(t)) if in_v => val.push_str(&unescape(&t)),
-                Ok(Event::GeneralRef(g)) if in_v => val.push_str(&entity(&g)),
-                Ok(Event::End(e)) => match local(e.name().as_ref()) {
-                    b"v" | b"t" => in_v = false,
-                    b"c" => {
-                        let (row, col) = at;
-                        if row >= MAX_ROWS {
-                            cut = true;
-                            continue;
-                        }
-                        let shown = match kind.as_str() {
-                            "s" => val.trim().parse::<usize>().ok().and_then(|i| shared.get(i).cloned()).unwrap_or_default(),
-                            "b" => if val.trim() == "1" { "TRUE".into() } else { "FALSE".into() },
-                            "e" | "str" | "inlineStr" => val.clone(),
-                            _ => match val.trim().parse::<f64>() {
-                                // Marked as a number (it sits on the right, like Excel's).
-                                Ok(n) => format!("{NUMBER}{}", styles.xfs.get(style).map(|x| format_number(n, &x.format)).unwrap_or_else(|| format_number(n, "General"))),
-                                Err(_) => val.clone(),
-                            },
-                        };
-                        let look = style as u32;
-                        let styled = styles.xfs.get(style).is_some_and(|x| x.look.visible());
-                        if (!shown.is_empty() || styled) && col < 16_384 {
-                            put(&mut rows, &mut looks, row, col, shown, look);
-                        }
-                    }
-                    b"row" => next_row += 1,
-                    _ => {}
-                },
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-            buf.clear();
-        }
-        drop(x);
-        let looks_used = looks.iter().any(|r| r.iter().any(|l| *l != 0));
-        out.push(SheetData {
-            name,
-            rows,
-            looks: if looks_used { looks } else { Vec::new() },
-            widths,
-            merges,
-            row_h,
-        });
-    }
-    Ok((out, cut, styles.xfs.into_iter().map(|x| x.look).collect()))
-}
-
-/// One cell's text and look, growing the grid as needed.
-fn put(rows: &mut Vec<Vec<String>>, looks: &mut Vec<Vec<u32>>, row: usize, col: usize, text: String, look: u32) {
-    if rows.len() <= row {
-        rows.resize(row + 1, Vec::new());
-        looks.resize(row + 1, Vec::new());
-    }
-    if rows[row].len() <= col {
-        rows[row].resize(col + 1, String::new());
-    }
-    if looks[row].len() <= col {
-        looks[row].resize(col + 1, 0);
-    }
-    rows[row][col] = text;
-    looks[row][col] = look;
-}
-
-/// A sheet as read: its cells' text and looks (indexes into the workbook's), column widths
-/// (Excel's character units), merged ranges (first row, col, last row, col), row height (points).
-pub struct SheetData {
-    pub name: String,
-    pub rows: Vec<Vec<String>>,
-    pub looks: Vec<Vec<u32>>,
-    pub widths: Vec<Option<f32>>,
-    pub merges: Vec<(usize, usize, usize, usize)>,
-    pub row_h: Option<f32>,
-}
-
 pub use crate::table::Look;
 
-struct Xf {
-    look: Look,
-    format: String,
+/// A cell style: how it looks, and how it shows numbers.
+pub struct Xf {
+    pub look: Look,
+    pub format: String,
 }
 
 #[derive(Default)]
-struct Styles {
-    xfs: Vec<Xf>,
+pub struct Styles {
+    pub xfs: Vec<Xf>,
+}
+
+/// A number format that shows days or times.
+pub fn is_date(code: &str) -> bool {
+    if code.eq_ignore_ascii_case("general") {
+        return false;
+    }
+    let (mut quoted, mut block) = (false, false);
+    code == "time"
+        || code.chars().any(|c| {
+            match c {
+                '"' => quoted = !quoted,
+                '[' => block = true,
+                ']' => block = false,
+                _ => {}
+            }
+            !quoted && !block && matches!(c, 'y' | 'Y' | 'd' | 'D' | 'h' | 'H')
+        })
 }
 
 /// The theme's colors, in the order cells name them: light 1, dark 1, light 2, dark 2,
@@ -457,7 +447,7 @@ fn builtin_format(id: u32) -> &'static str {
     }
 }
 
-fn read_styles(x: &[u8], theme: &[u32]) -> Styles {
+pub(crate) fn read_styles(x: &[u8], theme: &[u32]) -> Styles {
     #[derive(Default, Clone)]
     struct Font {
         bold: bool,
@@ -540,7 +530,7 @@ fn read_styles(x: &[u8], theme: &[u32]) -> Styles {
                     let n = |k: &[u8]| attr(&e, k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
                     let f = fonts.get(n(b"fontId")).cloned().unwrap_or_default();
                     let (sides, bcolor, bw) = borders.get(n(b"borderId")).copied().unwrap_or((0, None, 0.));
-                    let look = Look { bold: f.bold, italic: f.italic, underline: f.underline, strike: f.strike, color: f.color, size: f.size, fill: fills.get(n(b"fillId")).copied().flatten(), borders: sides, border_color: bcolor, border_w: bw, align: 0, wrap: false };
+                    let look = Look { bold: f.bold, italic: f.italic, underline: f.underline, strike: f.strike, color: f.color, size: f.size, fill: fills.get(n(b"fillId")).copied().flatten(), borders: sides, border_color: bcolor, border_w: bw, align: 0, wrap: false, valign: 0, indent: 0 };
                     let id = n(b"numFmtId") as u32;
                     let format = formats.get(&id).cloned().unwrap_or_else(|| builtin_format(id).to_string());
                     if empty {
@@ -557,9 +547,23 @@ fn read_styles(x: &[u8], theme: &[u32]) -> Styles {
                             Some("right") => 3,
                             _ => 0,
                         };
+                        look.valign = match attr(&e, b"vertical").as_deref() {
+                            Some("center" | "justify" | "distributed") => 1,
+                            Some("top") => 2,
+                            _ => 0,
+                        };
+                        look.indent = attr(&e, b"indent").and_then(|v| v.parse().ok()).unwrap_or(0);
                         look.wrap = attr(&e, b"wrapText").is_some_and(|v| v == "1" || v == "true");
                     }
                 }
+                _ => {}
+            }
+            // An empty one still counts: styles name them by number.
+            match name.as_slice() {
+                b"font" if empty && sect == "fonts" => fonts.push(Font::default()),
+                b"fill" if empty && sect == "fills" => fills.push(None),
+                b"border" if empty && sect == "borders" => borders.push((0, None, 0.)),
+                b"left" | b"start" | b"right" | b"end" | b"top" | b"bottom" if empty => side = 0,
                 _ => {}
             }
             if !empty {
@@ -814,24 +818,4 @@ pub(crate) mod tests {
         out.extend(e);
         std::fs::write(path, out).unwrap();
     }
-
-    #[test]
-    fn workbooks_read_as_sheets() {
-        let p = std::env::temp_dir().join(format!("oskl-{}.xlsx", std::process::id()));
-        zip(&p, &[
-            ("xl/workbook.xml", r#"<workbook><sheets><sheet name="Orders" sheetId="1" r:id="rId1"/><sheet name="Empty" sheetId="2" r:id="rId2"/></sheets></workbook>"#),
-            ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>"#),
-            ("xl/sharedStrings.xml", r#"<sst><si><t>Item</t></si><si><r><t>Pen</t></r><r><t xml:space="preserve"> &amp; ink</t></r></si><si><t>When</t></si></sst>"#),
-            ("xl/styles.xml", r#"<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>"#),
-            ("xl/worksheets/sheet1.xml", r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>2</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>2.5</v></c><c r="C2" s="1"><v>46095</v></c><c r="D2" t="b"><v>1</v></c></row></sheetData></worksheet>"#),
-            ("xl/worksheets/sheet2.xml", r#"<worksheet><sheetData/></worksheet>"#),
-        ]);
-        let (sheets, cut, looks) = xlsx(&p).unwrap();
-        assert!(!cut);
-        assert_eq!(sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Orders", "Empty"]);
-        assert_eq!(looks.len(), 2);
-        assert_eq!(sheets[0].rows, vec![vec!["Item".to_string(), String::new(), "When".into()], vec!["Pen & ink".into(), "\u{2}2.5".into(), "\u{2}2026-03-14".into(), "TRUE".into()]]);
-        std::fs::remove_file(p).ok();
-    }
-
 }

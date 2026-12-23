@@ -38,6 +38,8 @@ impl DiffSpec {
 }
 
 pub enum Request {
+    /// From the notes: their list or an open one.
+    Note(crate::notes::NoteEvent),
     OpenFile { path: PathBuf, line: Option<usize>, preview: bool },
     /// Show a file as a preview but leave the keyboard where it is (explorer single click).
     ShowFile(PathBuf),
@@ -60,8 +62,6 @@ pub enum Request {
     Compare { base: Option<String>, other: String },
     /// Show a file (repo-relative) rendered as it is in a revision.
     PreviewRev { rev: Rev, path: String },
-    /// Ask which branch to compare this one to, then compare.
-    CompareTo(String),
     /// Show this file's history in the Source Control graph.
     FileHistory(PathBuf),
     /// The Git tab of the repository at this root.

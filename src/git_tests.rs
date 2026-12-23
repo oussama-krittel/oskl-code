@@ -1680,7 +1680,7 @@ fn every_diff_can_show_only_the_changes_open_ones_follow_and_it_is_saved(cx: &mu
     click(cx, "toggle-changes-only");
     assert_eq!(staged.read_with(cx, |d, _| d.gap_rows()), vec![21, 7], "lines 6–26 and 34–40 fold away");
     assert!(edit.read_with(cx, |d, cx| d.right.read(cx).changes_only), "the diff already open follows");
-    let saved = || std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config/oskl/settings")).unwrap();
+    let saved = || std::fs::read_to_string(crate::settings::path().unwrap()).unwrap();
     assert!(saved().contains("changesonly = on"), "kept for the next launch");
     // Switched back from the other diff: both show the whole file again.
     ws.update_in(cx, |ws, window, cx| {

@@ -1,4 +1,4 @@
-//! Pinned spaces: one view (Git, Pull requests, Data, API) or terminals as a space of its own.
+//! Pinned spaces: one view (Git, Pull requests, Data, API, Notes) or terminals as a space of its own.
 //! (Code is what an ordinary space shows, so it isn't pinned.) What's pinned leaves the space it
 //! was in, which goes back to the explorer. A pinned view shows its sidebar, its main area and the spaces, and nothing else: no title
 //! bar, icon bar or settings, only Unpin; it can't go to another view until it's unpinned. Pinned
@@ -14,11 +14,12 @@ pub(super) enum Pin {
     Prs,
     Data,
     Api,
+    Notes,
     Terminal,
 }
 
 impl Pin {
-    const ALL: [Pin; 5] = [Pin::Git, Pin::Prs, Pin::Data, Pin::Api, Pin::Terminal];
+    const ALL: [Pin; 6] = [Pin::Git, Pin::Prs, Pin::Data, Pin::Api, Pin::Notes, Pin::Terminal];
 
     pub(super) fn id(self) -> &'static str {
         match self {
@@ -26,6 +27,7 @@ impl Pin {
             Pin::Prs => "prs",
             Pin::Data => "data",
             Pin::Api => "api",
+            Pin::Notes => "notes",
             Pin::Terminal => "terminal",
         }
     }
@@ -40,6 +42,7 @@ impl Pin {
             Pin::Prs => "Pull requests",
             Pin::Data => "Data",
             Pin::Api => "API",
+            Pin::Notes => "Notes",
             Pin::Terminal => "Terminal",
         }
     }
@@ -51,6 +54,7 @@ impl Pin {
             Side::Prs => Some(Pin::Prs),
             Side::Databases => Some(Pin::Data),
             Side::Api => Some(Pin::Api),
+            Side::Notes => Some(Pin::Notes),
             Side::Files | Side::Search | Side::Outline | Side::Usages | Side::Keys | Side::Settings => None,
         }
     }
@@ -62,6 +66,7 @@ impl Pin {
             Pin::Prs => Side::Prs,
             Pin::Data => Side::Databases,
             Pin::Api => Side::Api,
+            Pin::Notes => Side::Notes,
         }
     }
 
@@ -77,6 +82,7 @@ impl Pin {
             Pin::Prs => matches!(kind, TabKind::Pr(_)),
             Pin::Data => matches!(kind, TabKind::Db(_)),
             Pin::Api => matches!(kind, TabKind::Api(_)),
+            Pin::Notes => matches!(kind, TabKind::Note(_)),
             Pin::Terminal => matches!(kind, TabKind::Terminal(_)),
         }
     }
@@ -162,7 +168,7 @@ impl Workspace {
         };
         match if in_terminal { Some(Pin::Terminal) } else { Pin::of(self.side) } {
             Some(pin) => self.pin_space(pin, window, cx),
-            None => self.flash("Show Git, Pull requests, Data or API, or a terminal, to pin it".into(), false, cx),
+            None => self.flash("Show Git, Pull requests, Data, API or Notes, or a terminal, to pin it".into(), false, cx),
         }
     }
 
@@ -174,7 +180,7 @@ impl Workspace {
             "term" => self.pin_space(Pin::Terminal, window, cx),
             id => match Pin::from_id(id) {
                 Some(p) => self.pin_space(p, window, cx),
-                None => self.flash("pin git | prs | data | api | terminal".into(), true, cx),
+                None => self.flash("pin git | prs | data | api | notes | terminal".into(), true, cx),
             },
         }
     }
@@ -269,6 +275,7 @@ impl Workspace {
             Some(Pin::Prs) => "Pick a pull request to review it here.",
             Some(Pin::Data) => "Pick a table or a connection to open it here.",
             Some(Pin::Api) => "Pick a request to open it here.",
+            Some(Pin::Notes) => "Pick a note to open it here, or start with Today.",
             Some(Pin::Terminal) | None => "⌘T opens a terminal here.",
         };
         div().id("pin-empty").debug_selector(|| "pin-empty".into()).size_full().flex().child(ui::empty_state("pin", "Nothing open", what)).into_any_element()

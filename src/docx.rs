@@ -1,125 +1,225 @@
-//! Word documents (.docx) as Word shows them: a white page, the document's fonts, sizes,
-//! colors, highlights, bold and italic, headings (from its own styles), lists, tables with
-//! their shading, and pictures. Only the blocks on screen are drawn.
+//! Word documents (.docx) as Word shows them: on pages of their own size, with headers, footers and
+//! page numbers, the document's fonts and colors, lists, tables, pictures, drawings and footnotes.
+//! Read here; `flow` puts it all on pages.
 
-use crate::office::{Zip, attr, entity, guarded, local, unescape};
-use crate::theme;
-use crate::ui::px;
-use gpui::prelude::*;
-use gpui::{
-    AnyElement, Bounds, Context, FontStyle, FontWeight, HighlightStyle, ListAlignment, ListState, Pixels, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, img, list,
-};
-use quick_xml::Reader;
-use quick_xml::events::Event;
+use crate::office::{Media, Node, Zip, guarded, relations};
+use crate::pages::{BREAK, COLUMN, Look, OBJECT, Object, PAGE, Pages, Rich, Spacing, Stop, Tab};
+use crate::shapes::{Colors, Frame};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::Path;
+use std::sync::Arc;
+
+mod flow;
+
+/// In a paragraph's text: the page's number, how many there are, how many in the section.
+const FIELD_PAGE: char = '\u{e000}';
+const FIELD_PAGES: char = '\u{e001}';
+const FIELD_SECTION: char = '\u{e002}';
 
 /// A run's look (unset: as the style above says).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct RunProps {
-    pub bold: Option<bool>,
-    pub italic: Option<bool>,
-    pub underline: Option<bool>,
-    pub strike: Option<bool>,
-    pub color: Option<u32>,
-    pub highlight: Option<u32>,
+struct RunProps {
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    strike: Option<bool>,
+    color: Option<Option<u32>>,
+    highlight: Option<Option<u32>>,
     /// Points.
-    pub size: Option<f32>,
-    pub font: Option<String>,
-    pub caps: Option<bool>,
+    size: Option<f32>,
+    font: Option<String>,
+    caps: Option<bool>,
+    small_caps: Option<bool>,
+    hidden: Option<bool>,
+    raise: Option<i8>,
+}
+
+macro_rules! over {
+    ($top:expr, $under:expr, $($f:ident),*) => { Self { $($f: $top.$f.clone().or_else(|| $under.$f.clone())),* } };
 }
 
 impl RunProps {
     /// `self`, with what it leaves unset taken from `under`.
-    fn over(&self, under: &RunProps) -> RunProps {
-        RunProps {
-            bold: self.bold.or(under.bold),
-            italic: self.italic.or(under.italic),
-            underline: self.underline.or(under.underline),
-            strike: self.strike.or(under.strike),
-            color: self.color.or(under.color),
-            highlight: self.highlight.or(under.highlight),
-            size: self.size.or(under.size),
-            font: self.font.clone().or_else(|| under.font.clone()),
-            caps: self.caps.or(under.caps),
-        }
+    fn over(&self, under: &Self) -> Self {
+        over!(self, under, bold, italic, underline, strike, color, highlight, size, font, caps, small_caps, hidden, raise)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Border {
+    w: f32,
+    color: u32,
+    space: f32,
+}
+
+/// Top, left, bottom, right, between rows, between columns. Some(None): said to have none.
+type Borders = [Option<Option<Border>>; 6];
+
+fn borders_over(a: &Borders, b: &Borders) -> Borders {
+    std::array::from_fn(|i| a[i].or(b[i]))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ParaProps {
+struct ParaProps {
     /// 0 left, 1 center, 2 right, 3 justified.
-    pub align: Option<u8>,
-    pub shade: Option<u32>,
-    /// Outline level from the style (headings get room above).
-    pub heading: Option<u8>,
+    align: Option<u8>,
+    shade: Option<Option<u32>>,
     /// Space before and after (points).
-    pub before: Option<f32>,
-    pub after: Option<f32>,
-    /// Left indent (points).
-    pub indent: Option<f32>,
+    before: Option<f32>,
+    after: Option<f32>,
+    line: Option<Spacing>,
+    left: Option<f32>,
+    right: Option<f32>,
+    first: Option<f32>,
+    keep_next: Option<bool>,
+    keep_lines: Option<bool>,
+    new_page: Option<bool>,
+    widows: Option<bool>,
+    contextual: Option<bool>,
+    tabs: Option<Vec<Tab>>,
+    borders: Option<Borders>,
+    /// Its list, and the level in it.
+    list: Option<String>,
+    level: Option<usize>,
 }
 
 impl ParaProps {
-    fn over(&self, under: &ParaProps) -> ParaProps {
-        ParaProps {
-            align: self.align.or(under.align),
-            shade: self.shade.or(under.shade),
-            heading: self.heading.or(under.heading),
-            before: self.before.or(under.before),
-            after: self.after.or(under.after),
-            indent: self.indent.or(under.indent),
+    fn over(&self, under: &Self) -> Self {
+        let mut p = over!(self, under, align, shade, before, after, line, left, right, first, keep_next, keep_lines, new_page, widows, contextual, tabs, borders, list, level);
+        // Tab stops add up (one put at a place already taken replaces it).
+        if let (Some(a), Some(b)) = (&self.tabs, &under.tabs) {
+            let mut all = a.clone();
+            all.extend(b.iter().filter(|t| !a.iter().any(|x| (x.at - t.at).abs() < 0.5)).cloned());
+            all.sort_by(|a, b| a.at.total_cmp(&b.at));
+            p.tabs = Some(all);
         }
+        p
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Run {
-    pub text: String,
-    pub props: RunProps,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wrap {
+    /// Over or under the text.
+    None,
+    /// Text goes beside it.
+    Around,
+    /// Text goes above and below it.
+    Below,
+}
+
+/// Where a floating drawing stands: from what, at an edge or the middle, or this far in.
+#[derive(Clone, Debug)]
+struct Spot {
+    from: String,
+    align: Option<String>,
+    offset: f32,
+}
+
+/// A drawing that floats: its parts, placed from its corner.
+struct Float {
+    w: f32,
+    h: f32,
+    x: Spot,
+    y: Spot,
+    wrap: Wrap,
+    behind: bool,
+    gap: f32,
+    parts: Vec<Part>,
+}
+
+struct Part {
+    frame: Frame,
+    what: Drawn,
+}
+
+enum Drawn {
+    Image(Object),
+    /// Shapes, with the text in them: its room from the edges (left, top, right, bottom), and
+    /// where it stands (0 top, 1 middle, 2 bottom).
+    Form { shapes: Vec<crate::pages::Shape>, text: Vec<Block>, room: [f32; 4], stand: u8 },
+}
+
+struct Para {
+    props: ParaProps,
+    style: String,
+    rich: Rich,
+    /// The look of its end, for an empty one's height.
+    mark: Look,
+    floats: Vec<Float>,
+    /// Where Word last started a new page in it.
+    hints: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Merge {
+    None,
+    Start,
+    Goes,
+}
+
+struct Cell {
+    blocks: Vec<Block>,
+    shade: Option<u32>,
+    span: usize,
+    merge: Merge,
+    /// 0 top, 1 middle, 2 bottom.
+    stand: u8,
+    borders: Borders,
+    /// Top, left, bottom, right.
+    room: [f32; 4],
+}
+
+#[derive(Default)]
+struct Row {
+    cells: Vec<Cell>,
+    /// Columns left empty before the first cell.
+    skip: usize,
+    height: Option<(f32, bool)>,
+    /// Said again on each page the table goes on to.
+    head: bool,
+    whole: bool,
+}
+
+struct Table {
+    rows: Vec<Row>,
+    cols: Vec<f32>,
+    /// Points, or a share of the room there is (negative).
+    want: Option<f32>,
+    align: u8,
+    indent: f32,
+}
+
+enum Block {
+    Para(Box<Para>),
+    Table(Box<Table>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Cell {
-    pub blocks: Vec<Block>,
-    pub shade: Option<u32>,
-    pub span: usize,
+struct Section {
+    w: f32,
+    h: f32,
+    /// Top, left, bottom, right.
+    margin: [f32; 4],
+    header: f32,
+    footer: f32,
+    /// By kind: default, first, even.
+    headers: [Option<String>; 3],
+    footers: [Option<String>; 3],
+    first_differs: bool,
+    /// Goes on the same page as the section before.
+    goes_on: bool,
+    cols: Vec<(f32, f32)>,
+    start: Option<usize>,
+    numbers: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Block {
-    Para { props: ParaProps, runs: Vec<Run>, list: Option<String>, level: usize },
-    Table { rows: Vec<Vec<Cell>>, widths: Vec<f32>, borders: bool },
-    /// A picture (a file in the document's folder), its size in points, and how it's aligned.
-    Image { path: PathBuf, w: f32, h: f32, align: u8 },
-}
-
-/// The document's text as it reads: paragraphs on lines, a table's cells joined by tabs.
-fn blocks_text(blocks: &[Block]) -> String {
-    let mut out: Vec<String> = Vec::new();
-    for b in blocks {
-        match b {
-            Block::Para { runs, .. } => out.push(runs.iter().map(|r| if r.props.caps == Some(true) { r.text.to_uppercase() } else { r.text.clone() }).collect()),
-            Block::Table { rows, .. } => {
-                for row in rows {
-                    out.push(row.iter().map(|c| blocks_text(&c.blocks).replace('\n', " ")).collect::<Vec<_>>().join("\t"));
-                }
-            }
-            Block::Image { .. } => {}
-        }
-    }
-    out.join("\n")
-}
-
-pub struct Document {
-    pub blocks: Vec<Block>,
-    /// The width text runs in (points), between the page's margins.
-    pub text_w: f32,
-    pub margin: f32,
-    pub base: RunProps,
-    /// Where its pictures were put (removed with the view).
-    pub media: Option<PathBuf>,
+struct Document {
+    sections: Vec<(Section, Vec<Block>)>,
+    /// Headers and footers by their file.
+    parts: HashMap<String, Vec<Block>>,
+    notes: HashMap<String, Vec<Block>>,
+    even_differs: bool,
+    media: Media,
 }
 
 fn hex(v: &str) -> Option<u32> {
@@ -151,789 +251,1124 @@ fn highlight(name: &str) -> Option<u32> {
     })
 }
 
-fn on(e: &quick_xml::events::BytesStart) -> bool {
-    attr(e, b"val").is_none_or(|v| v != "0" && v != "false" && v != "none")
+/// Twentieths of a point, as Word writes its sizes.
+fn twips(n: &Node, key: &str) -> Option<f32> {
+    n.num(key).map(|v| v / 20.)
 }
 
-/// A run property element into `p`.
-fn run_prop(name: &[u8], e: &quick_xml::events::BytesStart, p: &mut RunProps, theme: &[u32]) {
-    match name {
-        b"b" => p.bold = Some(on(e)),
-        b"i" => p.italic = Some(on(e)),
-        b"u" => p.underline = Some(on(e)),
-        b"strike" | b"dstrike" => p.strike = Some(on(e)),
-        b"caps" => p.caps = Some(on(e)),
-        b"color" => {
-            p.color = attr(e, b"val").and_then(|v| hex(&v)).or_else(|| {
-                // Only a theme color: from the theme.
-                let i = match attr(e, b"themeColor")?.as_str() {
-                    "text1" | "dark1" => 1,
-                    "background1" | "light1" => 0,
-                    "text2" | "dark2" => 3,
-                    "background2" | "light2" => 2,
-                    "accent1" => 4,
-                    "accent2" => 5,
-                    "accent3" => 6,
-                    "accent4" => 7,
-                    "accent5" => 8,
-                    "accent6" => 9,
-                    "hyperlink" => 10,
-                    _ => return None,
-                };
-                theme.get(i).copied()
-            })
-        }
-        b"highlight" => p.highlight = attr(e, b"val").and_then(|v| highlight(&v)),
-        b"shd" => {
-            if let Some(f) = attr(e, b"fill").and_then(|v| hex(&v)) {
-                p.highlight = Some(f);
-            }
-        }
-        b"sz" => p.size = attr(e, b"val").and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.),
-        b"rFonts" => p.font = attr(e, b"ascii").or_else(|| attr(e, b"hAnsi")),
-        _ => {}
+fn border(n: &Node) -> Option<Border> {
+    match n.val() {
+        None | Some("nil" | "none") => None,
+        Some(kind) => Some(Border { w: (n.num("sz").unwrap_or(4.) / 8.).clamp(0.25, 6.) * if kind == "double" { 1.5 } else { 1. }, color: n.attr("color").and_then(hex).unwrap_or(0), space: n.num("space").unwrap_or(0.) }),
     }
 }
 
-fn para_prop(name: &[u8], e: &quick_xml::events::BytesStart, p: &mut ParaProps) {
-    match name {
-        b"jc" => {
-            p.align = Some(match attr(e, b"val").as_deref() {
-                Some("center") => 1,
-                Some("right") | Some("end") => 2,
-                Some("both") | Some("distribute") => 3,
-                _ => 0,
-            })
-        }
-        b"shd" => p.shade = attr(e, b"fill").and_then(|v| hex(&v)),
-        b"outlineLvl" => p.heading = attr(e, b"val").and_then(|v| v.parse::<u8>().ok()).map(|v| v + 1),
-        b"spacing" => {
-            let pt = |k: &[u8]| attr(e, k).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 20.);
-            if let Some(b) = pt(b"before") {
-                p.before = Some(b);
-            }
-            if let Some(a) = pt(b"after") {
-                p.after = Some(a);
-            }
-        }
-        b"ind" => p.indent = attr(e, b"left").or_else(|| attr(e, b"start")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 20.),
-        _ => {}
-    }
-}
-
-struct Style {
-    based_on: Option<String>,
-    run: RunProps,
-    para: ParaProps,
-}
-
-/// The document's styles: paragraph and character ones by id, and the defaults.
-fn read_styles(x: &[u8], theme: &[u32]) -> (HashMap<String, Style>, RunProps, ParaProps) {
-    let mut styles = HashMap::new();
-    let (mut defaults, mut para_defaults) = (RunProps::default(), ParaProps::default());
-    let mut r = Reader::from_reader(x);
-    let mut buf = Vec::new();
-    let mut cur: Option<(String, Style)> = None;
-    let (mut in_defaults, mut in_ppr) = (false, false);
-    loop {
-        let ev = r.read_event_into(&mut buf);
-        match &ev {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let name = local(e.name().as_ref()).to_vec();
-                match name.as_slice() {
-                    b"docDefaults" => in_defaults = true,
-                    b"style" => {
-                        cur = Some((attr(e, b"styleId").unwrap_or_default(), Style { based_on: None, run: RunProps::default(), para: ParaProps::default() }));
-                    }
-                    // "heading 2" and "Title": outline levels even when not written down.
-                    b"name" if cur.is_some() => {
-                        if let (Some((_, s)), Some(n)) = (&mut cur, attr(e, b"val")) {
-                            let n = n.to_lowercase();
-                            if let Some(l) = n.strip_prefix("heading ").and_then(|l| l.trim().parse::<u8>().ok()) {
-                                s.para.heading = Some(l);
-                            } else if n == "title" {
-                                s.para.heading = Some(1);
-                            }
-                        }
-                    }
-                    b"basedOn" => {
-                        if let Some((_, s)) = &mut cur {
-                            s.based_on = attr(e, b"val");
-                        }
-                    }
-                    b"pPr" => in_ppr = true,
-                    n => {
-                        if let Some((_, s)) = &mut cur {
-                            run_prop(n, e, &mut s.run, theme);
-                            if in_ppr {
-                                para_prop(n, e, &mut s.para);
-                            }
-                        } else if in_defaults {
-                            run_prop(n, e, &mut defaults, theme);
-                            if in_ppr {
-                                para_prop(n, e, &mut para_defaults);
-                            }
-                        }
-                    }
-                }
-                if matches!(ev, Ok(Event::Empty(_))) && name == b"pPr" {
-                    in_ppr = false;
-                }
-            }
-            Ok(Event::End(e)) => match local(e.name().as_ref()) {
-                b"style" => {
-                    if let Some((id, s)) = cur.take() {
-                        styles.insert(id, s);
-                    }
-                }
-                b"docDefaults" => in_defaults = false,
-                b"pPr" => in_ppr = false,
-                _ => {}
-            },
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    (styles, defaults, para_defaults)
-}
-
-/// A style with everything it's based on folded in.
-fn resolve(styles: &HashMap<String, Style>, id: &str) -> (RunProps, ParaProps) {
-    let (mut run, mut para) = (RunProps::default(), ParaProps::default());
-    let mut at = Some(id.to_string());
-    for _ in 0..12 {
-        let Some(s) = at.as_ref().and_then(|i| styles.get(i)) else { break };
-        run = run.over(&s.run);
-        para = para.over(&s.para);
-        at = s.based_on.clone();
-    }
-    (run, para)
-}
-
-/// Whether each list (by its number id) is numbered (else bulleted), per level.
-fn read_numbering(x: &[u8]) -> HashMap<String, Vec<bool>> {
-    let mut abs: HashMap<String, Vec<bool>> = HashMap::new();
-    let mut nums: HashMap<String, String> = HashMap::new();
-    let mut r = Reader::from_reader(x);
-    let mut buf = Vec::new();
-    let (mut cur_abs, mut cur_num, mut lvl) = (String::new(), String::new(), 0usize);
-    loop {
-        match r.read_event_into(&mut buf) {
-            Ok(Event::Start(e) | Event::Empty(e)) => match local(e.name().as_ref()) {
-                b"abstractNum" => cur_abs = attr(&e, b"abstractNumId").unwrap_or_default(),
-                b"lvl" => lvl = attr(&e, b"ilvl").and_then(|v| v.parse().ok()).unwrap_or(0),
-                b"numFmt" => {
-                    let v = abs.entry(cur_abs.clone()).or_default();
-                    if v.len() <= lvl {
-                        v.resize(lvl + 1, false);
-                    }
-                    v[lvl] = attr(&e, b"val").is_some_and(|v| v != "bullet" && v != "none");
-                }
-                b"num" => cur_num = attr(&e, b"numId").unwrap_or_default(),
-                b"abstractNumId" => {
-                    nums.insert(cur_num.clone(), attr(&e, b"val").unwrap_or_default());
-                }
-                _ => {}
-            },
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    nums.into_iter().map(|(n, a)| (n, abs.get(&a).cloned().unwrap_or_default())).collect()
-}
-
-/// Where each relationship id points (pictures).
-fn read_rels(x: &[u8]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let mut r = Reader::from_reader(x);
-    let mut buf = Vec::new();
-    loop {
-        match r.read_event_into(&mut buf) {
-            Ok(Event::Start(e) | Event::Empty(e)) if local(e.name().as_ref()) == b"Relationship" => {
-                if let (Some(id), Some(t)) = (attr(&e, b"Id"), attr(&e, b"Target")) {
-                    let t = t.trim_start_matches('/');
-                    out.insert(id, if t.starts_with("word/") { t.to_string() } else { format!("word/{t}") });
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
+fn borders(n: Option<&Node>) -> Borders {
+    let mut out = Borders::default();
+    for b in n.into_iter().flat_map(|n| &n.kids) {
+        let i = match &*b.name {
+            "top" => 0,
+            "left" | "start" => 1,
+            "bottom" => 2,
+            "right" | "end" => 3,
+            "insideH" => 4,
+            "insideV" => 5,
+            _ => continue,
+        };
+        out[i] = Some(border(b));
     }
     out
 }
 
-const BULLETS: [&str; 3] = ["•", "◦", "▪"];
-
-/// Reads a .docx (off the main thread: it unzips its pictures into a temporary folder).
-pub fn read(path: &Path) -> Result<Document, String> {
-    let path = path.to_path_buf();
-    guarded(move || read_docx(&path))
+/// Room inside a cell: top, left, bottom, right.
+fn cell_room(n: Option<&Node>) -> [Option<f32>; 4] {
+    let get = |a: &str, b: &str| n.and_then(|n| n.kid(a).or_else(|| n.kid(b))).and_then(|m| twips(m, "w"));
+    [get("top", "top"), get("left", "start"), get("bottom", "bottom"), get("right", "end")]
 }
 
-struct TableBuild {
-    rows: Vec<Vec<Cell>>,
-    widths: Vec<f32>,
-    /// Its own width: points, or a share of the text width (negative: -0.5 for 50%).
-    want: Option<f32>,
-    borders: bool,
-    /// The cell being filled has a vertical merge's continuation (shown empty).
-    hidden: bool,
+#[derive(Default, Clone)]
+struct CellLook {
+    shade: Option<Option<u32>>,
+    borders: Borders,
+}
+
+/// A table style's look, for the whole table or a part of it (its first row, every other row).
+#[derive(Default, Clone)]
+struct TableLook {
+    run: RunProps,
+    para: ParaProps,
+    cell: CellLook,
+}
+
+#[derive(Default)]
+struct Style {
+    based_on: Option<String>,
+    run: RunProps,
+    para: ParaProps,
+    table: TableLook,
+    room: [Option<f32>; 4],
+    parts: HashMap<String, TableLook>,
+}
+
+struct Level {
+    format: String,
+    text: String,
+    start: usize,
+    para: ParaProps,
+    run: RunProps,
+    /// What stands between the number and the text.
+    after: &'static str,
+}
+
+struct List {
+    /// Lists of the same kind count on from each other.
+    kind: String,
+    levels: Vec<Option<Arc<Level>>>,
+    restart: HashMap<usize, usize>,
+}
+
+struct Reader {
+    zip: Zip,
+    colors: Colors,
+    /// The theme's fonts: for headings, for the text.
+    fonts: (String, String),
+    styles: HashMap<String, Style>,
+    lists: HashMap<String, List>,
+    base_run: RunProps,
+    base_para: ParaProps,
+    default_para: String,
+    media: Media,
+    counters: HashMap<(String, usize), usize>,
+    restarted: std::collections::HashSet<(String, usize)>,
+    notes: usize,
+    note_numbers: HashMap<String, usize>,
+    /// The number of the note being read.
+    note: usize,
+    /// Complex fields being read: their instruction, and whether their result is reached.
+    fields: Vec<(String, bool)>,
+}
+
+type Rels = HashMap<String, (String, String)>;
+
+/// Reads a .docx and puts it on pages (off the main thread: it unzips its pictures into a
+/// temporary folder, and shapes all of its text).
+pub fn read(path: &Path, text: Arc<gpui::TextSystem>) -> Result<Pages, String> {
+    let path = path.to_path_buf();
+    guarded(std::panic::AssertUnwindSafe(move || Ok(flow::pages(read_docx(&path)?, text))))
+}
+
+fn roman(mut n: usize) -> String {
+    let mut out = String::new();
+    for (v, s) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+        while n >= v {
+            out.push_str(s);
+            n -= v;
+        }
+    }
+    out
+}
+
+/// A number as a list or a page shows it.
+pub fn numbered(n: usize, format: &str) -> String {
+    let letters = |n: usize| if n == 0 { String::new() } else { ((b'a' + ((n - 1) % 26) as u8) as char).to_string().repeat((n - 1) / 26 + 1) };
+    match format {
+        "lowerRoman" => roman(n),
+        "upperRoman" => roman(n).to_uppercase(),
+        "lowerLetter" => letters(n),
+        "upperLetter" => letters(n).to_uppercase(),
+        "decimalZero" => format!("{n:02}"),
+        "ordinal" => format!("{n}{}", match (n % 10, n % 100) { (1, m) if m != 11 => "st", (2, m) if m != 12 => "nd", (3, m) if m != 13 => "rd", _ => "th" }),
+        "none" => String::new(),
+        _ => n.to_string(),
+    }
+}
+
+/// A bullet written in a symbol font, as a character other fonts have.
+pub fn bullet(text: &str, font: &str) -> String {
+    text.chars()
+        .map(|c| match c as u32 & 0xFF {
+            _ if !(0xF000..=0xF0FF).contains(&(c as u32)) && !(font.contains("Wingdings") || font == "Symbol") => {
+                if c == 'o' && font.contains("Courier") { '○' } else { c }
+            }
+            0xB7 | 0x6C | 0x9F => '•',
+            0xA7 | 0x6E => '▪',
+            0xA8 | 0x6F | 0x71 => '▫',
+            0xD8 => '➢',
+            0xFC => '✓',
+            0xFB => '✗',
+            0x76 => '❖',
+            0xE0 | 0xE8 | 0xF0 => '→',
+            0x2D => '–',
+            _ => '•',
+        })
+        .collect()
+}
+
+/// The paragraphs and tables in a part, through what only wraps them.
+fn each_block<'a>(n: &'a Node, f: &mut dyn FnMut(&'a Node)) {
+    for k in &n.kids {
+        match &*k.name {
+            "p" | "tbl" | "sectPr" => f(k),
+            "sdt" => {
+                if let Some(c) = k.kid("sdtContent") {
+                    each_block(c, f);
+                }
+            }
+            "customXml" | "ins" | "moveTo" => each_block(k, f),
+            _ => {}
+        }
+    }
+}
+
+impl Reader {
+    fn font(&self, n: &Node) -> Option<String> {
+        let themed = n.attr("asciiTheme").or(n.attr("hAnsiTheme")).map(|t| if t.starts_with("major") { &self.fonts.0 } else { &self.fonts.1 }).filter(|f| !f.is_empty());
+        themed.cloned().or_else(|| n.attr("ascii").or(n.attr("hAnsi")).map(String::from))
+    }
+
+    fn color(&self, n: &Node) -> Option<u32> {
+        n.val().and_then(hex).or_else(|| {
+            let name = match n.attr("themeColor")? {
+                "text1" | "dark1" => "dk1",
+                "background1" | "light1" => "lt1",
+                "text2" | "dark2" => "dk2",
+                "background2" | "light2" => "lt2",
+                "hyperlink" => "hlink",
+                "followedHyperlink" => "folHlink",
+                n => n,
+            };
+            self.colors.named(name)
+        })
+    }
+
+    fn run_props(&self, n: Option<&Node>) -> RunProps {
+        let mut p = RunProps::default();
+        for e in n.into_iter().flat_map(|n| &n.kids) {
+            match &*e.name {
+                "b" => p.bold = Some(e.on()),
+                "i" => p.italic = Some(e.on()),
+                "u" => p.underline = Some(e.on()),
+                "strike" | "dstrike" => p.strike = Some(e.on()),
+                "caps" => p.caps = Some(e.on()),
+                "smallCaps" => p.small_caps = Some(e.on()),
+                "vanish" => p.hidden = Some(e.on()),
+                "color" => p.color = Some(self.color(e)),
+                "highlight" => p.highlight = Some(e.val().and_then(highlight)),
+                "shd" if p.highlight.is_none() => p.highlight = Some(e.attr("fill").and_then(hex)),
+                "sz" => p.size = e.num("val").map(|v| v / 2.),
+                "rFonts" => p.font = self.font(e),
+                "vertAlign" => {
+                    p.raise = Some(match e.val() {
+                        Some("superscript") => 1,
+                        Some("subscript") => -1,
+                        _ => 0,
+                    })
+                }
+                _ => {}
+            }
+        }
+        p
+    }
+
+    fn para_props(&self, n: Option<&Node>) -> ParaProps {
+        let mut p = ParaProps::default();
+        for e in n.into_iter().flat_map(|n| &n.kids) {
+            match &*e.name {
+                "jc" => {
+                    p.align = Some(match e.val() {
+                        Some("center") => 1,
+                        Some("right" | "end") => 2,
+                        Some("both" | "distribute") => 3,
+                        _ => 0,
+                    })
+                }
+                "shd" => p.shade = Some(e.attr("fill").and_then(hex)),
+                "spacing" => {
+                    let auto = |k| matches!(e.attr(k), Some("1" | "true" | "on"));
+                    p.before = if auto("beforeAutospacing") { Some(14.) } else { twips(e, "before") };
+                    p.after = if auto("afterAutospacing") { Some(14.) } else { twips(e, "after") };
+                    p.line = e.num("line").map(|v| match e.attr("lineRule") {
+                        Some("exact") => Spacing::Exactly(v / 20.),
+                        Some("atLeast") => Spacing::AtLeast(v / 20.),
+                        _ => Spacing::Times(v / 240.),
+                    });
+                }
+                "ind" => {
+                    p.left = twips(e, "left").or_else(|| twips(e, "start"));
+                    p.right = twips(e, "right").or_else(|| twips(e, "end"));
+                    p.first = twips(e, "hanging").map(|v| -v).or_else(|| twips(e, "firstLine"));
+                }
+                "keepNext" => p.keep_next = Some(e.on()),
+                "keepLines" => p.keep_lines = Some(e.on()),
+                "pageBreakBefore" => p.new_page = Some(e.on()),
+                "widowControl" => p.widows = Some(e.on()),
+                "contextualSpacing" => p.contextual = Some(e.on()),
+                "pBdr" => p.borders = Some(borders(Some(e))),
+                "tabs" => {
+                    p.tabs = Some(
+                        e.all("tab")
+                            .filter(|t| t.val() != Some("clear") && t.val() != Some("bar"))
+                            .filter_map(|t| {
+                                Some(Tab {
+                                    at: twips(t, "pos")?,
+                                    kind: match t.val() {
+                                        Some("center") => Stop::Center,
+                                        Some("right" | "end" | "decimal") => Stop::Right,
+                                        _ => Stop::Left,
+                                    },
+                                    fill: match t.attr("leader") {
+                                        Some("dot" | "middleDot") => Some('.'),
+                                        Some("hyphen") => Some('-'),
+                                        Some("underscore" | "heavy") => Some('_'),
+                                        _ => None,
+                                    },
+                                })
+                            })
+                            .collect(),
+                    )
+                }
+                "numPr" => {
+                    p.list = e.kid("numId").and_then(|n| n.val()).map(String::from);
+                    p.level = e.kid("ilvl").and_then(|n| n.num("val")).map(|v| v as usize);
+                }
+                _ => {}
+            }
+        }
+        p
+    }
+
+    fn cell_look(&self, n: Option<&Node>) -> CellLook {
+        CellLook { shade: n.and_then(|n| n.kid("shd")).map(|s| s.attr("fill").and_then(hex)), borders: borders(n.and_then(|n| n.kid("tcBorders"))) }
+    }
+
+    fn read_styles(&mut self, root: &Node) {
+        let Some(s) = root.kid("styles") else { return };
+        if let Some(d) = s.kid("docDefaults") {
+            self.base_run = self.run_props(d.at(&["rPrDefault", "rPr"]));
+            self.base_para = self.para_props(d.at(&["pPrDefault", "pPr"]));
+        }
+        for n in s.all("style") {
+            let id = n.attr("styleId").unwrap_or("").to_string();
+            if n.attr("type") == Some("paragraph") && matches!(n.attr("default"), Some("1" | "true")) {
+                self.default_para = id.clone();
+            }
+            let look = |n: &Node, borders_of: &str| {
+                let mut cell = self.cell_look(n.kid("tcPr"));
+                cell.borders = borders_over(&cell.borders, &borders(n.at(&["tblPr", borders_of])));
+                TableLook { run: self.run_props(n.kid("rPr")), para: self.para_props(n.kid("pPr")), cell }
+            };
+            let style = Style {
+                based_on: n.kid("basedOn").and_then(|b| b.val()).map(String::from),
+                run: self.run_props(n.kid("rPr")),
+                para: self.para_props(n.kid("pPr")),
+                table: look(n, "tblBorders"),
+                room: cell_room(n.at(&["tblPr", "tblCellMar"])),
+                parts: n.all("tblStylePr").map(|p| (p.attr("type").unwrap_or("").to_string(), look(p, "tblBorders"))).collect(),
+            };
+            self.styles.insert(id, style);
+        }
+    }
+
+    fn read_lists(&mut self, root: &Node) {
+        let Some(root) = root.kid("numbering") else { return };
+        let mut kinds: HashMap<&str, &Node> = HashMap::new();
+        for a in root.all("abstractNum") {
+            kinds.insert(a.attr("abstractNumId").unwrap_or(""), a);
+        }
+        let level = |l: &Node| {
+            let run = self.run_props(l.kid("rPr"));
+            let format = l.kid("numFmt").and_then(|f| f.val()).unwrap_or("decimal").to_string();
+            let text = l.kid("lvlText").and_then(|t| t.val()).unwrap_or("").to_string();
+            let font = l.at(&["rPr", "rFonts"]).and_then(|f| f.attr("ascii")).unwrap_or("");
+            let bulleted = format == "bullet";
+            Arc::new(Level {
+                text: if bulleted { bullet(&text, font) } else { text },
+                start: l.kid("start").and_then(|s| s.num("val")).unwrap_or(1.) as usize,
+                para: self.para_props(l.kid("pPr")),
+                // A symbol font's own characters were changed for ones of the text's font.
+                run: RunProps { font: if bulleted { None } else { run.font.clone() }, ..run },
+                after: match l.kid("suff").and_then(|s| s.val()) {
+                    Some("space") => " ",
+                    Some("nothing") => "",
+                    _ => "\t",
+                },
+                format,
+            })
+        };
+        let mut lists = HashMap::new();
+        for n in root.all("num") {
+            let kind = n.kid("abstractNumId").and_then(|a| a.val()).unwrap_or("").to_string();
+            let mut levels: Vec<Option<Arc<Level>>> = vec![None; 9];
+            let mut from = kinds.get(kind.as_str()).copied();
+            // A list that only names a style is the list of that style.
+            if let Some(link) = from.and_then(|k| k.kid("numStyleLink")).and_then(|l| l.val()) {
+                from = kinds.values().find(|k| k.kid("styleLink").and_then(|l| l.val()) == Some(link)).copied();
+            }
+            for l in from.into_iter().flat_map(|k| k.all("lvl")) {
+                if let Some(slot) = levels.get_mut(l.num("ilvl").unwrap_or(0.) as usize) {
+                    *slot = Some(level(l));
+                }
+            }
+            let mut restart = HashMap::new();
+            for o in n.all("lvlOverride") {
+                let i = o.num("ilvl").unwrap_or(0.) as usize;
+                if let Some(s) = o.kid("startOverride").and_then(|s| s.num("val")) {
+                    restart.insert(i, s as usize);
+                }
+                if let (Some(l), Some(slot)) = (o.kid("lvl"), levels.get_mut(i)) {
+                    *slot = Some(level(l));
+                }
+            }
+            lists.insert(n.attr("numId").unwrap_or("").to_string(), List { kind, levels, restart });
+        }
+        self.lists = lists;
+    }
+
+    /// A style with everything it's based on folded in.
+    fn style(&self, id: &str) -> (RunProps, ParaProps) {
+        let (mut run, mut para) = (RunProps::default(), ParaProps::default());
+        let mut at = Some(id);
+        for _ in 0..12 {
+            let Some(s) = at.and_then(|i| self.styles.get(i)) else { break };
+            run = run.over(&s.run);
+            para = para.over(&s.para);
+            at = s.based_on.as_deref();
+        }
+        (run, para)
+    }
+
+    fn look(&self, p: &RunProps) -> Look {
+        Look {
+            font: p.font.clone().unwrap_or_else(|| "Times New Roman".into()).into(),
+            size: p.size.unwrap_or(10.),
+            bold: p.bold.unwrap_or(false),
+            italic: p.italic.unwrap_or(false),
+            underline: p.underline.unwrap_or(false),
+            strike: p.strike.unwrap_or(false),
+            color: p.color.flatten().unwrap_or(0),
+            back: p.highlight.flatten(),
+            raise: p.raise.unwrap_or(0),
+        }
+    }
+
+    fn blocks(&mut self, n: &Node, rels: &Rels, table: &TableLook) -> Vec<Block> {
+        let mut nodes = Vec::new();
+        each_block(n, &mut |b| nodes.push(b));
+        nodes
+            .into_iter()
+            .filter_map(|b| match &*b.name {
+                "p" => self.para(b, rels, table).map(|p| Block::Para(Box::new(p))),
+                "tbl" => Some(Block::Table(Box::new(self.table(b, rels)))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn para(&mut self, n: &Node, rels: &Rels, table: &TableLook) -> Option<Para> {
+        let ppr = n.kid("pPr");
+        let own = self.para_props(ppr);
+        let style = ppr.and_then(|p| p.kid("pStyle")).and_then(|s| s.val()).unwrap_or(&self.default_para).to_string();
+        let (style_run, style_para) = self.style(&style);
+        // A table's own look goes under the style, and over the document's defaults.
+        let run = style_run.over(&table.run).over(&self.base_run);
+        let mut props = own.over(&style_para);
+        let mut label = None;
+        if let Some(id) = props.list.clone().filter(|l| l != "0") {
+            let at = props.level.unwrap_or(0).min(8);
+            if let Some((level, text)) = self.count(&id, at) {
+                // Its indents: the paragraph's own, then the list's (a style's that names the list itself, before).
+                props = if own.list.is_some() { own.over(&level.para).over(&style_para) } else { own.over(&style_para).over(&level.para) };
+                label = Some((level, text));
+            }
+        }
+        let props = props.over(&table.para).over(&self.base_para);
+        let mark_props = self.run_props(ppr.and_then(|p| p.kid("rPr"))).over(&run);
+        let mark = self.look(&mark_props);
+        let mut out = Para { props, style, rich: Rich::default(), mark, floats: Vec::new(), hints: Vec::new() };
+        if let Some((level, text)) = label {
+            let mut p = level.run.over(&mark_props);
+            p.underline = level.run.underline;
+            p.highlight = None;
+            out.rich.push(&format!("{text}{}", if text.is_empty() { "" } else { level.after }), &Arc::new(self.look(&p)));
+            out.rich.label = out.rich.text.len();
+        }
+        self.runs(n, rels, &run, &mut out);
+        // A paragraph whose mark is hidden, with nothing in it, isn't there.
+        (!(mark_props.hidden == Some(true) && out.rich.text.is_empty() && out.floats.is_empty())).then_some(out)
+    }
+
+    /// The next number of a list, written out.
+    fn count(&mut self, id: &str, at: usize) -> Option<(Arc<Level>, String)> {
+        let list = self.lists.get(id)?;
+        let level = list.levels.get(at)?.clone()?;
+        let kind = list.kind.clone();
+        if let Some(from) = list.restart.get(&at)
+            && self.restarted.insert((id.to_string(), at))
+        {
+            self.counters.insert((kind.clone(), at), from.saturating_sub(1));
+        }
+        // Deeper levels start again under each item.
+        self.counters.retain(|(k, l), _| *k != kind || *l <= at);
+        *self.counters.entry((kind.clone(), at)).or_insert(level.start.saturating_sub(1)) += 1;
+        if level.format == "bullet" {
+            return Some((level.clone(), level.text.clone()));
+        }
+        let mut text = level.text.clone();
+        for l in 0..=at {
+            let of = list.levels.get(l).cloned().flatten();
+            let n = self.counters.get(&(kind.clone(), l)).copied().or(of.as_ref().map(|o| o.start)).unwrap_or(1);
+            text = text.replace(&format!("%{}", l + 1), &numbered(n, of.as_ref().map_or("decimal", |o| &o.format)));
+        }
+        Some((level, text))
+    }
+
+    fn runs(&mut self, n: &Node, rels: &Rels, under: &RunProps, out: &mut Para) {
+        for k in &n.kids {
+            match &*k.name {
+                "r" => self.run(k, rels, under, out),
+                "hyperlink" | "ins" | "smartTag" | "customXml" | "moveTo" | "dir" | "bdo" => self.runs(k, rels, under, out),
+                "sdt" => {
+                    if let Some(c) = k.kid("sdtContent") {
+                        self.runs(c, rels, under, out);
+                    }
+                }
+                "fldSimple" => match field(k.attr("instr").unwrap_or("")) {
+                    Some(c) => {
+                        let look = k.kid("r").map_or_else(|| self.look(under), |r| self.look(&self.run_look(r, under)));
+                        out.rich.push(&c.to_string(), &Arc::new(look));
+                    }
+                    None => self.runs(k, rels, under, out),
+                },
+                "oMath" | "oMathPara" => {
+                    // A formula: its letters and signs in a row.
+                    fn letters(n: &Node, out: &mut String) {
+                        for k in &n.kids {
+                            if &*k.name == "t" { out.push_str(&k.text) } else { letters(k, out) }
+                        }
+                    }
+                    let mut t = String::new();
+                    letters(k, &mut t);
+                    out.rich.push(&t, &Arc::new(Look { italic: true, ..self.look(under) }));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn run_look(&self, r: &Node, under: &RunProps) -> RunProps {
+        let own = self.run_props(r.kid("rPr"));
+        match r.at(&["rPr", "rStyle"]).and_then(|s| s.val()) {
+            Some(s) => own.over(&self.style(s).0).over(under),
+            None => own.over(under),
+        }
+    }
+
+    fn run(&mut self, r: &Node, rels: &Rels, under: &RunProps, out: &mut Para) {
+        let props = self.run_look(r, under);
+        let look = Arc::new(self.look(&props));
+        let hidden = props.hidden == Some(true);
+        for k in &r.kids {
+            // The result of a field shown as it is now.
+            let known = self.fields.iter().any(|(i, _)| field(i).is_some());
+            let waiting = self.fields.last().is_some_and(|f| !f.1);
+            match &*k.name {
+                "fldChar" => match k.attr("fldCharType") {
+                    Some("begin") => self.fields.push((String::new(), false)),
+                    Some("separate") => {
+                        if let Some(f) = self.fields.last_mut() {
+                            f.1 = true;
+                        }
+                    }
+                    Some("end") => {
+                        if let Some(c) = self.fields.pop().and_then(|f| field(&f.0))
+                            && !hidden
+                        {
+                            out.rich.push(&c.to_string(), &look);
+                        }
+                    }
+                    _ => {}
+                },
+                "instrText" => {
+                    if let Some(f) = self.fields.last_mut() {
+                        f.0.push_str(&k.text);
+                    }
+                }
+                _ if known || waiting || hidden => {}
+                "t" => {
+                    // Spaces around text count only when it says so.
+                    let text = if k.attr("xml:space") == Some("preserve") { k.text.as_str() } else { k.text.trim() };
+                    if props.caps == Some(true) {
+                        out.rich.push(&text.to_uppercase(), &look);
+                    } else if props.small_caps == Some(true) {
+                        let small = Arc::new(Look { size: look.size * 0.8, ..(*look).clone() });
+                        for c in text.chars() {
+                            let look = if c.is_lowercase() { &small } else { &look };
+                            out.rich.push(&c.to_uppercase().to_string(), look);
+                        }
+                    } else {
+                        // Characters in here have meanings of their own.
+                        let clean = text.replace([OBJECT, PAGE, COLUMN, FIELD_PAGE, FIELD_PAGES, FIELD_SECTION], "");
+                        let font = props.font.as_deref().unwrap_or("");
+                        let clean = if font.contains("Wingdings") || font == "Symbol" { bullet(&clean, font) } else { clean };
+                        out.rich.push(&clean.replace('\n', " "), &look);
+                    }
+                }
+                "tab" | "ptab" => out.rich.push("\t", &look),
+                "br" | "cr" => {
+                    let c = match k.attr("type") {
+                        Some("page") => PAGE,
+                        Some("column") => COLUMN,
+                        _ => BREAK,
+                    };
+                    out.rich.push(&c.to_string(), &look);
+                }
+                "noBreakHyphen" => out.rich.push("\u{2011}", &look),
+                "sym" => {
+                    let c = k.attr("char").and_then(|c| u32::from_str_radix(c, 16).ok()).and_then(char::from_u32);
+                    if let Some(c) = c {
+                        out.rich.push(&bullet(&c.to_string(), k.attr("font").unwrap_or("")), &look);
+                    }
+                }
+                "lastRenderedPageBreak" => out.hints.push(out.rich.text.len()),
+                "footnoteReference" | "endnoteReference" => {
+                    self.notes += 1;
+                    let kind = if &*k.name == "footnoteReference" { 'f' } else { 'e' };
+                    let id = format!("{kind}{}", k.attr("id").unwrap_or(""));
+                    self.note_numbers.insert(id.clone(), self.notes);
+                    out.rich.notes.push((out.rich.text.len(), id));
+                    out.rich.push(&self.notes.to_string(), &Arc::new(Look { raise: 1, ..(*look).clone() }));
+                }
+                "footnoteRef" | "endnoteRef" => out.rich.push(&self.note.to_string(), &Arc::new(Look { raise: 1, ..(*look).clone() })),
+                "drawing" => self.drawing(k, rels, &look, out),
+                "pict" | "object" => self.old_picture(k, rels, &look, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// A picture in the text, or a drawing that floats.
+    fn drawing(&mut self, n: &Node, rels: &Rels, look: &Arc<Look>, out: &mut Para) {
+        let Some(d) = n.kids.iter().find(|k| matches!(&*k.name, "inline" | "anchor")) else { return };
+        let ext = d.kid("extent");
+        let size = |k| crate::shapes::emu(ext.and_then(|e| e.num(k)).unwrap_or(0.));
+        let (w, h) = (size("cx"), size("cy"));
+        let frame = Frame { w, h, ..Default::default() };
+        let mut parts = Vec::new();
+        for k in d.at(&["graphic", "graphicData"]).into_iter().flat_map(|g| &g.kids) {
+            self.part(k, rels, frame, &mut parts);
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let inline = &*d.name == "inline";
+        if inline && parts.len() == 1 && matches!(parts[0].what, Drawn::Image(_)) {
+            let Some(Part { what: Drawn::Image(o), .. }) = parts.pop() else { return };
+            out.rich.objects.push(Object { w, h, ..o });
+            out.rich.push(&OBJECT.to_string(), look);
+            return;
+        }
+        let spot = |name: &str| {
+            let p = d.kid(name);
+            Spot { from: p.and_then(|p| p.attr("relativeFrom")).unwrap_or(if name == "positionH" { "column" } else { "paragraph" }).to_string(), align: p.and_then(|p| p.kid("align")).map(|a| a.text.trim().to_string()), offset: crate::shapes::emu(p.and_then(|p| p.kid("posOffset")).and_then(|o| o.text.trim().parse().ok()).unwrap_or(0.)) }
+        };
+        let wrap = if inline || d.kid("wrapTopAndBottom").is_some() {
+            Wrap::Below
+        } else if ["wrapSquare", "wrapTight", "wrapThrough"].iter().any(|w| d.kid(w).is_some()) {
+            Wrap::Around
+        } else {
+            Wrap::None
+        };
+        let gap = crate::shapes::emu(d.num("distL").unwrap_or(0.).max(d.num("distR").unwrap_or(0.)));
+        out.floats.push(Float { w, h, x: spot("positionH"), y: spot("positionV"), wrap, behind: matches!(d.attr("behindDoc"), Some("1" | "true")), gap, parts });
+    }
+
+    /// One drawing of a group (or the only one).
+    fn part(&mut self, n: &Node, rels: &Rels, frame: Frame, out: &mut Vec<Part>) {
+        match &*n.name {
+            "pic" => {
+                if let Some(o) = self.picture(n, rels, frame) {
+                    out.push(Part { frame, what: Drawn::Image(o) });
+                }
+            }
+            "wsp" => {
+                let Some(props) = n.kid("spPr") else { return };
+                let own = props.kid("xfrm").and_then(Frame::read).map_or(frame, |f| Frame { turn: f.turn, flip: f.flip, ..frame });
+                let shapes = crate::shapes::read(props, n.kid("style"), &own, &self.colors);
+                let text = n.at(&["txbx", "txbxContent"]).map(|t| self.blocks(t, rels, &TableLook::default())).unwrap_or_default();
+                let body = n.kid("bodyPr");
+                let inset = |k, or: f32| crate::shapes::emu(body.and_then(|b| b.num(k)).unwrap_or(or));
+                let stand = match body.and_then(|b| b.attr("anchor")) {
+                    Some("ctr") => 1,
+                    Some("b") => 2,
+                    _ => 0,
+                };
+                out.push(Part { frame, what: Drawn::Form { shapes, text, room: [inset("lIns", 91_440.), inset("tIns", 45_720.), inset("rIns", 91_440.), inset("bIns", 45_720.)], stand } });
+            }
+            "wgp" | "grpSp" | "wpc" => {
+                let inside = crate::shapes::group_frame(n.kid("grpSpPr")).map_or(Frame { x: 0., y: 0., ..frame }, |g| g.1);
+                for k in &n.kids {
+                    let x = match &*k.name {
+                        "grpSp" => k.at(&["grpSpPr", "xfrm"]),
+                        _ => k.at(&["spPr", "xfrm"]),
+                    };
+                    if let Some(f) = x.and_then(Frame::read) {
+                        self.part(k, rels, f.within(&frame, &inside), out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn picture(&mut self, n: &Node, rels: &Rels, frame: Frame) -> Option<Object> {
+        let fill = n.kid("blipFill")?;
+        let blip = fill.kid("blip")?;
+        let target = &rels.get(blip.attr("r:embed")?)?.1;
+        let (path, ..) = self.media.picture(&mut self.zip, target)?;
+        Some(Object { w: frame.w, h: frame.h, path, crop: crop(fill) })
+    }
+
+    /// Pictures the older way (VML).
+    fn old_picture(&mut self, n: &Node, rels: &Rels, look: &Arc<Look>, out: &mut Para) {
+        let Some(data) = n.find("imagedata") else { return };
+        let Some(target) = data.attr("r:id").and_then(|id| rels.get(id)).map(|t| t.1.clone()) else { return };
+        let Some((path, pw, ph)) = self.media.picture(&mut self.zip, &target) else { return };
+        let style = n.find("shape").and_then(|s| s.attr("style")).unwrap_or("");
+        let get = |key: &str| {
+            let v = style.split(';').find_map(|s| s.trim().strip_prefix(key)?.strip_prefix(':'))?;
+            let number: f32 = v.trim_end_matches(|c: char| c.is_alphabetic()).trim().parse().ok()?;
+            Some(if v.ends_with("in") { number * 72. } else if v.ends_with("px") { number * 0.75 } else { number })
+        };
+        let (w, h) = (get("width").unwrap_or(pw * 0.75), get("height").unwrap_or(ph * 0.75));
+        out.rich.objects.push(Object { w, h, path, crop: [0.; 4] });
+        out.rich.push(&OBJECT.to_string(), look);
+    }
+
+    fn table(&mut self, n: &Node, rels: &Rels) -> Table {
+        let pr = n.kid("tblPr");
+        // Its style, with what that one is based on.
+        let (mut whole, mut room, mut parts) = (TableLook::default(), [None; 4], HashMap::<String, TableLook>::new());
+        let mut at = pr.and_then(|p| p.kid("tblStyle")).and_then(|s| s.val()).or(Some("TableNormal"));
+        for _ in 0..12 {
+            let Some(s) = at.and_then(|i| self.styles.get(i)) else { break };
+            let join = |a: &TableLook, b: &TableLook| TableLook { run: a.run.over(&b.run), para: a.para.over(&b.para), cell: CellLook { shade: a.cell.shade.or(b.cell.shade), borders: borders_over(&a.cell.borders, &b.cell.borders) } };
+            whole = join(&whole, &TableLook { run: s.run.clone(), para: s.para.clone(), cell: s.table.cell.clone() });
+            for (k, v) in &s.parts {
+                let e = parts.entry(k.clone()).or_default();
+                *e = join(e, v);
+            }
+            room = std::array::from_fn(|i| room[i].or(s.room[i]));
+            at = s.based_on.as_deref();
+        }
+        let own_room = cell_room(pr.and_then(|p| p.kid("tblCellMar")));
+        let room: [f32; 4] = std::array::from_fn(|i| own_room[i].or(room[i]).unwrap_or(if i % 2 == 1 { 5.4 } else { 0. }));
+        let edges = borders_over(&borders(pr.and_then(|p| p.kid("tblBorders"))), &whole.cell.borders);
+        // Which parts of the style show.
+        let set = pr.and_then(|p| p.kid("tblLook"));
+        let bits = set.and_then(|l| l.val()).and_then(|v| u32::from_str_radix(v, 16).ok());
+        let has = |name: &str, bit: u32, or: bool| set.and_then(|l| l.attr(name)).map(|v| v == "1" || v == "true").or(bits.map(|b| b & bit != 0)).unwrap_or(or);
+        let (first_row, last_row, first_col, last_col) = (has("firstRow", 0x20, true), has("lastRow", 0x40, false), has("firstColumn", 0x80, true), has("lastColumn", 0x100, false));
+        let (no_rows, no_cols) = (has("noHBand", 0x200, false), has("noVBand", 0x400, true));
+
+        let cols: Vec<f32> = n.kid("tblGrid").into_iter().flat_map(|g| g.all("gridCol")).map(|c| twips(c, "w").unwrap_or(0.)).collect();
+        let mut rows_in: Vec<&Node> = Vec::new();
+        fn find_rows<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+            for k in &n.kids {
+                match &*k.name {
+                    "tr" => out.push(k),
+                    "sdt" | "sdtContent" | "ins" | "customXml" => find_rows(k, out),
+                    _ => {}
+                }
+            }
+        }
+        find_rows(n, &mut rows_in);
+        let count = rows_in.len();
+        let mut rows = Vec::new();
+        for (ri, r) in rows_in.into_iter().enumerate() {
+            let trpr = r.kid("trPr");
+            let mut row = Row {
+                skip: trpr.and_then(|t| t.kid("gridBefore")).and_then(|g| g.num("val")).unwrap_or(0.) as usize,
+                height: trpr.and_then(|t| t.kid("trHeight")).and_then(|h| Some((twips(h, "val")?, h.attr("hRule") == Some("exact")))),
+                head: trpr.and_then(|t| t.kid("tblHeader")).is_some_and(|h| h.on()),
+                whole: trpr.and_then(|t| t.kid("cantSplit")).is_some_and(|h| h.on()),
+                cells: Vec::new(),
+            };
+            let mut cells: Vec<&Node> = Vec::new();
+            fn find_cells<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+                for k in &n.kids {
+                    match &*k.name {
+                        "tc" => out.push(k),
+                        "sdt" | "sdtContent" | "ins" | "customXml" => find_cells(k, out),
+                        _ => {}
+                    }
+                }
+            }
+            find_cells(r, &mut cells);
+            let n_cells = cells.len();
+            let mut col = row.skip;
+            for (ci, c) in cells.into_iter().enumerate() {
+                let tcpr = c.kid("tcPr");
+                let span = tcpr.and_then(|t| t.kid("gridSpan")).and_then(|g| g.num("val")).unwrap_or(1.).max(1.) as usize;
+                // The parts of the style this cell is in, the strongest first.
+                let (is_first, is_last) = (first_row && ri == 0, last_row && ri + 1 == count);
+                let (is_left, is_right) = (first_col && ci == 0, last_col && ci + 1 == n_cells);
+                let mut on: Vec<&str> = Vec::new();
+                for (yes, name) in [
+                    (is_first, "firstRow"),
+                    (is_last, "lastRow"),
+                    (is_left, "firstCol"),
+                    (is_right, "lastCol"),
+                    (!no_rows && !is_first && !is_last && (ri - first_row as usize % (ri + 1)) % 2 == 0, "band1Horz"),
+                    (!no_rows && !is_first && !is_last && (ri - first_row as usize % (ri + 1)) % 2 == 1, "band2Horz"),
+                    (!no_cols && !is_left && !is_right && col % 2 == first_col as usize, "band1Vert"),
+                    (!no_cols && !is_left && !is_right && col % 2 != first_col as usize, "band2Vert"),
+                ] {
+                    if yes {
+                        on.push(name);
+                    }
+                }
+                let mut look = TableLook::default();
+                let own = self.cell_look(tcpr);
+                look.cell = own;
+                for p in on.iter().filter_map(|p| parts.get(*p)) {
+                    look.run = look.run.over(&p.run);
+                    look.para = look.para.over(&p.para);
+                    look.cell.shade = look.cell.shade.or(p.cell.shade);
+                    // A part's inner lines are only inside it.
+                    let mut b = p.cell.borders;
+                    for (side, inner, edge) in [(1, 5, ci == 0), (3, 5, ci + 1 == n_cells)] {
+                        if !edge && b[inner].is_some() {
+                            b[side] = b[inner];
+                        }
+                    }
+                    look.cell.borders = borders_over(&look.cell.borders, &b);
+                }
+                look.run = look.run.over(&whole.run);
+                look.para = look.para.over(&whole.para);
+                let shade = look.cell.shade.or(whole.cell.shade).flatten();
+                // Its sides: its own, or the table's (its edges outside, its lines inside).
+                let table_side = [if ri == 0 { edges[0] } else { edges[4] }, if ci == 0 { edges[1] } else { edges[5] }, if ri + 1 == count { edges[2] } else { edges[4] }, if ci + 1 == n_cells { edges[3] } else { edges[5] }];
+                let sides: Borders = std::array::from_fn(|i| if i < 4 { look.cell.borders[i].or(table_side[i]) } else { None });
+                let cell_rooms = cell_room(tcpr.and_then(|t| t.kid("tcMar")));
+                row.cells.push(Cell {
+                    blocks: self.blocks(c, rels, &look),
+                    shade,
+                    span,
+                    merge: match tcpr.and_then(|t| t.kid("vMerge")) {
+                        Some(m) if m.val() == Some("restart") => Merge::Start,
+                        Some(_) => Merge::Goes,
+                        None => Merge::None,
+                    },
+                    stand: match tcpr.and_then(|t| t.kid("vAlign")).and_then(|v| v.val()) {
+                        Some("center") => 1,
+                        Some("bottom") => 2,
+                        _ => 0,
+                    },
+                    borders: sides,
+                    room: std::array::from_fn(|i| cell_rooms[i].unwrap_or(room[i])),
+                });
+                col += span;
+            }
+            rows.push(row);
+        }
+        let w = pr.and_then(|p| p.kid("tblW"));
+        let want = w.and_then(|w| {
+            let v: f32 = w.attr("w")?.trim_end_matches('%').parse().ok()?;
+            match w.attr("type") {
+                _ if v <= 0. => None,
+                Some("pct") => Some(-(if w.attr("w")?.ends_with('%') { v / 100. } else { v / 5000. })),
+                Some("dxa") => Some(v / 20.),
+                _ => None,
+            }
+        });
+        let align = match pr.and_then(|p| p.kid("jc")).and_then(|j| j.val()) {
+            Some("center") => 1,
+            Some("right" | "end") => 2,
+            _ => 0,
+        };
+        Table { rows, cols, want, align, indent: pr.and_then(|p| p.kid("tblInd")).and_then(|i| twips(i, "w")).unwrap_or(0.) }
+    }
+
+    fn section(&self, n: &Node, rels: &Rels, before: Option<&Section>) -> Section {
+        let (size, mar) = (n.kid("pgSz"), n.kid("pgMar"));
+        let m = |k, or| mar.and_then(|m| twips(m, k)).unwrap_or(or);
+        let w = size.and_then(|s| twips(s, "w")).unwrap_or(612.).clamp(72., 4000.);
+        let h = size.and_then(|s| twips(s, "h")).unwrap_or(792.).clamp(72., 4000.);
+        let gutter = m("gutter", 0.);
+        let margin = [m("top", 72.), m("left", 72.) + gutter, m("bottom", 72.), m("right", 72.)];
+        let named = |kind: &str| {
+            let mut out: [Option<String>; 3] = Default::default();
+            for r in n.all(kind) {
+                let i = match r.attr("type") {
+                    Some("first") => 1,
+                    Some("even") => 2,
+                    _ => 0,
+                };
+                out[i] = r.attr("r:id").and_then(|id| rels.get(id)).map(|t| t.1.clone());
+            }
+            // Not said: as in the section before.
+            if let Some(b) = before {
+                let old = if kind == "headerReference" { &b.headers } else { &b.footers };
+                for i in 0..3 {
+                    out[i] = out[i].take().or_else(|| old[i].clone());
+                }
+            }
+            out
+        };
+        let text_w = (w - margin[1] - margin[3]).max(36.);
+        let c = n.kid("cols");
+        let count = c.and_then(|c| c.num("num")).unwrap_or(1.).clamp(1., 12.) as usize;
+        let space = c.and_then(|c| twips(c, "space")).unwrap_or(36.);
+        let own: Vec<(f32, f32)> = c.into_iter().flat_map(|c| c.all("col")).map(|c| (twips(c, "w").unwrap_or(0.), twips(c, "space").unwrap_or(0.))).collect();
+        let cols = if own.len() == count && count > 1 {
+            let mut x = 0.;
+            own.iter()
+                .map(|(w, s)| {
+                    let at = x;
+                    x += w + s;
+                    (at, *w)
+                })
+                .collect()
+        } else {
+            let w = ((text_w - space * (count - 1) as f32) / count as f32).max(20.);
+            (0..count).map(|i| (i as f32 * (w + space), w)).collect()
+        };
+        let numbers = n.kid("pgNumType");
+        Section {
+            w,
+            h,
+            margin,
+            header: m("header", 36.),
+            footer: m("footer", 36.),
+            headers: named("headerReference"),
+            footers: named("footerReference"),
+            first_differs: n.kid("titlePg").is_some_and(|t| t.on()),
+            goes_on: n.kid("type").and_then(|t| t.val()) == Some("continuous"),
+            cols,
+            start: numbers.and_then(|p| p.num("start")).map(|v| v as usize),
+            numbers: numbers.and_then(|p| p.attr("fmt")).unwrap_or("decimal").to_string(),
+        }
+    }
+}
+
+/// The parts of a picture cut off, from its fill.
+pub fn crop(fill: &Node) -> [f32; 4] {
+    let r = fill.kid("srcRect");
+    ["l", "t", "r", "b"].map(|k| (r.and_then(|r| r.num(k)).unwrap_or(0.) / 100_000.).clamp(0., 0.95))
+}
+
+/// A field worked out here, by its instruction.
+fn field(instruction: &str) -> Option<char> {
+    match instruction.split_whitespace().next()?.to_uppercase().as_str() {
+        "PAGE" => Some(FIELD_PAGE),
+        "NUMPAGES" => Some(FIELD_PAGES),
+        "SECTIONPAGES" => Some(FIELD_SECTION),
+        _ => None,
+    }
 }
 
 fn read_docx(path: &Path) -> Result<Document, String> {
-    let mut z = Zip::open(path)?;
-    let x = z.read("word/document.xml").ok_or("no document in this file (is it the old .doc format?)")?;
-    let theme = z.read("word/theme/theme1.xml").map(|t| crate::office::theme_colors(&t)).unwrap_or_default();
-    let (styles, base_run, base_para) = z.read("word/styles.xml").map(|s| read_styles(&s, &theme)).unwrap_or_default();
-    let numbering = z.read("word/numbering.xml").map(|n| read_numbering(&n)).unwrap_or_default();
-    let rels = z.read("word/_rels/document.xml.rels").map(|r| read_rels(&r)).unwrap_or_default();
-    // "Normal" under everything.
-    let (normal_run, normal_para) = resolve(&styles, "Normal");
-    let base = normal_run.over(&base_run);
-    let base_para = normal_para.over(&base_para);
-
-    let mut media: Option<PathBuf> = None;
-    let mut saved: HashMap<String, PathBuf> = HashMap::new();
-    let mut save_picture = |z: &mut Zip, target: &str| -> Option<PathBuf> {
-        if let Some(p) = saved.get(target) {
-            return Some(p.clone());
-        }
-        let ext = target.rsplit('.').next().unwrap_or("png").to_lowercase();
-        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "webp" | "svg") {
-            return None;
-        }
-        let dir = media.get_or_insert_with(|| std::env::temp_dir().join(format!("oskl-docx-{}-{}", std::process::id(), crate::api::new_id()))).clone();
-        std::fs::create_dir_all(&dir).ok()?;
-        let bytes = z.read(target)?;
-        // A big photo is kept 1,400 pixels wide at most: sharp on the page, a fraction of the memory.
-        let big = (ext != "svg").then(|| image::load_from_memory(&bytes).ok()).flatten().filter(|i| i.width() > 1400);
-        let file = match big {
-            Some(i) => {
-                let file = dir.join(format!("{}.png", saved.len()));
-                let h = (i.height() as f32 * 1400. / i.width() as f32).round().max(1.) as u32;
-                i.thumbnail(1400, h).save(&file).ok()?;
-                file
-            }
-            None => {
-                let file = dir.join(format!("{}.{ext}", saved.len()));
-                std::fs::write(&file, &bytes).ok()?;
-                file
-            }
-        };
-        saved.insert(target.to_string(), file.clone());
-        Some(file)
+    let mut zip = Zip::open(path)?;
+    let x = zip.read("word/document.xml").ok_or("no document in this file (is it the old .doc format?)")?;
+    let rels = relations(&mut zip, "word/document.xml");
+    let mut part = |name: &str| zip.read(name).map(|x| Node::parse(&x));
+    let theme = part("word/theme/theme1.xml");
+    let fonts = |which: &str| theme.as_ref().and_then(|t| t.find(which)).and_then(|f| f.kid("latin")).and_then(|l| l.attr("typeface")).unwrap_or("").to_string();
+    let (styles, lists, settings) = (part("word/styles.xml"), part("word/numbering.xml"), part("word/settings.xml"));
+    let mut r = Reader {
+        colors: Colors::new(theme.as_ref()),
+        fonts: (fonts("majorFont"), fonts("minorFont")),
+        zip,
+        styles: HashMap::new(),
+        lists: HashMap::new(),
+        base_run: RunProps::default(),
+        base_para: ParaProps::default(),
+        default_para: "Normal".into(),
+        media: Media::default(),
+        counters: HashMap::new(),
+        restarted: Default::default(),
+        notes: 0,
+        note_numbers: HashMap::new(),
+        note: 0,
+        fields: Vec::new(),
     };
-
-    let mut body: Vec<Block> = Vec::new();
-    let mut tables: Vec<TableBuild> = Vec::new();
-    let mut r = Reader::from_reader(x.as_slice());
-    let mut buf = Vec::new();
-    // The paragraph being read.
-    let (mut pprops, mut pstyle, mut runs, mut list_num, mut list_lvl) = (ParaProps::default(), String::new(), Vec::<Run>::new(), None::<String>, 0usize);
-    let mut pictures: Vec<(PathBuf, f32, f32)> = Vec::new();
-    // The run being read.
-    let (mut rprops, mut rstyle, mut text) = (RunProps::default(), String::new(), String::new());
-    let (mut in_ppr, mut in_rpr, mut in_t, mut in_tcpr, mut in_tblpr) = (false, false, false, false, false);
-    let mut extent = (0f32, 0f32);
-    let mut in_change = 0usize;
-    let mut counters: HashMap<(String, usize), usize> = HashMap::new();
-    let (mut page_w, mut margin_l, mut margin_r) = (612f32, 72f32, 72f32);
-    let push = |b: Block, body: &mut Vec<Block>, tables: &mut Vec<TableBuild>| match tables.last_mut().and_then(|t| t.rows.last_mut()).and_then(|r| r.last_mut()) {
-        Some(cell) => cell.blocks.push(b),
-        None => body.push(b),
-    };
-    loop {
-        let ev = r.read_event_into(&mut buf);
-        let (e, empty) = match &ev {
-            Ok(Event::Start(e)) => (Some(e.clone()), false),
-            Ok(Event::Empty(e)) => (Some(e.clone()), true),
-            _ => (None, false),
+    if let Some(s) = &styles {
+        r.read_styles(s);
+    }
+    if let Some(l) = &lists {
+        r.read_lists(l);
+    }
+    let doc = Node::parse(&x);
+    drop(x);
+    let body = doc.at(&["document", "body"]).ok_or("no document in this file")?;
+    // A section's settings are written at its end.
+    let mut nodes = Vec::new();
+    each_block(body, &mut |b| nodes.push(b));
+    let mut sections: Vec<(Section, Vec<Block>)> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
+    let plain = TableLook::default();
+    for b in nodes {
+        let end = match &*b.name {
+            "sectPr" => Some(b),
+            "tbl" => {
+                blocks.push(Block::Table(Box::new(r.table(b, &rels))));
+                None
+            }
+            _ => {
+                let end = b.at(&["pPr", "sectPr"]);
+                if let Some(p) = r.para(b, &rels, &plain) {
+                    // An empty paragraph that only ends the section takes no room.
+                    if end.is_none() || !p.rich.text.is_empty() || !p.floats.is_empty() {
+                        blocks.push(Block::Para(Box::new(p)));
+                    }
+                }
+                end
+            }
         };
-        // What a tracked change replaced (old grids, old formatting) isn't what's shown.
-        if let Some(e) = &e
-            && local(e.name().as_ref()).ends_with(b"Change")
-        {
-            if !empty {
-                in_change += 1;
-            }
-            buf.clear();
-            continue;
-        }
-        if let Ok(Event::End(e)) = &ev
-            && local(e.name().as_ref()).ends_with(b"Change")
-        {
-            in_change = in_change.saturating_sub(1);
-            buf.clear();
-            continue;
-        }
-        if in_change > 0 {
-            buf.clear();
-            continue;
-        }
-        if let Some(e) = e {
-            let name = local(e.name().as_ref()).to_vec();
-            match name.as_slice() {
-                b"p" => {
-                    pprops = ParaProps::default();
-                    pstyle.clear();
-                    runs.clear();
-                    list_num = None;
-                    list_lvl = 0;
-                    pictures.clear();
-                }
-                b"pPr" => in_ppr = !empty,
-                b"rPr" => in_rpr = !empty,
-                b"r" => {
-                    rprops = RunProps::default();
-                    rstyle.clear();
-                    text.clear();
-                }
-                b"t" if !empty => in_t = true,
-                b"tab" if !in_ppr => text.push('\t'),
-                b"br" | b"cr" => text.push('\n'),
-                b"pStyle" => pstyle = attr(&e, b"val").unwrap_or_default(),
-                b"rStyle" => rstyle = attr(&e, b"val").unwrap_or_default(),
-                b"numId" => list_num = attr(&e, b"val").filter(|v| v != "0"),
-                b"ilvl" => list_lvl = attr(&e, b"val").and_then(|v| v.parse().ok()).unwrap_or(0),
-                b"extent" => {
-                    let emu = |k: &[u8]| attr(&e, k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.) / 12_700.;
-                    extent = (emu(b"cx"), emu(b"cy"));
-                }
-                b"blip" => {
-                    if let Some(t) = attr(&e, b"embed").and_then(|id| rels.get(&id).cloned())
-                        && let Some(p) = save_picture(&mut z, &t)
-                    {
-                        pictures.push((p, extent.0, extent.1));
-                    }
-                }
-                b"tbl" => tables.push(TableBuild { rows: Vec::new(), widths: Vec::new(), want: None, borders: false, hidden: false }),
-                b"tblW" if in_tblpr => {
-                    if let Some(t) = tables.last_mut() {
-                        let w = attr(&e, b"w").and_then(|v| v.trim_end_matches('%').parse::<f32>().ok()).unwrap_or(0.);
-                        t.want = match attr(&e, b"type").as_deref() {
-                            Some("pct") if w > 0. => Some(-(if attr(&e, b"w").is_some_and(|v| v.ends_with('%')) { w / 100. } else { w / 5000. })),
-                            Some("dxa") if w > 0. => Some(w / 20.),
-                            _ => None,
-                        };
-                    }
-                }
-                b"tblPr" => in_tblpr = !empty,
-                b"tblStyle" if in_tblpr => {
-                    if let Some(t) = tables.last_mut() {
-                        t.borders |= attr(&e, b"val").is_some_and(|v| v.contains("Grid") || v.contains("Table"));
-                    }
-                }
-                b"gridCol" => {
-                    if let Some(t) = tables.last_mut() {
-                        t.widths.push(attr(&e, b"w").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.) / 20.);
-                    }
-                }
-                b"tr" => {
-                    if let Some(t) = tables.last_mut() {
-                        t.rows.push(Vec::new());
-                    }
-                }
-                b"tc" => {
-                    if let Some(t) = tables.last_mut() {
-                        t.hidden = false;
-                        if let Some(row) = t.rows.last_mut() {
-                            row.push(Cell { blocks: Vec::new(), shade: None, span: 1 });
-                        }
-                    }
-                }
-                b"tcPr" => in_tcpr = !empty,
-                b"gridSpan" if in_tcpr => {
-                    if let Some(c) = tables.last_mut().and_then(|t| t.rows.last_mut()).and_then(|r| r.last_mut()) {
-                        c.span = attr(&e, b"val").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
-                    }
-                }
-                b"vMerge" if in_tcpr => {
-                    if let Some(t) = tables.last_mut() {
-                        t.hidden = attr(&e, b"val").is_none_or(|v| v != "restart");
-                    }
-                }
-                b"shd" if in_tcpr => {
-                    if let Some(c) = tables.last_mut().and_then(|t| t.rows.last_mut()).and_then(|r| r.last_mut()) {
-                        c.shade = attr(&e, b"fill").and_then(|v| hex(&v));
-                    }
-                }
-                b"top" | b"left" | b"bottom" | b"right" | b"insideH" | b"insideV" if in_tblpr => {
-                    if let Some(t) = tables.last_mut()
-                        && attr(&e, b"val").is_some_and(|v| v != "nil" && v != "none")
-                    {
-                        t.borders = true;
-                    }
-                }
-                b"pgSz" => page_w = attr(&e, b"w").and_then(|v| v.parse::<f32>().ok()).map(|v| v / 20.).unwrap_or(page_w),
-                b"pgMar" => {
-                    margin_l = attr(&e, b"left").and_then(|v| v.parse::<f32>().ok()).map(|v| v / 20.).unwrap_or(margin_l);
-                    margin_r = attr(&e, b"right").and_then(|v| v.parse::<f32>().ok()).map(|v| v / 20.).unwrap_or(margin_r);
-                }
-                n if in_rpr && !in_ppr => run_prop(n, &e, &mut rprops, &theme),
-                n if in_ppr && !in_rpr => para_prop(n, &e, &mut pprops),
-                _ => {}
-            }
-            if !empty {
-                buf.clear();
-                continue;
-            }
-        }
-        match ev {
-            Ok(Event::Text(t)) if in_t => text.push_str(&unescape(&t)),
-            Ok(Event::GeneralRef(g)) if in_t => text.push_str(&entity(&g)),
-            Ok(Event::End(e)) => match local(e.name().as_ref()) {
-                b"t" => in_t = false,
-                b"pPr" => in_ppr = false,
-                b"rPr" => in_rpr = false,
-                b"tcPr" => in_tcpr = false,
-                b"tblPr" => in_tblpr = false,
-                b"r" => {
-                    if !text.is_empty() {
-                        let (style_run, _) = if rstyle.is_empty() { Default::default() } else { resolve(&styles, &rstyle) };
-                        runs.push(Run { text: std::mem::take(&mut text), props: rprops.over(&style_run) });
-                    }
-                }
-                b"p" => {
-                    if tables.last().is_some_and(|t| t.hidden) {
-                        continue;
-                    }
-                    let (style_run, style_para) = if pstyle.is_empty() { Default::default() } else { resolve(&styles, &pstyle) };
-                    let props = pprops.over(&style_para).over(&base_para);
-                    let runs: Vec<Run> = std::mem::take(&mut runs).into_iter().map(|r| Run { text: r.text, props: r.props.over(&style_run).over(&base) }).collect();
-                    let list = list_num.as_ref().map(|n| {
-                        let ordered = numbering.get(n).and_then(|v| v.get(list_lvl)).copied().unwrap_or(false);
-                        // A list's deeper levels start again under each item.
-                        counters.retain(|(k, l), _| k != n || *l <= list_lvl);
-                        let c = counters.entry((n.clone(), list_lvl)).or_insert(0);
-                        *c += 1;
-                        if ordered { format!("{}.", c) } else { BULLETS[list_lvl % 3].to_string() }
-                    });
-                    let has_text = runs.iter().any(|r| !r.text.trim().is_empty());
-                    if has_text || pictures.is_empty() {
-                        push(Block::Para { props: props.clone(), runs, list, level: list_lvl }, &mut body, &mut tables);
-                    }
-                    for (p, w, h) in pictures.drain(..) {
-                        push(Block::Image { path: p, w, h, align: props.align.unwrap_or(0) }, &mut body, &mut tables);
-                    }
-                }
-                b"tbl" => {
-                    if let Some(mut t) = tables.pop() {
-                        // Its columns scaled to the width it asks for (a share of the text width
-                        // is kept as negative numbers: the view knows that width).
-                        if let Some(want) = t.want {
-                            let total: f32 = t.widths.iter().sum();
-                            if want < 0. {
-                                let n = t.widths.len().max(1) as f32;
-                                t.widths = if total > 0. { t.widths.iter().map(|w| w / total * want).collect() } else { vec![want / n; n as usize] };
-                            } else if total > 0. {
-                                t.widths = t.widths.iter().map(|w| w / total * want).collect();
-                            }
-                        }
-                        push(Block::Table { rows: t.rows, widths: t.widths, borders: t.borders }, &mut body, &mut tables);
-                    }
-                }
-                _ => {}
-            },
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    Ok(Document { blocks: body, text_w: (page_w - margin_l - margin_r).max(200.), margin: margin_l.clamp(18., 108.), base, media })
-}
-
-// ---------------------------------------------------------------- the view
-
-/// Fonts a document may name that this Mac has; others show in the system font.
-fn font(name: Option<&str>) -> SharedString {
-    match name.unwrap_or("") {
-        n @ ("Arial" | "Helvetica" | "Helvetica Neue" | "Times New Roman" | "Times" | "Georgia" | "Verdana" | "Courier New" | "Menlo" | "Trebuchet MS" | "Palatino" | "Avenir" | "Avenir Next") => n.to_string().into(),
-        _ => ".SystemUIFont".into(),
-    }
-}
-
-const PAPER: u32 = 0xFFFFFF;
-const INK: u32 = 0x000000;
-
-pub struct DocView {
-    /// Pictures drawn in the last frame, and the ones decoded (let go once off screen).
-    seen: Rc<std::cell::RefCell<std::collections::HashSet<PathBuf>>>,
-    loaded: std::collections::HashSet<PathBuf>,
-    pub doc: Option<Document>,
-    pub error: Option<String>,
-    list: ListState,
-    pub zoom: f32,
-    /// Text selected (drag, double / triple click), copied with ⌘C.
-    pub sel: crate::sel::Selection,
-    pub area: Rc<std::cell::Cell<Bounds<Pixels>>>,
-}
-
-impl Drop for DocView {
-    fn drop(&mut self) {
-        if let Some(m) = self.doc.as_ref().and_then(|d| d.media.clone()) {
-            std::fs::remove_dir_all(m).ok();
+        if let Some(s) = end {
+            let s = r.section(s, &rels, sections.last().map(|s| &s.0));
+            sections.push((s, std::mem::take(&mut blocks)));
         }
     }
-}
-
-impl DocView {
-    pub fn new(result: Result<Document, String>) -> DocView {
-        let (doc, error) = match result {
-            Ok(d) => (Some(d), None),
-            Err(e) => (None, Some(e)),
-        };
-        let n = doc.as_ref().map(|d| d.blocks.len()).unwrap_or(0);
-        DocView { seen: Default::default(), loaded: Default::default(), doc, error, list: ListState::new(n + 2, ListAlignment::Top, gpui::px(800.)), zoom: 1., sel: Default::default(), area: Default::default() }
+    if !blocks.is_empty() || sections.is_empty() {
+        let s = r.section(&Node::default(), &rels, sections.last().map(|s| &s.0));
+        sections.push((s, blocks));
     }
-
-    pub fn replace(&mut self, result: Result<Document, String>, cx: &mut Context<Self>) {
-        if let Some(m) = self.doc.as_ref().and_then(|d| d.media.clone()) {
-            std::fs::remove_dir_all(m).ok();
-        }
-        let top = self.list.logical_scroll_top();
-        let (doc, error) = match result {
-            Ok(d) => (Some(d), None),
-            Err(e) => (None, Some(e)),
-        };
-        self.list.reset(doc.as_ref().map(|d| d.blocks.len()).unwrap_or(0) + 2);
-        self.doc = doc;
-        self.error = error;
-        self.list.scroll_to(top);
-        cx.notify();
+    r.fields.clear();
+    let mut parts = HashMap::new();
+    for file in sections.iter().flat_map(|(s, _)| s.headers.iter().chain(&s.footers)).flatten().cloned().collect::<std::collections::BTreeSet<_>>() {
+        let Some(x) = r.zip.read(&file).map(|x| Node::parse(&x)) else { continue };
+        let rels = relations(&mut r.zip, &file);
+        let blocks = x.kids.first().map(|n| r.blocks(n, &rels, &plain)).unwrap_or_default();
+        r.fields.clear();
+        parts.insert(file, blocks);
     }
-
-    pub fn pinch(&mut self, magnify: f32, cx: &mut Context<Self>) {
-        self.zoom = (self.zoom * (1. + magnify)).clamp(0.5, 4.);
-        let top = self.list.logical_scroll_top();
-        self.list.reset(self.doc.as_ref().map(|d| d.blocks.len()).unwrap_or(0) + 2);
-        self.list.scroll_to(gpui::ListOffset { item_ix: top.item_ix, offset_in_item: gpui::px(0.) });
-        cx.notify();
-    }
-
-    /// Points to pixels on screen: the page fits the pane, at the zoom.
-    fn scale(&self) -> f32 {
-        let Some(d) = &self.doc else { return 1. };
-        let page = d.text_w + d.margin * 2.;
-        let pane = self.area.get().size.width / gpui::px(1.);
-        let fit = if pane > 0. { ((pane - 32.) / page).min(1.333) } else { 1.333 };
-        fit.max(0.3) * self.zoom
-    }
-
-    /// ⌘A: the whole document (pages scrolled away too).
-    pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        let text = self.doc.as_ref().map(|d| blocks_text(&d.blocks)).unwrap_or_default();
-        self.sel.select_all(text);
-        cx.notify();
-    }
-
-    /// `line`: the copy order of the paragraphs drawn (each a line of its own).
-    fn render_block(&self, b: &Block, k: f32, width: f32, line: &mut u64) -> AnyElement {
-        let base = self.doc.as_ref().map(|d| d.base.clone()).unwrap_or_default();
-        match b {
-            Block::Para { props, runs, list, level } => {
-                let size = runs.iter().find_map(|r| r.props.size).or(base.size).unwrap_or(11.);
-                let fam = font(runs.first().and_then(|r| r.props.font.as_deref()).or(base.font.as_deref()));
-                let mut text = String::new();
-                let mut marks: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
-                for r in runs {
-                    let t = if r.props.caps == Some(true) { r.text.to_uppercase() } else { r.text.clone() };
-                    let start = text.len();
-                    text.push_str(&t);
-                    let p = &r.props;
-                    marks.push((
-                        start..text.len(),
-                        HighlightStyle {
-                            color: Some(theme::c(p.color.unwrap_or(INK))),
-                            font_weight: p.bold.filter(|b| *b).map(|_| FontWeight::BOLD),
-                            font_style: p.italic.filter(|b| *b).map(|_| FontStyle::Italic),
-                            background_color: p.highlight.map(theme::c),
-                            underline: p.underline.filter(|b| *b).map(|_| UnderlineStyle { thickness: gpui::px(1.), color: None, wavy: false }),
-                            strikethrough: p.strike.filter(|b| *b).map(|_| StrikethroughStyle { thickness: gpui::px(1.), color: None }),
-                            fade_out: None,
-                        },
-                    ));
-                }
-                let empty = text.trim().is_empty();
-                let heading = props.heading.unwrap_or(0);
-                let before = props.before.unwrap_or(if heading > 0 { 12. } else { 0. });
-                let after = props.after.unwrap_or(if heading > 0 { 4. } else { 8. });
-                let indent = props.indent.unwrap_or(0.) + if list.is_some() { 18. + *level as f32 * 18. } else { 0. };
-                *line += 1;
-                let shown: SharedString = if empty { " ".into() } else { text.into() };
-                let styled = self.sel.styled_piece((*line, 0), if empty { SharedString::default() } else { shown.clone() }, StyledText::new(shown).with_highlights(marks));
-                div()
-                    .w(gpui::px(width))
-                    .pt(gpui::px(before * k))
-                    .pb(gpui::px(after * k))
-                    .pl(gpui::px(indent.min(width / k / 2.) * k))
-                    .when_some(props.shade, |d, s| d.bg(theme::c(s)))
-                    .font_family(fam)
-                    .text_size(gpui::px(size * k))
-                    .line_height(gpui::relative(1.3))
-                    .text_color(theme::c(INK))
-                    .relative()
-                    .when(props.align == Some(1), |d| d.text_center())
-                    .when(props.align == Some(2), |d| d.text_right())
-                    .when_some(list.clone(), |d, l| d.child(div().absolute().left(gpui::px((indent - 16.) * k)).child(l)))
-                    .child(styled)
-                    .into_any_element()
-            }
-            Block::Image { path, w, h, align } => {
-                self.seen.borrow_mut().insert(path.clone());
-                let (mut w, mut h) = (*w, *h);
-                if w <= 0. || h <= 0. {
-                    (w, h) = (width / k, width / k * 0.6);
-                }
-                let max = width / k;
-                if w > max {
-                    h *= max / w;
-                    w = max;
-                }
-                div()
-                    .w(gpui::px(width))
-                    .flex()
-                    .py(gpui::px(4. * k))
-                    .when(*align == 1, |d| d.justify_center())
-                    .when(*align == 2, |d| d.justify_end())
-                    .child(img(path.clone()).w(gpui::px(w * k)).h(gpui::px(h * k)).object_fit(gpui::ObjectFit::Contain))
-                    .into_any_element()
-            }
-            Block::Table { rows, widths, borders } => {
-                // Shares of the text width (negative) become points here.
-                let widths: Vec<f32> = widths.iter().map(|w| if *w < 0. { -w * width / k } else { *w }).collect();
-                let total: f32 = widths.iter().sum();
-                let cols = rows.iter().map(|r| r.iter().map(|c| c.span).sum::<usize>()).max().unwrap_or(1).max(1);
-                // The table's own column widths, scaled to fit the text width.
-                let col_w: Vec<f32> = if widths.len() >= cols && total > 0. { widths.iter().map(|w| w * (width / k / total).min(1.)).collect() } else { vec![width / k / cols as f32; cols] };
-                let rule = theme::c(if *borders { 0x000000 } else { 0xD0D0D0 });
-                div()
-                    .w(gpui::px(width))
-                    .py(gpui::px(6. * k))
-                    .flex()
-                    .flex_col()
-                    .children(rows.iter().map(|row| {
-                        let mut c = 0;
-                        div().flex().children(row.iter().map(|cell| {
-                            let w: f32 = col_w[c.min(col_w.len() - 1)..(c + cell.span).min(col_w.len())].iter().sum::<f32>().max(20.);
-                            c += cell.span;
-                            div()
-                                .w(gpui::px(w * k))
-                                .flex_none()
-                                .p(gpui::px(4. * k))
-                                .border(gpui::px(0.5))
-                                .border_color(rule)
-                                .when_some(cell.shade, |d, s| d.bg(theme::c(s)))
-                                .children(cell.blocks.iter().map(|b| self.render_block(b, k, (w - 8.) * k, line)).collect::<Vec<_>>())
-                        }))
-                    }))
-                    .into_any_element()
-            }
+    let mut notes = HashMap::new();
+    for (file, kind, tag) in [("word/footnotes.xml", 'f', "footnote"), ("word/endnotes.xml", 'e', "endnote")] {
+        let Some(x) = r.zip.read(file).map(|x| Node::parse(&x)) else { continue };
+        let rels = relations(&mut r.zip, file);
+        for n in x.kids.iter().flat_map(|n| n.all(tag)).filter(|n| n.attr("type").is_none_or(|t| t == "normal")) {
+            let id = format!("{kind}{}", n.attr("id").unwrap_or(""));
+            r.note = r.note_numbers.get(&id).copied().unwrap_or(0);
+            let blocks = r.blocks(n, &rels, &plain);
+            notes.insert(id, blocks);
         }
     }
-
-    fn render_item(&mut self, ix: usize, _: &mut Context<Self>) -> AnyElement {
-        let Some(d) = &self.doc else { return div().into_any_element() };
-        let k = self.scale();
-        let (text_w, margin) = (d.text_w * k, d.margin * k);
-        // The page: a white column, its margins around the text; first and last items are its
-        // top and bottom.
-        let page = |inner: AnyElement| div().w_full().flex().justify_center().child(div().w(gpui::px(text_w + margin * 2.)).px(gpui::px(margin)).bg(theme::c(PAPER)).child(inner));
-        if ix == 0 || ix == d.blocks.len() + 1 {
-            return div().w_full().flex().justify_center().pt(gpui::px(if ix == 0 { 16. } else { 0. })).pb(gpui::px(if ix == 0 { 0. } else { 24. })).child(div().w(gpui::px(text_w + margin * 2.)).h(gpui::px(margin)).bg(theme::c(PAPER))).into_any_element();
-        }
-        let b = &d.blocks[ix - 1];
-        // Lines numbered from the item's place, so they read in order across items.
-        let mut line = (ix as u64) << 20;
-        page(self.render_block(b, k, text_w, &mut line)).into_any_element()
-    }
-}
-
-impl Render for DocView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Pictures scrolled off screen are let go of (decoded, they can be big).
-        let seen: std::collections::HashSet<PathBuf> = std::mem::take(&mut *self.seen.borrow_mut());
-        for gone in self.loaded.difference(&seen).cloned().collect::<Vec<_>>() {
-            crate::preview::release(&gone, window, cx);
-            self.loaded.remove(&gone);
-        }
-        self.loaded.extend(seen);
-        self.sel.begin_frame();
-        let area = self.area.clone();
-        let body: AnyElement = match &self.error {
-            Some(e) => div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child(format!("Can't show this document: {e}.")).into_any_element(),
-            None => list(self.list.clone(), cx.processor(|v: &mut DocView, ix: usize, _, cx| v.render_item(ix, cx))).size_full().into_any_element(),
-        };
-        let sel = self.sel.clone();
-        div()
-            .debug_selector(|| "docx".into())
-            // A press starts afresh: the old selection goes (a drag makes a new one).
-            .capture_any_mouse_down(move |_, window, _| {
-                if sel.has_selection() {
-                    sel.clear();
-                    window.refresh();
-                }
-            })
-            .relative()
-            .size_full()
-            .bg(theme::c(0xE8E8E8))
-            .child(
-                gpui::canvas(
-                    move |b, window, _| {
-                        if area.get().size.width != b.size.width {
-                            window.refresh();
-                        }
-                        area.set(b);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .child(body)
-            .child(div().absolute().bottom(px(8.)).right(px(12.)).when((self.zoom - 1.).abs() > 0.01, |d| d.px(px(6.)).rounded(px(3.)).bg(theme::c(0x333333)).text_color(theme::c(0xffffff)).text_size(px(11.)).child(format!("{}%", (self.zoom * 100.).round()))))
-    }
+    let even_differs = settings.as_ref().and_then(|s| s.at(&["settings", "evenAndOddHeaders"])).is_some_and(|e| e.on());
+    Ok(Document { sections, parts, notes, even_differs, media: r.media })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::Item;
+
+    pub fn made(name: &str, body: &str, more: &[(&str, &str)]) -> Pages {
+        let p = std::env::temp_dir().join(format!("oskl-doc-{name}-{}.docx", std::process::id()));
+        let doc = format!("<w:document><w:body>{body}</w:body></w:document>");
+        let mut files = vec![("word/document.xml", doc.as_str())];
+        files.extend_from_slice(more);
+        crate::office::tests::zip(&p, &files);
+        let d = read(&p, crate::pages::test_text()).unwrap();
+        std::fs::remove_file(p).ok();
+        d
+    }
+
+    /// The text on a page: (what, x, y, size, color, bold).
+    fn texts(p: &crate::pages::Page) -> Vec<(String, f32, f32, f32, u32)> {
+        p.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some((t.text.to_string(), t.x, t.y, t.size, u32::from(gpui::Rgba::from(t.runs[0].color)) >> 8)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn all(p: &crate::pages::Page) -> String {
+        texts(p).into_iter().map(|t| t.0).collect::<Vec<_>>().join("|")
+    }
+
+    const PAGE: &str = r#"<w:pgSz w:w="6000" w:h="4000"/><w:pgMar w:top="1000" w:bottom="1000" w:left="1000" w:right="1000" w:header="400" w:footer="400"/>"#;
 
     #[test]
-    fn documents_keep_their_styles_lists_tables_and_pictures() {
-        let p = std::env::temp_dir().join(format!("oskl-doc-{}.docx", std::process::id()));
-        let doc = r#"<w:document><w:body>
-            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Plan</w:t></w:r></w:p>
-            <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">Ship it </w:t></w:r><w:r><w:rPr><w:b/><w:color w:val="FF0000"/><w:highlight w:val="yellow"/></w:rPr><w:t>today</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> </w:t></w:r></w:p>
+    fn documents_keep_their_styles_lists_and_tables() {
+        let d = made(
+            "look",
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Plan</w:t></w:r></w:p>
+            <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">Ship it </w:t></w:r><w:r><w:rPr><w:b/><w:color w:val="FF0000"/><w:highlight w:val="yellow"/></w:rPr><w:t>today</w:t></w:r></w:p>
             <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Under</w:t></w:r></w:p>
             <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p>
-            <w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/></w:tblGrid>
-              <w:tr><w:tc><w:tcPr><w:shd w:fill="D9E2F3"/></w:tcPr><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Qty</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
-            <w:p><w:r><w:drawing><wp:extent cx="1270000" cy="635000"/><a:blip r:embed="rId9"/></w:drawing></w:r></w:p>
-        </w:body></w:document>"#;
-        crate::office::tests::zip(&p, &[
-            ("word/document.xml", doc),
-            ("word/styles.xml", r#"<w:styles><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:color w:val="2F5496"/><w:sz w:val="32"/></w:rPr></w:style></w:styles>"#),
-            ("word/numbering.xml", r#"<w:numbering><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="7"/></w:num></w:numbering>"#),
-            ("word/_rels/document.xml.rels", r#"<Relationships><Relationship Id="rId9" Target="media/image1.png"/></Relationships>"#),
-        ]);
-        let d = read(&p).unwrap();
-        let Block::Para { runs, props, .. } = &d.blocks[0] else { panic!() };
-        assert_eq!((runs[0].props.color, runs[0].props.size, props.heading), (Some(0x2F5496), Some(16.), Some(1)), "the heading's style");
-        let Block::Para { runs, props, .. } = &d.blocks[1] else { panic!() };
-        assert_eq!(props.align, Some(1));
-        assert_eq!((runs[1].props.bold, runs[1].props.color, runs[1].props.highlight, runs[1].props.size), (Some(true), Some(0xFF0000), Some(0xFFFF00), Some(11.)));
-        assert!(matches!(&d.blocks[2], Block::Para { list: Some(l), .. } if l == "1."));
-        assert!(matches!(&d.blocks[3], Block::Para { list: Some(l), .. } if l == "2."));
-        let Block::Table { rows, widths, borders } = &d.blocks[4] else { panic!("{:?}", d.blocks[4]) };
-        assert!(*borders);
-        assert_eq!(widths, &[100., 50.]);
-        assert_eq!(rows[0][0].shade, Some(0xD9E2F3));
-        std::fs::remove_file(p).ok();
+            <w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/></w:tblGrid>
+              <w:tr><w:tc><w:tcPr><w:shd w:fill="D9E2F3"/></w:tcPr><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Qty</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            &[
+                ("word/styles.xml", r#"<w:styles><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:color w:val="2F5496"/><w:sz w:val="32"/></w:rPr></w:style></w:styles>"#),
+                ("word/numbering.xml", r#"<w:numbering><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1.%2)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="7"/></w:num></w:numbering>"#),
+            ],
+        );
+        let page = &d.pages[0];
+        assert_eq!((page.w, page.h), (612., 792.));
+        let t = texts(page);
+        assert!(t[0].0 == "Plan" && t[0].1 == 72. && (t[0].2 - 72.).abs() < 4. && (t[0].3 - 16.).abs() < 1., "the heading's style, at the page's margins: {t:?}");
+        assert_eq!(t[0].4 & 0xF0F0F0, 0x205090);
+        assert!(t[1].1 > 200., "in the middle: {t:?}");
+        let read = all(page);
+        for part in ["1.", "1.a)", "2.", "First", "Under", "Second", "Name", "Qty"] {
+            assert!(read.contains(part), "{part} in {read}");
+        }
+        let (name, qty) = (t.iter().find(|t| t.0 == "Name").unwrap(), t.iter().find(|t| t.0 == "Qty").unwrap());
+        assert_eq!((name.2, (qty.1 - name.1).round()), (qty.2, 100.), "cells side by side, as wide as their columns");
+        assert!(page.items.iter().any(|i| matches!(i, Item::Fill { w: 100., color: 0xD9E2F3, .. })));
+    }
+
+    #[test]
+    fn pages_have_headers_footers_and_numbers() {
+        let long = r#"<w:p><w:r><w:t>Line</w:t></w:r></w:p>"#.repeat(20);
+        let sect = format!(r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:headerReference w:type="first" r:id="f"/><w:footerReference w:type="default" r:id="n"/>{PAGE}<w:titlePg/></w:sectPr>"#);
+        let head = |t: &str| format!("<w:hdr><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:hdr>");
+        let (h, f) = (head("Every page"), head("The cover"));
+        let d = made(
+            "heads",
+            &format!(r#"{long}<w:p><w:r><w:br w:type="page"/></w:r><w:r><w:t>Alone</w:t></w:r></w:p>{sect}"#),
+            &[
+                ("word/_rels/document.xml.rels", r#"<Relationships><Relationship Id="h" Target="header1.xml"/><Relationship Id="f" Target="header2.xml"/><Relationship Id="n" Target="footer1.xml"/></Relationships>"#),
+                ("word/header1.xml", &h),
+                ("word/header2.xml", &f),
+                (
+                    "word/footer1.xml",
+                    r#"<w:ftr><w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> of </w:t></w:r><w:fldSimple w:instr="NUMPAGES"><w:r><w:t>9</w:t></w:r></w:fldSimple></w:p></w:ftr>"#,
+                ),
+            ],
+        );
+        let n = d.pages.len();
+        assert!(n >= 3, "{n} pages");
+        assert_eq!((d.pages[0].w, d.pages[0].h), (300., 200.));
+        assert!(all(&d.pages[0]).starts_with("The cover") && !all(&d.pages[0]).contains("Page "), "the first page has its own: {}", all(&d.pages[0]));
+        let second = all(&d.pages[1]);
+        assert!(second.starts_with("Every page") && second.replace('|', "").contains(&format!("Page 2 of {n}")), "{second}");
+        assert!(all(&d.pages[n - 1]).contains("Alone") && !all(&d.pages[n - 1]).contains("Line"), "after a page break: {}", all(&d.pages[n - 1]));
+        // Nothing runs into the margins.
+        for p in &d.pages {
+            assert!(texts(p).iter().filter(|t| t.0 == "Line").all(|t| t.2 >= 50. && t.2 < 150.));
+        }
+    }
+
+    #[test]
+    fn headings_stay_with_their_text_and_tables_go_on() {
+        let line = r#"<w:p><w:r><w:t>Line</w:t></w:r></w:p>"#;
+        let head = r#"<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>"#;
+        // As many lines as leave room for the heading alone.
+        let room = texts(&made("fit", &format!("{}<w:sectPr>{PAGE}</w:sectPr>", line.repeat(30)), &[]).pages[0]).len();
+        let d = made("keep", &format!("{}{head}{line}<w:sectPr>{PAGE}</w:sectPr>", line.repeat(room - 1)), &[]);
+        assert!(!all(&d.pages[0]).contains("Heading") && all(&d.pages[1]).starts_with("Heading|Line"), "{} / {}", all(&d.pages[0]), all(&d.pages[1]));
+
+        let row = |t: &str, head: &str| format!(r#"<w:tr><w:trPr>{head}</w:trPr><w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc></w:tr>"#);
+        let rows: String = (0..20).map(|i| row(&format!("r{i}"), "")).collect();
+        let d = made("rows", &format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}{rows}</w:tbl><w:sectPr>{PAGE}</w:sectPr>"#, row("Name", "<w:tblHeader/>")), &[]);
+        assert!(d.pages.len() > 1);
+        assert!(d.pages.iter().all(|p| all(p).starts_with("Name|r")), "its first row on every page");
+        let read: Vec<String> = d.pages.iter().flat_map(|p| texts(p)).map(|t| t.0).filter(|t| t.starts_with('r')).collect();
+        assert_eq!(read, (0..20).map(|i| format!("r{i}")).collect::<Vec<_>>(), "every row once, in order");
     }
 }
-

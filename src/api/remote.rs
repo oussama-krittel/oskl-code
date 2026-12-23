@@ -129,10 +129,6 @@ pub fn refresh(c: &mut Collection, r: &Remote, p: &Progress) -> Result<Outcome, 
 }
 
 /// Downloads the file (blocking: run it off the main thread).
-pub fn fetch(r: &Remote) -> Result<String, String> {
-    fetch_with(r, &Progress::default())
-}
-
 fn fetch_with(r: &Remote, p: &Progress) -> Result<String, String> {
     use std::io::Read;
     // ureq is built with native-tls only: without saying so it picks rustls and panics on https.
@@ -201,16 +197,6 @@ fn folder_at(root: &mut Folder, path: &[String]) -> String {
     f.id.clone()
 }
 
-/// Brings in what was fetched (`text`): the requests that came from the URL before are
-/// updated in place (same file, same id, so open tabs and history follow, and what was added
-/// to them here kept: `merge`), new ones are added where the file puts them, and those it no
-/// longer has are removed. Requests made here, even with the same name as one in the file, and
-/// the collection's variables already set, are left as they are. A file with no requests at all
-/// changes nothing: a server answering with an empty list shouldn't empty the collection.
-pub fn apply(c: &mut Collection, text: &str, url: &str) -> Result<Outcome, String> {
-    apply_with(c, text, url, &Progress::default())
-}
-
 /// A request that came from the URL, fetched again (`new`): what the file says (method, URL,
 /// body, its own parameters and headers) is taken from it; what was added or set here stays:
 /// other headers and parameters, auth, scripts, tests, variables, settings and docs.
@@ -254,6 +240,12 @@ fn base_from(url: &str, said: &str) -> String {
     format!("{origin}{}", if said.is_empty() || said.starts_with('/') { said.to_string() } else { format!("/{said}") }).trim_end_matches('/').to_string()
 }
 
+/// Brings in what was fetched (`text`): the requests that came from the URL before are
+/// updated in place (same file, same id, so open tabs and history follow, and what was added
+/// to them here kept: `merge`), new ones are added where the file puts them, and those it no
+/// longer has are removed. Requests made here, even with the same name as one in the file, and
+/// the collection's variables already set, are left as they are. A file with no requests at all
+/// changes nothing: a server answering with an empty list shouldn't empty the collection.
 fn apply_with(c: &mut Collection, text: &str, url: &str, p: &Progress) -> Result<Outcome, String> {
     p.set(Progress::READING, 0, 0);
     let mut imp = super::import::import_text(text, c.name()).map_err(|e| e.to_string())?;
@@ -333,6 +325,15 @@ fn apply_with(c: &mut Collection, text: &str, url: &str, p: &Progress) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fetch(r: &Remote) -> Result<String, String> {
+        fetch_with(r, &Progress::default())
+    }
+
+    pub fn apply(c: &mut Collection, text: &str, url: &str) -> Result<Outcome, String> {
+        apply_with(c, text, url, &Progress::default())
+    }
+
     use crate::api::{Collection, Request, Row, TEST_BASE, collections, load_request, new_id, new_collection, save_request};
 
     fn spec(paths: &[(&str, &str, &str)]) -> String {
@@ -405,6 +406,7 @@ mod tests {
 
 #[cfg(test)]
 mod refresh_keeps_what_was_made_here {
+    use super::tests::apply;
     use super::*;
     use crate::api::{Request, Row, TEST_BASE, load_request, new_collection, new_id, save_request};
 

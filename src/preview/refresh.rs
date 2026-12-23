@@ -98,19 +98,15 @@ impl PreviewView {
             }
             Kind::Sheet => {
                 let path = self.path.clone();
-                let read = cx.background_executor().spawn(async move { crate::office::xlsx(&path) });
+                let read = cx.background_executor().spawn(async move { crate::xlsx::read(&path).map(|sheets| sheets.into_iter().map(crate::table::Sheet::spreadsheet).collect::<Vec<_>>()) });
                 self.table_task = Some(cx.spawn(async move |this, cx| {
                     let book = read.await;
                     this.update(cx, |v, cx| {
                         match book {
-                            Ok((sheets, _cut, palette)) => {
-                                let palette = std::sync::Arc::new(palette);
-                                let sheets: Vec<crate::table::Sheet> = sheets.into_iter().map(|d| crate::table::Sheet::spreadsheet(d, palette.clone())).collect();
-                                match &v.table {
-                                    Some(t) => t.update(cx, |t, cx| t.replace(sheets, cx)),
-                                    None => v.table = Some(cx.new(|cx| crate::table::TableView::new(sheets, false, cx))),
-                                }
-                            }
+                            Ok(sheets) => match &v.table {
+                                Some(t) => t.update(cx, |t, cx| t.replace(sheets, cx)),
+                                None => v.table = Some(cx.new(|cx| crate::table::TableView::new(sheets, false, cx))),
+                            },
                             Err(e) => v.info = format!("Can't show this workbook: {e}."),
                         }
                         cx.notify();
@@ -120,14 +116,17 @@ impl PreviewView {
             }
             Kind::Doc => {
                 // Read off the main thread (its pictures are unzipped to a temporary folder).
-                let path = self.path.clone();
-                let read = cx.background_executor().spawn(async move { crate::docx::read(&path) });
+                let (path, text) = (self.path.clone(), cx.text_system().clone());
+                let read = cx.background_executor().spawn(async move {
+                    let slides = path.extension().is_some_and(|e| e.to_ascii_lowercase().to_string_lossy().starts_with('p'));
+                    if slides { crate::pptx::read(&path, text) } else { crate::docx::read(&path, text) }
+                });
                 self.table_task = Some(cx.spawn(async move |this, cx| {
                     let doc = read.await;
                     this.update(cx, |v, cx| {
                         match &v.doc {
                             Some(d) => d.update(cx, |d, cx| d.replace(doc, cx)),
-                            None => v.doc = Some(cx.new(|_| crate::docx::DocView::new(doc))),
+                            None => v.doc = Some(cx.new(|_| crate::pages::PagesView::new(doc))),
                         }
                         cx.notify();
                     })
@@ -205,6 +204,32 @@ impl PreviewView {
         }
         cx.notify();
         true
+    }
+
+    /// What it shows has been read (tests).
+    #[cfg(test)]
+    pub fn is_loaded(&self) -> bool {
+        match self.kind {
+            Kind::Table | Kind::Sheet => self.table.is_some(),
+            Kind::Doc => self.doc.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Shows a sheet by its number, or a page (tests).
+    #[cfg(test)]
+    pub fn go_to(&mut self, n: usize, cx: &mut Context<Self>) {
+        if let Some(d) = &self.doc {
+            d.update(cx, |d, cx| d.show(n, cx));
+        }
+        if let Some(t) = &self.table {
+            t.update(cx, |t, cx| {
+                t.current = n % 100;
+                t.scroll_paper(0., -((n / 100) as f32) * 100.);
+                t.sel = Some((2, 1));
+                cx.notify();
+            });
+        }
     }
 
     /// The table view (tests).

@@ -4,13 +4,17 @@ fn real_office_files_read() {
     let Ok(list) = std::env::var("OSKL_OFFICE_FILES") else { return };
     for p in list.lines().filter(|l| !l.trim().is_empty()) {
         let path = std::path::Path::new(p.trim());
-        eprintln!("-- {p}");
-        if p.ends_with(".docx") {
-            let d = crate::docx::read(path).unwrap();
-            eprintln!("{} blocks", d.blocks.len());
+        eprintln!("-- {}", if std::env::var_os("OSKL_NO_NAMES").is_some() { "a file" } else { p });
+        if p.ends_with(".docx") || p.ends_with(".pptx") {
+            let t = std::time::Instant::now();
+            crate::theme::init_fonts(crate::pages::test_text().all_font_names());
+            let read = if p.ends_with(".docx") { crate::docx::read } else { crate::pptx::read };
+            let d = read(path, crate::pages::test_text()).unwrap();
+            eprintln!("{} pages in {:?}", d.pages.len(), t.elapsed());
         } else {
-            let (s, _, _) = crate::office::xlsx(path).unwrap();
-            eprintln!("{} sheets", s.len());
+            let t = std::time::Instant::now();
+            let s: Vec<_> = crate::xlsx::read(path).unwrap().into_iter().map(crate::table::Sheet::spreadsheet).collect();
+            eprintln!("{} sheets in {:?}", s.len(), t.elapsed());
         }
     }
 }

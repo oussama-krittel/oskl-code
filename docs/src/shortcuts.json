@@ -368,6 +368,10 @@
         "View api"
       ],
       [
+        "⌥⌘6",
+        "Notes"
+      ],
+      [
         "⌃1",
         "Space1"
       ],
@@ -474,6 +478,10 @@
       [
         "Esc",
         "Leave zen mode"
+      ],
+      [
+        "Esc",
+        "Leave full screen"
       ],
       [
         "⌘0",
@@ -598,6 +606,42 @@
       [
         "!  ·  ⇧1",
         "Run a shell command"
+      ],
+      [
+        "↓",
+        "Line down"
+      ],
+      [
+        "↑",
+        "Line up"
+      ],
+      [
+        "Page Down (fn ↓)  ·  Space",
+        "Page down"
+      ],
+      [
+        "Page Up (fn ↑)  ·  ⇧Space",
+        "Page up"
+      ],
+      [
+        "Home (fn ←)  ·  ⌘↑",
+        "To top"
+      ],
+      [
+        "End (fn →)  ·  ⌘↓",
+        "To bottom"
+      ],
+      [
+        "=  ·  +",
+        "Zoom in"
+      ],
+      [
+        "-",
+        "Zoom out"
+      ],
+      [
+        "0",
+        "Zoom fit"
       ],
       [
         "K  ·  ↓",
@@ -1023,6 +1067,23 @@
     ]
   },
   {
+    "section": "Previews",
+    "rows": [
+      [
+        "⌘↩",
+        "Full screen: documents, sheets, slides, pictures"
+      ],
+      [
+        "⌘C",
+        "Copy text"
+      ],
+      [
+        "⌘A",
+        "Select all text"
+      ]
+    ]
+  },
+  {
     "section": "Output panel",
     "rows": [
       [
@@ -1102,6 +1163,52 @@
       [
         "!  ·  ⇧1",
         "Run a shell command"
+      ]
+    ]
+  },
+  {
+    "section": "Notes",
+    "rows": [
+      [
+        "⌘B",
+        "Bold"
+      ],
+      [
+        "⌘I",
+        "Italic"
+      ],
+      [
+        "⇧⌘X",
+        "Struck through"
+      ],
+      [
+        "⇧⌘H",
+        "Highlight"
+      ],
+      [
+        "⌘E",
+        "Code"
+      ],
+      [
+        "⌘U",
+        "Link"
+      ],
+      [
+        "⇧⌘B",
+        "Bookmark the note, or not"
+      ]
+    ]
+  },
+  {
+    "section": "Markdown",
+    "rows": [
+      [
+        "⌘B",
+        "Bold"
+      ],
+      [
+        "⌘I",
+        "Italic"
       ]
     ]
   },

@@ -40,7 +40,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Output panel", "g  ·  G  (Home / End)", "Top / bottom"),
     ("Output panel", "Enter", "Open the file:line on the selected line"),
     ("Output panel", "Esc", "Back to your split"),
-        ("General", "⌥⌘1–5", "Views: Code · Review (changes) · History (the Git tab) · Data · API, each back on its own tab"),
+    ("General", "⌥⌘1–6", "Views: Code · Review (changes) · History (the Git tab) · Data · API · Notes, each back on its own tab"),
     ("General", "⌘0", "Focus sidebar"),
     ("General", "Status bar ✓ Auto Save", "Auto save 1s after typing (on by default; formats first when Format is on) · :autosave on|off"),
     ("General", "⌘S", "Save — formats first with your project's formatter (:formatonsave off to disable)"),
