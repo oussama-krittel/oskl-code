@@ -90,6 +90,9 @@ jobs:
           test $code = 124 # still running when its time was up
           ./un/oskl-code/install.sh --remove
           test ! -e "$HOME/.local/bin/oskl" && test ! -e "$HOME/.local/share/oskl-code"
+      - name: Start the download on other Linux systems
+        if: always() && runner.os == 'Linux' && hashFiles('files/*') != ''
+        run: ./packaging/linux/try.sh files/*.tar.gz "$(cat bin.txt)"
       - name: Install, start and remove the download (Windows)
         if: always() && runner.os == 'Windows' && hashFiles('bin.txt') != ''
         shell: pwsh

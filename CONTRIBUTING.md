@@ -27,7 +27,7 @@ cargo test            # unit and UI tests
 
 The first build takes a few minutes. While working on the app, `PROFILE=local ./packaging/build-app.sh` builds and installs it much faster: it skips the last optimizations and builds again only what changed. `packaging/linux/build.sh` and `packaging/windows/build.ps1` make the downloads for the other two.
 
-Every push is tested on Linux and Windows by the Check workflow. What a system does its own way is in `src/system.rs` and the files named after a system beside it (`_windows`, `_mac`, `_other`).
+Every push is tested on Linux and Windows by the Check workflow, which also starts the Linux download on Ubuntu, Debian, Fedora and Arch (`packaging/linux/try.sh`). What a system does its own way is in `src/system.rs` and the files named after a system beside it (`_windows`, `_mac`, `_other`).
 
 ## Pull requests
 

@@ -385,6 +385,16 @@ mod tests {
         assert_eq!(sum_for(&sums, "other.zip"), None);
     }
 
+    /// Needs the internet: that this system's certificates are found (packaging/linux/try.sh).
+    #[test]
+    fn github_answers_over_https() {
+        if std::env::var("OSKL_NET").is_err() {
+            return;
+        }
+        let found = agent(30).get("https://github.com").call().map(|r| r.status().as_u16()).map_err(|e| e.to_string());
+        assert_eq!(found, Ok(200));
+    }
+
     #[test]
     fn notes_read_plainly() {
         assert_eq!(plain_notes("## New\n\n- **Fast** start\n- `x` key\n", 5), ["New", "• Fast start", "• x key"]);

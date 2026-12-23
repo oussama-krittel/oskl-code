@@ -109,6 +109,8 @@ gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features =
 # Passwords, in the desktop's own store (the version and features GPUI already uses).
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# Brings its own OpenSSL: Ubuntu and Debian have version 3, Fedora and Arch only a newer one.
+native-tls = { version = "0.2", features = ["vendored"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # The formatted copy on the clipboard.
