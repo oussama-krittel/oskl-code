@@ -83,6 +83,10 @@ pub struct TerminalView {
     hit: Option<usize>,
     scroll_acc: f32,
     selecting: bool,
+    /// The button is down on a program that takes the mouse: the drag and the release are its too.
+    reporting: bool,
+    /// The cell last reported to it: moving within one says nothing new.
+    reported: Option<(usize, usize)>,
     geometry: Option<Geometry>,
     /// ⌘ held and where the pointer is, and the link under it (display row, columns): underlined.
     cmd_held: bool,
@@ -242,6 +246,8 @@ impl TerminalView {
             hit: None,
             scroll_acc: 0.,
             selecting: false,
+            reporting: false,
+            reported: None,
             geometry: None,
             cmd_held: false,
             mouse: None,
@@ -274,6 +280,12 @@ impl TerminalView {
             .map(|l| (0..term.grid().columns()).map(|c| term.grid()[Line(l as i32)][Column(c)].c).collect::<String>().trim_end().to_string())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[cfg(test)]
+    pub fn cell_center(&self, col: usize, row: usize) -> Point<Pixels> {
+        let g = self.geometry.as_ref().expect("drawn");
+        point(g.origin.x + px((col as f32 + 0.5) * g.cell_w), g.origin.y + px((row as f32 + 0.5) * g.line_h))
     }
 
     pub fn run(&self, command: &str) {
@@ -450,7 +462,22 @@ impl TerminalView {
                     if let Some(text) = text.filter(|s| !s.is_empty()) {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         cx.stop_propagation();
+                    } else {
+                        // Nothing selected here: a program with its own selection copies it, when
+                        // it can be told of ⌘ keys (the Kitty keyboard protocol).
+                        let mode = *self.term.lock().mode();
+                        if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL)
+                            && let Some(bytes) = key_bytes(ks, mode, KeyEvent::Press)
+                        {
+                            self.write(bytes);
+                            cx.stop_propagation();
+                        }
                     }
+                }
+                "a" if !m.shift && !m.alt && !m.control => {
+                    self.select_all();
+                    cx.stop_propagation();
+                    cx.notify();
                 }
                 "v" => {
                     self.paste(cx);
@@ -523,6 +550,18 @@ impl TerminalView {
         }
     }
 
+    /// ⌘A: the history and the screen, down to the last line with something on it.
+    fn select_all(&mut self) {
+        use alacritty_terminal::grid::Dimensions;
+        let mut term = self.term.lock();
+        let (top, bottom, cols) = (term.topmost_line().0, term.bottommost_line().0, term.columns());
+        let blank = |l: i32| (0..cols).all(|c| term.grid()[Line(l)][Column(c)].c == ' ');
+        let Some(last) = (top..=bottom).rev().find(|l| !blank(*l)) else { return };
+        let mut all = Selection::new(SelectionType::Simple, TPoint::new(Line(top), Column(0)), TSide::Left);
+        all.update(TPoint::new(Line(last), Column(cols - 1)), TSide::Right);
+        term.selection = Some(all);
+    }
+
     // ------------------------------------------------------------ mouse
 
     fn grid_point(&self, p: Point<Pixels>) -> Option<(usize, usize)> {
@@ -539,6 +578,12 @@ impl TerminalView {
         TPoint::new(Line(row as i32 - offset), Column(col))
     }
 
+    /// Whether the program takes the mouse. (⇧ keeps it for selecting text here.)
+    fn takes_mouse(&self, keys: &Modifiers) -> bool {
+        let mode = *self.term.lock().mode();
+        mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) && !keys.shift
+    }
+
     fn mouse_report(&self, button: u8, col: usize, row: usize, pressed: bool) {
         let suffix = if pressed { 'M' } else { 'm' };
         self.write(format!("\x1b[<{button};{};{}{suffix}", col + 1, row + 1).into_bytes());
@@ -547,7 +592,6 @@ impl TerminalView {
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let Some((col, row)) = self.grid_point(ev.position) else { return };
-        let mode = *self.term.lock().mode();
         if ev.modifiers.platform {
             // ⌘-click opens web addresses and file:line references printed in the terminal.
             match self.link_at(col, row).map(|(l, _)| l) {
@@ -566,8 +610,11 @@ impl TerminalView {
             }
             return;
         }
-        if mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) && !ev.modifiers.shift {
-            self.mouse_report(0, col, row, true);
+        if self.takes_mouse(&ev.modifiers) {
+            self.term.lock().selection = None;
+            self.mouse_report(held(&ev.modifiers), col, row, true);
+            (self.reporting, self.reported) = (true, Some((col, row)));
+            cx.notify();
             return;
         }
         let point = self.term_point(col, row);
@@ -601,12 +648,17 @@ impl TerminalView {
         self.update_link(cx);
         if !ev.dragging() {
             self.selecting = false;
-            return;
         }
         let Some((col, row)) = self.grid_point(ev.position) else { return };
+        // The program's: a drag that started on it, and any movement if it asked for all of it.
+        // (Asking for all movement replaces asking for drags, in the terminal's modes.)
         let mode = *self.term.lock().mode();
-        if mode.contains(TermMode::MOUSE_DRAG) && mode.contains(TermMode::SGR_MOUSE) && !ev.modifiers.shift {
-            self.mouse_report(32, col, row, true);
+        let wanted = if ev.dragging() { self.reporting && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) } else { mode.contains(TermMode::MOUSE_MOTION) && self.takes_mouse(&ev.modifiers) };
+        if wanted {
+            if self.reported != Some((col, row)) {
+                self.reported = Some((col, row));
+                self.mouse_report(if ev.dragging() { 32 } else { 35 } + held(&ev.modifiers), col, row, true);
+            }
             return;
         }
         if self.selecting {
@@ -620,11 +672,11 @@ impl TerminalView {
 
     fn mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selecting = false;
-        let mode = *self.term.lock().mode();
-        if mode.intersects(TermMode::MOUSE_MODE) && mode.contains(TermMode::SGR_MOUSE) && !ev.modifiers.shift
+        if std::mem::take(&mut self.reporting)
+            && self.term.lock().mode().intersects(TermMode::MOUSE_MODE)
             && let Some((col, row)) = self.grid_point(ev.position)
         {
-            self.mouse_report(0, col, row, false);
+            self.mouse_report(held(&ev.modifiers), col, row, false);
         }
         // A click without a drag clears the selection.
         let mut term = self.term.lock();
@@ -673,6 +725,11 @@ impl TerminalView {
         let text: String = (0..self.size.cols).map(|c| term.grid()[line][Column(c)].c).collect();
         link_in_line(&text, col, &self.cwd)
     }
+}
+
+/// The ⌥ and ⌃ held, as a mouse report adds them to its button.
+fn held(m: &Modifiers) -> u8 {
+    8 * m.alt as u8 + 16 * m.control as u8
 }
 
 /// The link at column `col` of a printed line, and the columns of the word it is in (the

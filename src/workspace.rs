@@ -44,6 +44,8 @@ mod ws_md_modes;
 // The Outline in the sidebar.
 #[path = "ws_outline.rs"]
 mod ws_outline;
+#[path = "ws_usages.rs"]
+mod ws_usages;
 // Compare with the clipboard, and two files from the explorer.
 #[path = "ws_compare.rs"]
 mod ws_compare;
@@ -253,6 +255,8 @@ enum Side {
     Search,
     /// The open file's symbols, or a page's headings.
     Outline,
+    /// Where the name last asked about is used.
+    Usages,
     Git,
     /// Saved database connections.
     Databases,
@@ -478,6 +482,7 @@ fn side_name(s: Side) -> &'static str {
         Side::Files => "files",
         Side::Search => "search",
         Side::Outline => "outline",
+        Side::Usages => "usages",
         Side::Git => "git",
         Side::Databases => "databases",
         Side::Api => "api",
@@ -603,6 +608,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("wrap", "Word wrap: wrap on | off (⌥Z)", true),
     ("minimap", "Minimap beside code files: minimap on | off", true),
     ("outline", "Show outline: this file's symbols, or a page's headings, in the sidebar", false),
+    ("usages", "Find usages of the name at the cursor: where it's used and imported (⇧F12)", false),
     ("type", "The file's type for colors and saving: type md | rs | ts | py | json | sql…", true),
     ("theme", "Theme picker: ↑↓ shows each theme on the whole window, Enter keeps it, Esc goes back", false),
     ("link", "Copy the GitHub link: this file and line, or this commit", false),
@@ -677,6 +683,7 @@ pub struct Workspace {
     api_panel: Entity<crate::api_panel::ApiPanel>,
     pr_panel: Entity<crate::pr_panel::PrPanel>,
     search: Entity<SearchPanel>,
+    usages: Entity<crate::usages_panel::UsagesPanel>,
     keys: Entity<KeysPanel>,
     settings: Settings,
     tabs: Vec<Tab>,
@@ -815,6 +822,7 @@ impl Workspace {
         let pr_panel = cx.new(crate::pr_panel::PrPanel::new);
         let cmd = cx.new(|cx| Editor::new(EditorMode::SingleLine, cx));
         let search = cx.new(|cx| SearchPanel::new(repo.clone(), window, cx));
+        let usages = cx.new(crate::usages_panel::UsagesPanel::new);
         let keys = cx.new(|cx| KeysPanel::new(window, cx));
         let find = cx.new(|cx| crate::findbar::FindBar::new(window, cx));
         cx.subscribe_in(&find, window, |ws, _, ev: &crate::findbar::FindEvent, window, cx| match ev {
@@ -840,6 +848,8 @@ impl Workspace {
             cx.subscribe_in(&search, window, |ws, _, ev: &SearchEvent, window, cx| match ev {
                 SearchEvent::Replace(plan) => ws.apply_replace(plan, window, cx),
             }),
+            cx.subscribe_in(&usages, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
+            cx.subscribe_in(&usages, window, |ws, _, ev: &crate::usages_panel::UsagesEvent, window, cx| ws.usages_again(ev, window, cx)),
             cx.subscribe_in(&tree, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&git_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&git_panel.read(cx).refs.clone(), window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
@@ -868,6 +878,7 @@ impl Workspace {
             db_panel,
             api_panel,
             pr_panel,
+            usages,
             search,
             keys,
             tabs: Vec::new(),
@@ -1309,6 +1320,7 @@ impl Workspace {
                 cx.notify();
             }
             EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
+            EditorEvent::FindUsages(pos) => ws.find_usages(editor, *pos, window, cx),
             EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
             _ => {}
         });
@@ -3324,6 +3336,7 @@ impl Workspace {
                     }
                 }
                 EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
+                EditorEvent::FindUsages(pos) => ws.find_usages(editor, *pos, window, cx),
                 EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
                 EditorEvent::OpenDiff => ws.open_changes_of(editor, window, cx),
                 EditorEvent::Cancel if ws.shell.zen => ws.set_zen(false, window, cx),
@@ -3558,6 +3571,7 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
+            EditorEvent::FindUsages(pos) => ws.find_usages(editor, *pos, window, cx),
             EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
             EditorEvent::Cancel if ws.shell.zen => ws.set_zen(false, window, cx),
             _ => {}
@@ -4131,6 +4145,7 @@ impl Workspace {
             Side::Api => window.focus(&self.api_panel.read(cx).focus_target(cx), cx),
             Side::Prs => window.focus(&self.pr_panel.read(cx).focus_target(cx), cx),
             Side::Outline => window.focus(&self.focus, cx),
+            Side::Usages => window.focus(&self.usages.read(cx).focus.clone(), cx),
             Side::Search => {
                 let query = self.search.read(cx).query.clone();
                 query.update(cx, |q, cx| {
@@ -4479,7 +4494,7 @@ impl Workspace {
 
     /// Which of Files, Search and Outline the sidebar item opens: the one in use, else Files.
     fn code_side(&self) -> Side {
-        if matches!(self.side, Side::Files | Side::Search | Side::Outline) {
+        if matches!(self.side, Side::Files | Side::Search | Side::Outline | Side::Usages) {
             self.code_tab.set(self.side);
         }
         self.code_tab.get()
@@ -4521,7 +4536,9 @@ impl Workspace {
                     .border_color(theme::border())
                     .child(tab("side-tab-files", "Files", Side::Files, self, cx))
                     .child(tab("side-tab-search", "Search", Side::Search, self, cx))
-                    .child(tab("side-tab-outline", "Outline", Side::Outline, self, cx)),
+                    .child(tab("side-tab-outline", "Outline", Side::Outline, self, cx))
+                    // Only once something was looked for.
+                    .children(self.usages.read(cx).used().then(|| tab("side-tab-usages", "Usages", Side::Usages, self, cx))),
             )
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()
@@ -5475,7 +5492,7 @@ impl Workspace {
                     self.cmd.update(cx, |c, cx| c.set_text(&value, cx));
                 }
             }
-            EditorEvent::OpenCommit(_) | EditorEvent::Saved | EditorEvent::CompareConflict | EditorEvent::OpenMergeEditor | EditorEvent::OpenAt(_) | EditorEvent::Notice(_) | EditorEvent::OpenDiff => {}
+            EditorEvent::OpenCommit(_) | EditorEvent::Saved | EditorEvent::CompareConflict | EditorEvent::OpenMergeEditor | EditorEvent::OpenAt(_) | EditorEvent::FindUsages(_) | EditorEvent::Notice(_) | EditorEvent::OpenDiff => {}
         }
     }
 
@@ -6036,6 +6053,7 @@ impl Workspace {
                 self.set_minimap(on, cx);
             }
             "outline" => self.show_outline(window, cx),
+            "usages" => self.usages_at_cursor(window, cx),
             "compare-clipboard" => self.compare_clipboard(window, cx),
             "link" => match self.web_link(cx) {
                 Ok(url) => {
@@ -7361,7 +7379,14 @@ impl Workspace {
                     }))
                     .on_drop(cx.listener(move |ws, d: &ui::DraggedFile, w, cx| {
                         let zone = ws.drop_hint.filter(|(p, _)| *p == id).map(|(_, z)| z).unwrap_or(DropZone::Center);
-                        ws.drop_file(d.path.clone(), id, zone, w, cx);
+                        // (Folders have nothing to open in a split.)
+                        let files: Vec<PathBuf> = d.paths.iter().filter(|p| p.is_file()).cloned().collect();
+                        match &files[..] {
+                            [] => ws.drop_hint = None,
+                            [one] => ws.drop_file(one.clone(), id, zone, w, cx),
+                            _ => ws.drop_paths(files, id, zone, w, cx),
+                        }
+                        cx.notify();
                     }))
                     // A Source Control section dragged from the sidebar.
                     .on_drag_move(cx.listener(move |ws, ev: &DragMoveEvent<ui::DraggedGitPart>, _, cx| ws.update_drop_hint(id, ev.bounds, ev.event.position, cx)))
@@ -8228,6 +8253,7 @@ impl Render for Workspace {
                 let outline = self.render_outline(cx);
                 self.with_code_tabs(outline, cx)
             }
+            Side::Usages => self.with_code_tabs(self.usages.clone().into_any_element(), cx),
             Side::Prs => {
                 let root = self.git.read(cx).root.clone();
                 let pr = self.active.and_then(|i| match &self.tabs.get(i)?.kind {
@@ -11168,6 +11194,122 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         cx.run_until_parked();
         assert_eq!(names(cx), vec!["api", "web"]);
         std::fs::remove_dir_all(&other).ok();
+    }
+
+    #[gpui::test]
+    fn explorer_picks_several_with_cmd_and_shift(cx: &mut TestAppContext) {
+        let (ws, cx) = setup(cx);
+        let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+        std::fs::create_dir_all(root.join("lib/in")).unwrap();
+        for f in ["m1.ts", "m2.ts", "m3.ts", "m4.ts", "lib/x.ts"] {
+            std::fs::write(root.join(f), f).unwrap();
+        }
+        ws.update_in(cx, |ws, _, cx| {
+            ws.side = super::Side::Files;
+            ws.side_visible = true;
+            ws.tree.update(cx, |t, cx| t.invalidate(&std::collections::HashSet::from([root.clone()]), cx));
+            cx.notify();
+        });
+        let click = |cx: &mut gpui::VisualTestContext, sel: &'static str, keys: gpui::Modifiers, button: gpui::MouseButton| {
+            cx.run_until_parked();
+            let position = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel} is on screen")).center();
+            cx.simulate_event(gpui::MouseDownEvent { position, modifiers: keys, button, click_count: 1, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { position, modifiers: keys, button, click_count: 1 });
+            cx.run_until_parked();
+        };
+        let left = gpui::MouseButton::Left;
+        let (none, cmd, shift) = (gpui::Modifiers::none(), gpui::Modifiers::command(), gpui::Modifiers::shift());
+        let picks = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, cx| ws.tree.read(cx).picks().iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().to_string()).collect::<Vec<_>>());
+        let active = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone()));
+
+        // A range, either way from where it started; picking opens nothing.
+        click(cx, "tree-row-m2.ts", none, left);
+        click(cx, "tree-row-m4.ts", shift, left);
+        assert_eq!(picks(cx), ["m2.ts", "m3.ts", "m4.ts"]);
+        click(cx, "tree-row-m1.ts", shift, left);
+        assert_eq!(picks(cx), ["m1.ts", "m2.ts"], "the range turns around the first click");
+        assert_eq!(active(cx), Some(root.join("m2.ts")));
+        // ⌘ adds and takes out; ⇧ then goes from there; both keep the rest.
+        click(cx, "tree-row-m4.ts", cmd, left);
+        click(cx, "tree-row-m1.ts", cmd, left);
+        assert_eq!(picks(cx), ["m2.ts", "m4.ts"]);
+        // The keyboard: ⇧↑ grows it.
+        click(cx, "tree-row-m2.ts", none, left);
+        assert_eq!(picks(cx), ["m2.ts"], "a plain click picks one");
+        cx.simulate_keystrokes("shift-down shift-down shift-up");
+        assert_eq!(picks(cx), ["m2.ts", "m3.ts"]);
+        cx.simulate_keystrokes("down");
+        assert_eq!(picks(cx), ["m4.ts"]);
+        // The project's folder is never one of several.
+        click(cx, "tree-row-m1.ts", none, left);
+        cx.simulate_keystrokes("g");
+        click(cx, "tree-row-m2.ts", cmd, left);
+        assert_eq!(picks(cx), ["m2.ts"]);
+
+        // Right-click on one of them: a menu for all, and they stay picked; elsewhere, one.
+        click(cx, "tree-row-m4.ts", cmd, left);
+        click(cx, "tree-row-m2.ts", none, gpui::MouseButton::Right);
+        let labels = ws.read_with(cx, |ws, cx| ws.tree.read(cx).menu_labels(&root.join("m2.ts")));
+        assert!(labels.contains(&"Compare Selected") && labels.contains(&"Delete") && !labels.contains(&"Rename…"), "{labels:?}");
+        assert_eq!(picks(cx), ["m2.ts", "m4.ts"]);
+
+        // Copy and paste into a folder: both, picked there; then cut moves both back.
+        click(cx, "menu-Copy", none, left);
+        click(cx, "tree-row-lib", none, left);
+        cx.simulate_keystrokes("cmd-v");
+        assert!(root.join("lib/m2.ts").is_file() && root.join("lib/m4.ts").is_file() && root.join("m2.ts").is_file());
+        assert_eq!(picks(cx), ["lib/m2.ts", "lib/m4.ts"]);
+        cx.simulate_keystrokes("cmd-d");
+        assert_eq!(picks(cx), ["lib/m2 copy.ts", "lib/m4 copy.ts"]);
+        cx.simulate_keystrokes("cmd-x");
+        click(cx, "tree-row-m1.ts", none, left);
+        cx.simulate_keystrokes("cmd-v");
+        assert!(root.join("m2 copy.ts").is_file() && !root.join("lib/m2 copy.ts").exists());
+        assert_eq!(picks(cx), ["m2 copy.ts", "m4 copy.ts"]);
+
+        // Enter opens them all.
+        let open = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, _| ws.tabs.len());
+        let before = open(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(open(cx), before + 2);
+
+        // ⌘A takes everything shown, Esc goes back to one.
+        click(cx, "tree-row-m1.ts", none, left);
+        cx.simulate_keystrokes("cmd-a");
+        assert!(picks(cx).len() > 8 && picks(cx).contains(&"lib/x.ts".to_string()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(picks(cx).len(), 1);
+
+        // Dragged onto a folder: both move there once confirmed.
+        click(cx, "tree-row-m2 copy.ts", none, left);
+        click(cx, "tree-row-m4 copy.ts", cmd, left);
+        let (from, to) = (cx.debug_bounds("tree-row-m2 copy.ts").unwrap().center(), cx.debug_bounds("tree-row-in").unwrap().center());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + gpui::point(gpui::px(8.), gpui::px(0.)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        cx.run_until_parked();
+        assert_eq!(ws.read_with(cx, |ws, _| ws.ask.as_ref().map(|a| a.ask.title.clone())).as_deref(), Some("Move these 2 items into 'in'?"));
+        assert!(root.join("m2 copy.ts").is_file(), "not before the answer");
+        click(cx, "dialog-button-Move", none, left);
+        assert!(root.join("lib/in/m2 copy.ts").is_file() && root.join("lib/in/m4 copy.ts").is_file() && !root.join("m2 copy.ts").exists());
+        assert_eq!(picks(cx), ["lib/in/m2 copy.ts", "lib/in/m4 copy.ts"]);
+
+        // Delete asks once, naming them; what follows them is selected after.
+        click(cx, "tree-row-lib", none, left);
+        click(cx, "tree-row-m2.ts", cmd, left);
+        click(cx, "tree-row-m3.ts", cmd, left);
+        cx.simulate_keystrokes("cmd-backspace");
+        let (title, detail) = ws.read_with(cx, |ws, _| ws.ask.as_ref().map(|a| (a.ask.title.clone(), a.ask.detail.clone())).expect("it asks"));
+        assert_eq!(title, "Are you sure you want to delete these 3 items?");
+        assert!(detail.starts_with("lib/\nm2.ts\nm3.ts\n"), "{detail}");
+        ws.update(cx, |ws, cx| {
+            let gone = ["lib", "m2.ts", "m3.ts"].map(|f| root.join(f)).to_vec();
+            ws.tree.update(cx, |t, cx| t.remove(gone, |p| if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }.map_err(|e| e.to_string()), cx));
+        });
+        assert_eq!(picks(cx), ["m4.ts"]);
+        assert!(!root.join("lib").exists() && root.join("m1.ts").is_file());
     }
 
     #[gpui::test]

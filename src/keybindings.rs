@@ -195,10 +195,34 @@ fn config_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/oskl/keys"))
 }
 
+/// The shortcuts as they were before the last import, to go back to.
+fn before_import_path() -> Option<PathBuf> {
+    config_path().map(|p| p.with_file_name("keys.before-import"))
+}
+
 impl Config {
     pub fn load() -> Self {
+        Self::read(config_path())
+    }
+
+    /// Those kept by the last import, if they weren't gone back to yet.
+    pub fn before_import() -> Option<Self> {
+        before_import_path().filter(|p| p.is_file()).map(|p| Self::read(Some(p)))
+    }
+
+    pub fn keep_before_import(&self) {
+        self.write(before_import_path());
+    }
+
+    pub fn forget_before_import() {
+        if let Some(p) = before_import_path() {
+            std::fs::remove_file(p).ok();
+        }
+    }
+
+    fn read(path: Option<PathBuf>) -> Self {
         let mut cfg = Self::default();
-        let Some(text) = config_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return cfg };
+        let Some(text) = path.and_then(|p| std::fs::read_to_string(p).ok()) else { return cfg };
         let mut version = 1;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let Some((k, v)) = line.split_once(" = ") else { continue };
@@ -222,7 +246,11 @@ impl Config {
     }
 
     pub fn save(&self) {
-        let Some(p) = config_path() else { return };
+        self.write(config_path());
+    }
+
+    fn write(&self, path: Option<PathBuf>) {
+        let Some(p) = path else { return };
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).ok();
         }
@@ -528,10 +556,13 @@ mod tests {
 }
 
 #[cfg(test)]
+pub use defaults::load_all as load_all_for_tests;
+
+#[cfg(test)]
 mod defaults {
     use super::{Config, conflict, entries, normalize, reserved};
 
-    fn load_all() {
+    pub fn load_all() {
         crate::editor::bind_keys();
         crate::workspace::bind_keys();
         crate::list_keys::bind_keys();

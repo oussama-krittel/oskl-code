@@ -199,6 +199,10 @@
         "Go to definition"
       ],
       [
+        "⇧F12",
+        "Find usages"
+      ],
+      [
         "⌘K ⌘I",
         "Show hover"
       ],
@@ -658,6 +662,22 @@
       [
         "I  ·  ↑",
         "Up"
+      ],
+      [
+        "⇧↓",
+        "Extend down"
+      ],
+      [
+        "⇧↑",
+        "Extend up"
+      ],
+      [
+        "⌘A",
+        "Select all"
+      ],
+      [
+        "Esc",
+        "Select one"
       ],
       [
         "L  ·  →",
@@ -1204,12 +1224,16 @@
         "Copy selection / paste (bracketed paste)"
       ],
       [
+        "⌘A",
+        "Select everything: the history and the screen"
+      ],
+      [
         "⌘K",
         "Clear screen and scrollback"
       ],
       [
         "Drag  ·  double / triple click",
-        "Select text, word, line (⇧ forces selection in mouse apps)"
+        "Select text, word, line. In a program that takes the mouse (Claude Code, vim, htop) the drag is the program's; hold ⇧ to select here"
       ],
       [
         "⌘Click",

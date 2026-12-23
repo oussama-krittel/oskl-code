@@ -64,8 +64,9 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Terminal", "⌃`", "Jump to a terminal (opens one at the bottom); again jumps back"),
     ("Terminal", "⌘T", "New terminal in the focused pane"),
     ("Terminal", "⌘C  ·  ⌘V", "Copy selection / paste (bracketed paste)"),
+    ("Terminal", "⌘A", "Select everything: the history and the screen"),
     ("Terminal", "⌘K", "Clear screen and scrollback"),
-    ("Terminal", "Drag  ·  double / triple click", "Select text, word, line (⇧ forces selection in mouse apps)"),
+    ("Terminal", "Drag  ·  double / triple click", "Select text, word, line. In a program that takes the mouse (Claude Code, vim, htop) the drag is the program's; hold ⇧ to select here"),
     ("Terminal", "⌘Click", "Open a file:line or web address printed in the terminal (hold ⌘ to see what's clickable)"),
     ("Terminal", "⌘F", "Search the terminal's screen and history"),
     ("Terminal", "⌥ + key", "Acts as Meta (⌥B / ⌥F word jumps in the shell)"),
@@ -86,6 +87,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Editing", "#hex  ·  rgb()  ·  hsl()", "A colour swatch is drawn before colours in code"),
     ("Editing", ".env files", "Values show as dots except on the line with the cursor (safe for screen sharing)"),
     ("Editing", "⌘-click  ·  F12", "Go to definition: a name (local, imported, or found in the project) or an import path; hold ⌘ to see what's clickable"),
+    ("Editing", "⇧F12  ·  ⌘-click a definition", "Find usages: where it's used and imported, in the sidebar's Usages tab (JavaScript, TypeScript, Java, Rust, C, C++)"),
     ("Editing", "< >  ·  </", "HTML/JSX: > closes the tag, </ finishes the open one; suggestions for tags, props, types and import paths (↑↓, Enter/Tab, Esc)"),
     ("Editing", "⌘Enter  ·  ⌘⇧Enter", "New line below / above"),
     ("Editing", "Tab  ·  ⇧Tab  ·  ⌘]  ·  ⌘[", "Indent / outdent line or selection"),
@@ -171,6 +173,9 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("Commit view", "j  ·  k  ·  Enter", "Pick a file / open its diff"),
     ("Commit view", "y  ·  ⌘C", "Copy commit hash"),
     ("Explorer", "j  ·  k  ·  g  ·  G", "Move"),
+    ("Explorer", "⌘-click  ·  ⇧-click  ·  ⇧↑  ·  ⇧↓", "Pick several: add or remove one / a range. Delete, cut, copy, duplicate, open and drag act on all of them"),
+    ("Explorer", "⌘A  ·  Esc", "Pick everything shown / back to one"),
+    ("Explorer", "Drag onto a folder", "Move there (asks first); ⌥ copies"),
     ("Explorer", "h  ·  l  ·  ←  ·  →", "Collapse / expand"),
     ("Explorer", "Enter  ·  o  ·  Space", "Open (single click previews, double click keeps)"),
     ("Explorer", "a  ·  ⇧A", "New file / folder (on the command line)"),
@@ -244,6 +249,11 @@ pub struct KeysPanel {
     cfg: kb::Config,
     recording: Option<Rec>,
     message: Option<(String, bool)>,
+    /// A file being imported: its name and what it would change, shown before anything does.
+    import: Option<(String, crate::keys_file::Plan)>,
+    /// An import can still be undone.
+    can_undo: bool,
+    _file_task: Option<Task<()>>,
     scroll: ScrollHandle,
     _sub: Subscription,
 }
@@ -267,6 +277,9 @@ impl KeysPanel {
             cfg: kb::Config::load(),
             recording: None,
             message: None,
+            import: None,
+            can_undo: kb::Config::before_import().is_some(),
+            _file_task: None,
             scroll: ScrollHandle::new(),
             _sub: sub,
         }
@@ -383,6 +396,130 @@ impl KeysPanel {
         self.cfg = next;
         let arrow = ["←", "↓", "↑", "→"][i];
         self.commit(cx, format!("{arrow} is now \"{letter}\""));
+    }
+
+    /// Saves every shortcut as a file, where the user says.
+    fn export(&mut self, cx: &mut Context<Self>) {
+        let text = crate::keys_file::export(&self.cfg, &self.entries);
+        let dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Desktop")).unwrap_or_default();
+        let ask = cx.prompt_for_new_path(&dir, Some("oskl-shortcuts.json"));
+        self._file_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = ask.await else { return };
+            let done = std::fs::write(&path, text);
+            this.update(cx, |p, cx| {
+                p.message = Some(match done {
+                    Ok(()) => (format!("Saved {}. Edit its \"keys\", or give it to an AI, then Import it.", ui::file_name(&path.to_string_lossy())), false),
+                    Err(e) => (format!("Couldn't save it: {e}"), true),
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn pick_import(&mut self, cx: &mut Context<Self>) {
+        let ask = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Import".into()) });
+        self._file_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = ask.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let text = std::fs::read_to_string(&path);
+            this.update(cx, |p, cx| match text {
+                Ok(text) => p.review(ui::file_name(&path.to_string_lossy()).to_string(), &text, cx),
+                Err(e) => p.fail(format!("Couldn't read it: {e}"), cx),
+            })
+            .ok();
+        }));
+    }
+
+    /// What `text` (a file named `name`) would change, to look at first.
+    pub(crate) fn review(&mut self, name: String, text: &str, cx: &mut Context<Self>) {
+        self.recording = None;
+        self.message = None;
+        self.cfg = kb::Config::load();
+        match crate::keys_file::check(text, &self.cfg, &self.entries) {
+            Ok(plan) => self.import = Some((name, plan)),
+            Err(e) => self.message = Some((format!("{name}: {e}"), true)),
+        }
+        cx.notify();
+    }
+
+    fn apply_import(&mut self, cx: &mut Context<Self>) {
+        let Some((name, plan)) = self.import.take() else { return };
+        self.cfg.keep_before_import();
+        self.can_undo = true;
+        self.cfg = plan.next;
+        let n = plan.changes.len();
+        self.commit(cx, format!("{n} shortcut{} changed from {name}", if n == 1 { "" } else { "s" }));
+    }
+
+    fn undo_import(&mut self, cx: &mut Context<Self>) {
+        let Some(before) = kb::Config::before_import() else { return };
+        kb::Config::forget_before_import();
+        self.can_undo = false;
+        self.cfg = before;
+        self.commit(cx, "Your shortcuts are as they were before the import".into());
+    }
+
+    /// The import, instead of the list: each change, what's left alone and why, Apply or Cancel.
+    fn render_import(&self, name: &str, plan: &crate::keys_file::Plan, cx: &mut Context<Self>) -> AnyElement {
+        let keys = |k: &[String]| if k.is_empty() { "none".to_string() } else { k.iter().map(|k| kb::label(k)).collect::<Vec<_>>().join("  ·  ") };
+        let n = plan.changes.len();
+        let heading = |text: String| div().px(px(12.)).pt(px(10.)).pb(px(4.)).text_size(px(10.)).font_weight(FontWeight::BOLD).text_color(theme::fg_muted()).child(text);
+        div()
+            .debug_selector(|| "keys-import".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div().flex_none().px(px(12.)).pb(px(8.)).flex().flex_col().gap(px(8.)).child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(match n {
+                    0 => format!("{name} changes nothing"),
+                    1 => format!("{name} changes 1 shortcut"),
+                    n => format!("{name} changes {n} shortcuts"),
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .when(n > 0, |d| d.child(ui::button("keys-import-apply", "Apply", None, ui::Btn::Primary).debug_selector(|| "keys-import-apply".into()).on_click(cx.listener(|p, _, _, cx| p.apply_import(cx)))))
+                        .child(ui::button("keys-import-cancel", if n > 0 { "Cancel" } else { "Close" }, None, ui::Btn::Secondary).debug_selector(|| "keys-import-cancel".into()).on_click(cx.listener(|p, _, _, cx| {
+                            p.import = None;
+                            cx.notify();
+                        }))),
+                ),
+            )
+            .child(
+                div()
+                    .id("keys-import-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(!plan.problems.is_empty(), |d| {
+                        d.child(heading(format!("LEFT AS THEY ARE ({})", plan.problems.len()))).children(plan.problems.iter().map(|p| div().px(px(12.)).py(px(3.)).text_color(theme::danger()).child(p.clone())))
+                    })
+                    .when(n > 0, |d| {
+                        d.child(heading("CHANGES".into())).children(plan.changes.iter().map(|c| {
+                            div()
+                                .px(px(12.))
+                                .py(px(4.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(div().text_color(theme::fg()).child(c.desc.clone()))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(6.))
+                                        .font_family(theme::MONO_FONT)
+                                        .child(div().text_color(theme::fg_muted()).child(keys(&c.from)))
+                                        .child(div().text_color(theme::fg_muted()).child("→"))
+                                        .child(div().text_color(theme::frame_focused()).child(keys(&c.to))),
+                                )
+                        }))
+                    }),
+            )
+            .into_any_element()
     }
 
     fn chip(&self, id: SharedString, text: String, active: bool) -> Stateful<Div> {
@@ -558,6 +695,22 @@ impl Render for KeysPanel {
                     .h(px(35.))
                     .px(px(12.))
                     .child(div().flex_1().text_size(px(10.5)).child("SHORTCUTS"))
+                    .children([
+                        ("keys-export", "Export…", "Save every shortcut as a JSON file, to edit or to give to an AI"),
+                        ("keys-import-pick", "Import…", "Read a shortcuts file: it shows what will change first"),
+                    ].map(|(id, label, tip)| {
+                        div()
+                            .id(id)
+                            .debug_selector(move || id.to_string())
+                            .px(px(6.))
+                            .rounded(px(3.))
+                            .text_color(theme::fg_muted())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::hover()).text_color(theme::fg_bright()))
+                            .tooltip(ui::tooltip(tip))
+                            .on_click(cx.listener(move |p, _, _, cx| if id == "keys-export" { p.export(cx) } else { p.pick_import(cx) }))
+                            .child(label)
+                    }))
                     .when(custom_count > 0, |d| {
                         d.child(
                             div()
@@ -575,21 +728,41 @@ impl Render for KeysPanel {
                         )
                     }),
             )
-            .child(
-                div().flex_none().px(px(12.)).pb(px(8.)).child(
-                    div()
-                        .h(px(26.))
-                        .px(px(4.))
-                        .bg(theme::bg_input())
-                        .border_1()
-                        .border_color(if focused { theme::focus_border() } else { theme::border_input() })
-                        .child(self.filter.clone()),
-                ),
-            )
-            .child(dirs)
             .when_some(self.message.clone(), |d, (msg, err)| {
                 d.child(div().flex_none().mx(px(12.)).mb(px(6.)).px(px(8.)).py(px(5.)).rounded(px(4.)).bg(if err { theme::git_deleted().opacity(0.15) } else { theme::frame_focused().opacity(0.12) }).text_color(if err { theme::git_deleted() } else { theme::fg() }).child(msg))
             })
-            .child(div().id("keys-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(list))
+            .when(self.can_undo && self.import.is_none(), |d| {
+                d.child(
+                    div()
+                        .id("keys-import-undo")
+                        .debug_selector(|| "keys-import-undo".into())
+                        .flex_none()
+                        .mx(px(12.))
+                        .mb(px(6.))
+                        .text_color(theme::accent())
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .tooltip(ui::tooltip("Back to the shortcuts you had before importing"))
+                        .on_click(cx.listener(|p, _, _, cx| p.undo_import(cx)))
+                        .child("Undo the import"),
+                )
+            })
+            .map(|d| match &self.import {
+                Some((name, plan)) => d.child(self.render_import(name, plan, cx)),
+                None => d
+                    .child(
+                        div().flex_none().px(px(12.)).pb(px(8.)).child(
+                            div()
+                                .h(px(26.))
+                                .px(px(4.))
+                                .bg(theme::bg_input())
+                                .border_1()
+                                .border_color(if focused { theme::focus_border() } else { theme::border_input() })
+                                .child(self.filter.clone()),
+                        ),
+                    )
+                    .child(dirs)
+                    .child(div().id("keys-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(list)),
+            })
     }
 }

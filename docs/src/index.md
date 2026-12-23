@@ -46,7 +46,7 @@ Once installed, the app tells you when a new version is out and installs it when
 |---|---|
 | [Layout and spaces](layout.html) | Where the views go, spaces, pinning, themes, zoom, zen |
 | [Files and search](files.html) | The explorer, finding files and symbols, search and replace, previews |
-| [Editing](editing.html) | Keys, cursors, go to definition, formatting, Markdown |
+| [Editing](editing.html) | Keys, cursors, go to definition, find usages, formatting, Markdown |
 | [Splits and terminals](terminal.html) | Tiling files and terminals, the terminal itself |
 | [Source Control](source-control.html) | Changes, commits, several repositories, conflicts |
 | [Git history](history.html) | The graph, the Git tab, branches, rebase, bisect, undo |

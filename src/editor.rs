@@ -62,7 +62,7 @@ actions!(
         SelectAll, SelectLine, Copy, Cut, Paste, Undo, Redo,
         MoveLineUp, MoveLineDown, DuplicateLineDown, DuplicateLineUp, DeleteLine, ToggleComment,
         Escape, Submit, ShowCharacterPalette, ScrollLineUp, ScrollLineDown, SelectNextOccurrence,
-        SelectAllOccurrences, GoToDefinition, Fold, Unfold, FoldAll, UnfoldAll, NextConflict, PrevConflict, ShowHover,
+        SelectAllOccurrences, GoToDefinition, FindUsages, Fold, Unfold, FoldAll, UnfoldAll, NextConflict, PrevConflict, ShowHover,
     ]
 );
 
@@ -140,6 +140,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("cmd-l", SelectLine, c),
         crate::keybindings::kb("cmd-d", SelectNextOccurrence, c),
         crate::keybindings::kb("f12", GoToDefinition, c),
+        crate::keybindings::kb("shift-f12", FindUsages, c),
         crate::keybindings::kb("cmd-k cmd-i", ShowHover, c),
         crate::keybindings::kb("cmd-shift-l", SelectAllOccurrences, c),
         crate::keybindings::kb("alt-cmd-[", Fold, c),
@@ -219,6 +220,8 @@ pub enum EditorEvent {
     OpenMergeEditor,
     /// Go to definition landed in another file.
     OpenAt(crate::definition::Target),
+    /// Find the usages of the name at this place (in characters).
+    FindUsages(usize),
     /// A short message for the status bar.
     Notice(String),
     /// "Open diff" on the change peek: this file's changes in the editable diff.
@@ -1349,6 +1352,7 @@ impl Editor {
             _ => {
                 let ok = match crate::definition::find(&self.buf, range.start, self.path.as_deref(), self.root.as_deref()) {
                     Found::At(_) => true,
+                    _ if self.path.as_deref().is_some_and(|p| crate::usages::declared_at(&self.buf, range.start, p)) => true,
                     Found::Nothing => false,
                     Found::Search(name) => match self.cached_definition(&name) {
                         Some(t) => t.is_some(),
@@ -1455,6 +1459,10 @@ impl Editor {
         if self.md_wiki_go(pos, cx) {
             return;
         }
+        // Already there: where it's used, then.
+        if self.path.as_deref().is_some_and(|p| crate::usages::declared_at(&self.buf, pos, p)) {
+            return cx.emit(EditorEvent::FindUsages(pos));
+        }
         match crate::definition::find(&self.buf, pos, self.path.as_deref(), self.root.as_deref()) {
             Found::At(t) => self.land(t, cx),
             Found::Nothing => {}
@@ -1464,6 +1472,11 @@ impl Editor {
                 None => self.search_definition(name, Then::Go, cx),
             },
         }
+    }
+
+    fn find_usages_action(&mut self, _: &FindUsages, _: &mut Window, cx: &mut Context<Self>) {
+        self.completion = None;
+        cx.emit(EditorEvent::FindUsages(self.buf.sel.head));
     }
 
     // ------------------------------------------------------------ completion
@@ -4277,6 +4290,7 @@ impl Render for Editor {
             .cursor(if self.link.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_action(cx.listener(Self::go_to_definition_action))
+            .on_action(cx.listener(Self::find_usages_action))
             .on_action(cx.listener(Self::show_hover))
             .on_action(cx.listener(Self::move_part_left))
             .on_action(cx.listener(Self::move_part_right))

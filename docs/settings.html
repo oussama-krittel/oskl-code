@@ -25,6 +25,11 @@
 <p>They're kept in <code>~/.config/oskl/settings</code> as plain <code>key = value</code> lines: <code>sidebar</code>, <code>nav</code>, <code>spaces</code>, <code>theme</code>, <code>ui_zoom</code>, <code>font_size</code>, <code>autosave</code>, <code>formatonsave</code>, <code>blame</code>, <code>wrap</code>, <code>minimap</code>, <code>stickyscroll</code>, <code>mdopen</code>, <code>updates</code>. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.</p>
 <h2 id="shortcuts"><a class="anchor" href="#shortcuts">#</a>Shortcuts</h2>
 <p><strong>Settings › Shortcuts</strong> (⌘K ⌘S) lists every shortcut, searchable. Click one to change it; pause after ⌘K to see what can follow. The <a href="shortcuts.html">shortcuts page</a> has the full list.</p>
+<h3 id="shortcuts-as-a-file"><a class="anchor" href="#shortcuts-as-a-file">#</a>Shortcuts as a file</h3>
+<p><strong>Export…</strong> saves every command with its keys, what it does and where it works as a JSON file. Edit it by hand, or give it to an AI assistant and ask for the keys you want: the file explains its own format and lists the keys macOS keeps for itself.</p>
+<p><strong>Import…</strong> reads the file back and shows what would change before anything does: each command with its old and new keys, and what can't be used and why (a key that's already taken, a name it doesn't know). Only the commands in the file change, so a short file with three of them is fine:</p>
+<pre><code>{ &quot;shortcuts&quot;: [{ &quot;command&quot;: &quot;editor::FindUsages&quot;, &quot;keys&quot;: &quot;cmd-shift-u&quot; }] }</code></pre>
+<p>After an import, <strong>Undo import</strong> puts the shortcuts from before it back.</p>
 <h2 id="the-command-line"><a class="anchor" href="#the-command-line">#</a>The command line</h2>
 <p>⌘⇧P or ⌘;. Type a command; Tab completes paths and branches.</p>
 <table><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>

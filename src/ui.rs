@@ -258,8 +258,9 @@ pub struct DraggedRepo {
     pub label: String,
 }
 
+/// Files and folders dragged from the explorer.
 pub struct DraggedFile {
-    pub path: std::path::PathBuf,
+    pub paths: Vec<std::path::PathBuf>,
     pub label: String,
 }
 

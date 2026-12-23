@@ -48,7 +48,20 @@ pub fn of(path: &Path, text: &str) -> Vec<Symbol> {
         _ => {}
     }
     let Some(lang) = highlight::detect(path) else { return Vec::new() };
-    let language: tree_sitter::Language = match lang {
+    let Some(language) = grammar(lang) else { return Vec::new() };
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&language).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(text, None) else { return Vec::new() };
+    let mut out = Vec::new();
+    walk(tree.root_node(), text, lang, None, 0, &mut out);
+    out
+}
+
+/// The parser's grammar for a language (code, not data).
+pub(crate) fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
+    Some(match lang {
         Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
         Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
@@ -59,16 +72,8 @@ pub fn of(path: &Path, text: &str) -> Vec<Symbol> {
         Lang::C => tree_sitter_c::LANGUAGE.into(),
         Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
         Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
-        _ => return Vec::new(),
-    };
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&language).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(text, None) else { return Vec::new() };
-    let mut out = Vec::new();
-    walk(tree.root_node(), text, lang, None, 0, &mut out);
-    out
+        _ => return None,
+    })
 }
 
 fn walk(node: Node, src: &str, lang: Lang, container: Option<&'static str>, depth: usize, out: &mut Vec<Symbol>) {

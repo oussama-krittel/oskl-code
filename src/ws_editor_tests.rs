@@ -576,3 +576,126 @@ fn a_sqlite_file_opens_as_its_database_not_as_text(cx: &mut TestAppContext) {
     ws.update_in(cx, |ws, w, cx| ws.open_file(root.join("notes.db"), None, false, w, cx));
     assert_eq!(state(cx).1, 1);
 }
+
+#[gpui::test]
+fn usages_fill_their_tab_stay_and_open_what_is_picked(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |dir| {
+        std::fs::write(dir.join("money.ts"), "export function format(n: number) {\n  return n;\n}\n").unwrap();
+        std::fs::write(dir.join("shop.ts"), "import { format } from './money';\n\nformat(1);\nany.format(2);\n").unwrap();
+    });
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("side-tab-usages").is_none(), "no tab until something is looked for");
+    let ed = open(&ws, "money.ts", cx);
+    let wait = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| ws.usages.read(cx).shown())
+    };
+    // F12 on the definition itself: there's nowhere to go, so it's where it's used.
+    ed.update_in(cx, |e, w, cx| {
+        w.focus(&e.focus_target(cx), cx);
+        e.go_to(0, 18, cx);
+    });
+    cx.simulate_keystrokes("f12");
+    let (summary, rows) = wait(cx);
+    assert_eq!(summary, "1 use, 1 import in 1 file");
+    assert_eq!(rows, ["Used", "shop.ts", "3: format(1);", "Imported or declared", "shop.ts", "1: import { format } from './money';"]);
+    assert!(ws.read_with(cx, |ws, _| ws.side == Side::Usages && ws.side_visible));
+    assert!(cx.debug_bounds("side-tab-usages").is_some());
+    // Down to the first use, Enter opens it with the name selected; the list stays.
+    cx.simulate_keystrokes("down down down enter");
+    cx.run_until_parked();
+    let at = ws.read_with(cx, |ws, cx| {
+        let e = ws.active_editor().unwrap();
+        let e = e.read(cx);
+        (e.path.clone().unwrap().file_name().unwrap().to_string_lossy().to_string(), e.cursor_rc().0)
+    });
+    assert_eq!(at, ("shop.ts".to_string(), 2));
+    assert_eq!(wait(cx).1.len(), 6);
+    // Lines typed and not saved count when it's asked again, here from a use with ⇧F12.
+    let shop = ws.read_with(cx, |ws, _| ws.active_editor()).unwrap();
+    shop.update_in(cx, |e, w, cx| {
+        e.go_to(4, 0, cx);
+        w.focus(&e.focus_target(cx), cx);
+    });
+    cx.simulate_input("format(3);");
+    shop.update(cx, |e, cx| e.go_to(2, 1, cx));
+    cx.simulate_keystrokes("shift-f12");
+    let (summary, rows) = wait(cx);
+    assert!(rows.contains(&"5: format(3);".to_string()), "{summary} {rows:?}");
+    // Folding a file, and Refresh keeping it so.
+    let file = cx.debug_bounds("usage-1").unwrap().center();
+    cx.simulate_click(file, gpui::Modifiers::none());
+    assert_eq!(wait(cx).1.len(), 5);
+    let refresh = cx.debug_bounds("usages-refresh").unwrap().center();
+    cx.simulate_click(refresh, gpui::Modifiers::none());
+    let (summary, rows) = wait(cx);
+    assert_eq!((summary.as_str(), rows.len()), ("2 uses, 1 import in 1 file", 5));
+    // The command does the same.
+    ws.update_in(cx, |ws, w, cx| ws.run_command("usages", w, cx));
+    assert_eq!(wait(cx).1.len(), 5);
+}
+
+/// A terminal in front with a real shell, and a wait for something on its screen.
+fn terminal_showing(ws: &gpui::Entity<Workspace>, cx: &mut VisualTestContext) -> gpui::Entity<crate::terminal::TerminalView> {
+    cx.simulate_keystrokes("cmd-t");
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, _| match ws.active.map(|a| &ws.tabs[a].kind) {
+        Some(TabKind::Terminal(t)) => t.clone(),
+        _ => panic!("a terminal in front"),
+    })
+}
+
+fn shown_within(term: &gpui::Entity<crate::terminal::TerminalView>, what: &str, cx: &mut VisualTestContext) -> bool {
+    for _ in 0..100 {
+        if term.read_with(cx, |t, _| t.screen_text().contains(what)) {
+            cx.update(|w, _| w.refresh());
+            cx.run_until_parked();
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+#[gpui::test]
+fn cmd_a_selects_the_whole_terminal(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    let term = terminal_showing(&ws, cx);
+    // More than a screen: the history counts.
+    term.read_with(cx, |t, _| t.run("for i in $(seq 1 200); do echo line-$i-; done; echo the-$((1+1))nd-end"));
+    assert!(shown_within(&term, "the-2nd-end", cx));
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    let text = cx.read_from_clipboard().and_then(|c| c.text()).expect("copied");
+    assert!(text.contains("line-1-") && text.contains("line-200-") && text.contains("the-2nd-end"), "{} characters", text.len());
+    assert!(!text.ends_with("\n\n"), "without the empty lines under it");
+}
+
+#[gpui::test]
+fn a_drag_goes_to_a_program_that_asks_for_every_movement(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, |_| {});
+    let term = terminal_showing(&ws, cx);
+    // As Claude Code asks: clicks, drags, then all movement (which the engine keeps alone). What it
+    // is sent shows on the screen, echoed.
+    term.read_with(cx, |t, _| t.run("clear; printf '\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006hrea''dy'; cat -v"));
+    assert!(shown_within(&term, "ready", cx));
+    let (a, b) = term.read_with(cx, |t, _| (t.cell_center(4, 3), t.cell_center(9, 5)));
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_down(a, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(b, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_up(b, gpui::MouseButton::Left, none);
+    assert!(shown_within(&term, "[<0;5;4M", cx), "pressed: {}", term.read_with(cx, |t, _| t.screen_text()));
+    assert!(shown_within(&term, "[<32;10;6M", cx), "dragged: {}", term.read_with(cx, |t, _| t.screen_text()));
+    assert!(shown_within(&term, "[<0;10;6m", cx), "let go");
+    // With ⇧ the text is selected here, and the program hears nothing of it.
+    let shift = gpui::Modifiers::shift();
+    let (a, b) = term.read_with(cx, |t, _| (t.cell_center(0, 0), t.cell_center(4, 0)));
+    cx.simulate_mouse_down(a, gpui::MouseButton::Left, shift);
+    cx.simulate_mouse_move(b, gpui::MouseButton::Left, shift);
+    cx.simulate_mouse_up(b, gpui::MouseButton::Left, shift);
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("ready"));
+    assert!(!term.read_with(cx, |t, _| t.screen_text().contains("[<0;1;1M")));
+}

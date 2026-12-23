@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Editing · OSKL Code docs</title>
-<meta name="description" content="Keys, cursors, go to definition, formatting on save, and Markdown.">
+<meta name="description" content="Keys, cursors, go to definition, find usages, formatting on save, and Markdown.">
 <link rel="icon" href="img/icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -32,6 +32,14 @@
 </ul>
 <h2 id="go-to-definition"><a class="anchor" href="#go-to-definition">#</a>Go to definition</h2>
 <p>⌘-click or F12 on a name, an import or an import path. ⌃- goes back, ⌃⇧- forward (or the arrows in the split's header). Hold ⌘ to see what's clickable. Works for JavaScript, TypeScript and JSX, Rust, C and C++, and links between Markdown files.</p>
+<h2 id="find-usages"><a class="anchor" href="#find-usages">#</a>Find usages</h2>
+<p>⇧F12 on a name, or ⌘-click (or F12) on the definition itself, lists where it's used in a <strong>Usages</strong> tab beside Outline. The list stays while you go through it: ↑ ↓ and Enter, or a click, open a line, ← and → fold, and the arrow at the top looks again.</p>
+<ul>
+<li><strong>Used:</strong> the places in the code that lead to this definition, by file. A comment, a string, or another function of the same name isn't one. Imports under another name (<code>import { format as money }</code>) are followed.</li>
+<li><strong>Imported or declared:</strong> its imports and re-exports, and in C and C++ its declaration in a header.</li>
+<li><strong>Possible matches:</strong> the same method or field name on a value whose type can't be read from the code, as in <code>item.save()</code>.</li>
+</ul>
+<p>Works for JavaScript, TypeScript, Java, Rust, C and C++, with no language server. It looks only when you ask, in the project and the folders added to it, and leaves out <code>node_modules</code> and build folders. Lines you haven't saved count.</p>
 <h2 id="web-code"><a class="anchor" href="#web-code">#</a>Web code</h2>
 <ul>
 <li><strong>HTML, JSX, React Native:</strong> <code>&gt;</code> closes the tag, <code>&lt;/</code> finishes it, and renaming a tag renames its closing tag. Suggestions for tags, props, types and import paths, with <code>tsconfig</code> path aliases.</li>
@@ -63,7 +71,7 @@
 <p>⌘N opens a new untitled file; <code>:type</code> sets its language, ⌘S asks where to save it. Untitled files are kept with the project until you save or close them.</p>
 <footer>Docs for OSKL Code 1.0.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/editing.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
 </main>
-<aside class="toc"><p>On this page</p><ul><li><a href="#keys">Keys</a></li><li><a href="#cursors-and-selections">Cursors and selections</a></li><li><a href="#go-to-definition">Go to definition</a></li><li><a href="#web-code">Web code</a></li><li><a href="#formatting-and-saving">Formatting and saving</a></li><li><a href="#sticky-scroll-and-folding">Sticky scroll and folding</a></li><li><a href="#markdown">Markdown</a></li><li><a href="#new-files">New files</a></li></ul></aside>
+<aside class="toc"><p>On this page</p><ul><li><a href="#keys">Keys</a></li><li><a href="#cursors-and-selections">Cursors and selections</a></li><li><a href="#go-to-definition">Go to definition</a></li><li><a href="#find-usages">Find usages</a></li><li><a href="#web-code">Web code</a></li><li><a href="#formatting-and-saving">Formatting and saving</a></li><li><a href="#sticky-scroll-and-folding">Sticky scroll and folding</a></li><li><a href="#markdown">Markdown</a></li><li><a href="#new-files">New files</a></li></ul></aside>
 </div>
 <script src="search.js"></script>
 </body>

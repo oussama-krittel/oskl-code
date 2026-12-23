@@ -1,6 +1,6 @@
 title: Editing
 order: 4
-summary: Keys, cursors, go to definition, formatting on save, and Markdown.
+summary: Keys, cursors, go to definition, find usages, formatting on save, and Markdown.
 
 # Editing
 
@@ -19,6 +19,16 @@ VS Code's keys: ⌘D adds the next match, ⌥↑ and ⌥↓ move lines, ⌘/ com
 ## Go to definition
 
 ⌘-click or F12 on a name, an import or an import path. ⌃- goes back, ⌃⇧- forward (or the arrows in the split's header). Hold ⌘ to see what's clickable. Works for JavaScript, TypeScript and JSX, Rust, C and C++, and links between Markdown files.
+
+## Find usages
+
+⇧F12 on a name, or ⌘-click (or F12) on the definition itself, lists where it's used in a **Usages** tab beside Outline. The list stays while you go through it: ↑ ↓ and Enter, or a click, open a line, ← and → fold, and the arrow at the top looks again.
+
+- **Used:** the places in the code that lead to this definition, by file. A comment, a string, or another function of the same name isn't one. Imports under another name (`import { format as money }`) are followed.
+- **Imported or declared:** its imports and re-exports, and in C and C++ its declaration in a header.
+- **Possible matches:** the same method or field name on a value whose type can't be read from the code, as in `item.save()`.
+
+Works for JavaScript, TypeScript, Java, Rust, C and C++, with no language server. It looks only when you ask, in the project and the folders added to it, and leaves out `node_modules` and build folders. Lines you haven't saved count.
 
 ## Web code
 

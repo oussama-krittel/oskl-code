@@ -9,6 +9,8 @@ summary: The explorer, finding files and symbols, search and replace, and previe
 ⇧⌘E. It works like VS Code's:
 
 - A single click previews a file and keeps the keyboard in the explorer; a double click or Enter opens it to edit.
+- ⌘-click adds a file or folder to the selection or takes it out, ⇧-click (or ⇧↑ and ⇧↓) selects a range, ⌘A selects everything shown and Esc goes back to one. Delete, cut, copy, paste, duplicate, open, copy path and dragging then act on all of them, and right-click has a menu for them (two files: **Compare Selected**).
+- Drag files and folders onto a folder to move them there, after asking; hold ⌥ to copy. Dragged into a split, files open there.
 - Right-click for New File, New Folder, Rename (F2), Delete (⌘⌫, to the Trash after asking), Cut, Copy, Paste, Duplicate, Copy Path, Reveal in Finder and Open in Terminal.
 - Files are coloured by their Git status; ignored files are dimmed.
 - **Add Folder to Workspace** (right-click, or `:add-folder`) adds another root folder, remembered with the project.

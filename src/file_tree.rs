@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 actions!(
     file_tree,
     [
-        Down, Up, Expand, Collapse, Open, Top, Bottom, NewFile, NewFolder, Rename, CollapseAll, Delete, CopyFile, CutFile, PasteFile,
+        Down, Up, ExtendDown, ExtendUp, SelectAll, SelectOne, Expand, Collapse, Open, Top, Bottom, NewFile, NewFolder, Rename, CollapseAll, Delete, CopyFile, CutFile, PasteFile,
         Duplicate, CopyPath, CopyRelativePath, RevealInFinder, OpenInDefaultApp,
     ]
 );
@@ -30,6 +30,10 @@ pub fn bind_keys() {
         crate::keybindings::kb("down", Down, c),
         crate::keybindings::kb("{up}", Up, c),
         crate::keybindings::kb("up", Up, c),
+        crate::keybindings::kb("shift-down", ExtendDown, c),
+        crate::keybindings::kb("shift-up", ExtendUp, c),
+        crate::keybindings::kb("cmd-a", SelectAll, c),
+        crate::keybindings::kb("escape", SelectOne, c),
         crate::keybindings::kb("{right}", Expand, c),
         crate::keybindings::kb("right", Expand, c),
         crate::keybindings::kb("{left}", Collapse, c),
@@ -103,6 +107,11 @@ pub struct FileTree {
     children: HashMap<PathBuf, Vec<Entry>>,
     rows: Vec<Row>,
     selected: Option<PathBuf>,
+    /// Several picked (⌘-click, ⇧-click): all of them, `selected` among them. It counts only
+    /// while `selected` is one of them, so whatever selects another entry ends it.
+    marked: HashSet<PathBuf>,
+    /// Where a ⇧-click's range starts.
+    anchor: Option<PathBuf>,
     scroll: UniformListScrollHandle,
     editing: Option<Inline>,
     /// Files copied (false) or cut (true) for the next paste.
@@ -131,6 +140,8 @@ impl FileTree {
             children: HashMap::new(),
             rows: Vec::new(),
             selected: None,
+            marked: HashSet::new(),
+            anchor: None,
             scroll: UniformListScrollHandle::new(),
             editing: None,
             clip: None,
@@ -273,7 +284,7 @@ impl FileTree {
             self.expanded.insert(dir.to_path_buf());
             p = dir.parent();
         }
-        self.selected = Some(path.to_path_buf());
+        self.pick_only(path.to_path_buf());
         self.rebuild();
         if let Some(ix) = self.rows.iter().position(|r| r.entry.path == path) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
@@ -286,9 +297,102 @@ impl FileTree {
         self.rows.iter().position(|r| &r.entry.path == sel)
     }
 
+    /// Whether several are picked, not just the selected one.
+    fn many(&self) -> bool {
+        self.marked.len() > 1 && self.selected.as_ref().is_some_and(|s| self.marked.contains(s))
+    }
+
+    fn is_picked(&self, p: &Path) -> bool {
+        self.selected.as_deref() == Some(p) || self.many() && self.marked.contains(p)
+    }
+
+    /// Everything picked that's on screen, in the tree's order.
+    pub(crate) fn picks(&self) -> Vec<PathBuf> {
+        if !self.many() {
+            return self.selected.iter().cloned().collect();
+        }
+        self.rows.iter().filter(|r| !r.pending && self.marked.contains(&r.entry.path)).map(|r| r.entry.path.clone()).collect()
+    }
+
+    fn pick_only(&mut self, path: PathBuf) {
+        self.marked.clear();
+        self.anchor = Some(path.clone());
+        self.selected = Some(path);
+    }
+
+    /// ⌘-click: adds one to what's picked, or takes it out. (The project's folders aren't files
+    /// to act on: they're picked alone.)
+    fn toggle_pick(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.rows.get(ix).filter(|r| !r.pending).map(|r| r.entry.path.clone()) else { return };
+        if self.is_root(&path) {
+            self.pick_only(path);
+            return cx.notify();
+        }
+        let mut picks = self.picks();
+        picks.retain(|p| !self.is_root(p));
+        if picks.contains(&path) {
+            picks.retain(|p| *p != path);
+            self.selected = picks.last().cloned();
+            self.anchor = self.selected.clone();
+        } else {
+            picks.push(path.clone());
+            self.selected = Some(path.clone());
+            self.anchor = Some(path);
+        }
+        self.marked = picks.into_iter().collect();
+        cx.notify();
+    }
+
+    /// ⇧-click, ⇧↑, ⇧↓: everything from where the selection started to `ix` (with ⌘ too, on top
+    /// of what's picked).
+    fn pick_to(&mut self, ix: usize, keep: bool, cx: &mut Context<Self>) {
+        let Some(path) = self.rows.get(ix).filter(|r| !r.pending).map(|r| r.entry.path.clone()) else { return };
+        let anchor = self.anchor.clone().filter(|a| self.is_picked(a)).or_else(|| self.selected.clone()).unwrap_or_else(|| path.clone());
+        let from = self.rows.iter().position(|r| r.entry.path == anchor).unwrap_or(ix);
+        let mut marked = if keep { self.picks().into_iter().collect() } else { HashSet::new() };
+        marked.extend(self.rows[from.min(ix)..=from.max(ix)].iter().filter(|r| !r.pending).map(|r| r.entry.path.clone()));
+        marked.retain(|p| !self.is_root(p) || *p == path);
+        self.marked = marked;
+        self.anchor = self.rows.get(from).map(|r| r.entry.path.clone());
+        // (Started on the project's folder, which isn't part of it.)
+        if self.anchor.as_ref().is_some_and(|a| self.is_root(a)) {
+            self.anchor = Some(path.clone());
+        }
+        self.selected = Some(path);
+        cx.notify();
+    }
+
+    /// ⌘A: everything on screen in the tree.
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        let all: Vec<PathBuf> = self.rows.iter().filter(|r| !r.pending && !self.is_root(&r.entry.path)).map(|r| r.entry.path.clone()).collect();
+        if !self.selected.as_ref().is_some_and(|s| all.contains(s)) {
+            self.selected = all.first().cloned().or(self.selected.take());
+        }
+        self.marked = all.into_iter().collect();
+        cx.notify();
+    }
+
+    /// Esc: back to one, when several are picked.
+    fn select_one(&mut self, _: &SelectOne, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.many() {
+            return cx.propagate();
+        }
+        self.marked.clear();
+        cx.notify();
+    }
+
+    fn extend(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(at) = self.selected_ix() else { return };
+        let ix = (at as isize + by).clamp(0, self.rows.len() as isize - 1) as usize;
+        if self.rows[ix].depth > 0 {
+            self.pick_to(ix, false, cx);
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Top);
+        }
+    }
+
     fn select_ix(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get(ix) {
-            self.selected = Some(row.entry.path.clone());
+        if let Some(path) = self.rows.get(ix).map(|r| r.entry.path.clone()) {
+            self.pick_only(path);
             self.scroll.scroll_to_item(ix, ScrollStrategy::Top);
             cx.notify();
         }
@@ -299,7 +403,7 @@ impl FileTree {
         if row.pending {
             return;
         }
-        self.selected = Some(row.entry.path.clone());
+        self.pick_only(row.entry.path.clone());
         if row.entry.is_dir {
             if !self.expanded.remove(&row.entry.path) {
                 self.expanded.insert(row.entry.path.clone());
@@ -351,6 +455,12 @@ impl FileTree {
         }
     }
     fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        if self.many() {
+            for path in self.targets().into_iter().filter(|p| p.is_file()) {
+                cx.emit(Request::OpenFile { path, line: None, preview: false });
+            }
+            return;
+        }
         if let Some(ix) = self.selected_ix() {
             self.activate(ix, false, cx);
         }
@@ -365,6 +475,33 @@ impl FileTree {
     /// The selected entry, if it's a real file or folder (not the project root).
     fn target(&self) -> Option<PathBuf> {
         self.selected.clone().filter(|p| !self.is_root(p) && self.roots().iter().any(|r| p.starts_with(r)) && p.exists())
+    }
+
+    /// What delete, cut, copy and duplicate act on: everything picked, without the project's own
+    /// folders, nor what's inside a folder that's picked too.
+    fn targets(&self) -> Vec<PathBuf> {
+        if !self.many() {
+            return self.target().into_iter().collect();
+        }
+        let picks: Vec<PathBuf> = self.picks().into_iter().filter(|p| !self.is_root(p) && p.exists()).collect();
+        picks.iter().filter(|p| !picks.iter().any(|o| o != *p && p.starts_with(o))).cloned().collect()
+    }
+
+    /// "src/a.ts", or "3 items".
+    fn named(&self, paths: &[PathBuf]) -> String {
+        match paths {
+            [one] => self.rel(one),
+            _ => format!("{} items", paths.len()),
+        }
+    }
+
+    /// Shows what was just made or moved, all of it picked.
+    fn reveal_all(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(last) = paths.last().cloned() else { return };
+        self.reveal(&last, cx);
+        if paths.len() > 1 {
+            self.marked = paths.into_iter().collect();
+        }
     }
 
     /// Folder new files and pastes go into: the selected folder, or the selected file's folder.
@@ -515,9 +652,20 @@ impl FileTree {
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let Some(path) = self.target() else { return };
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let what = if path.is_dir() { format!("the folder '{name}' and its contents") } else { format!("'{name}'") };
+        let paths = self.targets();
+        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let (what, detail) = match &paths[..] {
+            [] => return,
+            [p] if p.is_dir() => (format!("the folder '{}' and its contents", name(p)), String::new()),
+            [p] => (format!("'{}'", name(p)), String::new()),
+            all => {
+                let mut list: Vec<String> = all.iter().take(10).map(|p| if p.is_dir() { format!("{}/", name(p)) } else { name(p) }).collect();
+                if all.len() > 10 {
+                    list.push(format!("and {} more", all.len() - 10));
+                }
+                (format!("these {} items", all.len()), format!("{}\n\n", list.join("\n")))
+            }
+        };
         let _ = window;
         let tree = cx.entity().downgrade();
         cx.emit(Request::Ask(crate::dialog::Ask {
@@ -525,51 +673,64 @@ impl FileTree {
             cancel_label: None,
             output: None,
             title: format!("Are you sure you want to delete {what}?"),
-            detail: "You can restore it from the Trash.".into(),
+            detail: format!("{detail}You can restore {} from the Trash.", if paths.len() > 1 { "them" } else { "it" }),
             buttons: vec!["Move to Trash".into()],
             danger: true,
             on_answer: std::rc::Rc::new(move |_, _, cx| {
-                let path = path.clone();
-                tree.update(cx, |tree, cx| tree.trash(path, cx)).ok();
+                let paths = paths.clone();
+                tree.update(cx, |tree, cx| tree.trash(paths, cx)).ok();
             }),
         }));
     }
 
-    pub(crate) fn trash(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn trash(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.remove(paths, |p| trash::delete(p).map_err(|e| e.to_string()), cx);
+    }
+
+    pub(crate) fn remove(&mut self, paths: Vec<PathBuf>, delete: impl Fn(&Path) -> Result<(), String>, cx: &mut Context<Self>) {
         // The next row (or the one before) stays selected.
-        let next = self.selected_ix().and_then(|ix| {
-            let depth = self.rows[ix].depth;
-            let after = self.rows[ix + 1..].iter().position(|r| r.depth <= depth).map(|i| ix + 1 + i).filter(|&i| self.rows[i].depth == depth);
-            after.or(ix.checked_sub(1)).map(|i| self.rows[i].entry.path.clone())
+        let gone = |p: &Path| paths.iter().any(|d| p.starts_with(d));
+        let ixs: Vec<usize> = self.rows.iter().enumerate().filter(|(_, r)| paths.contains(&r.entry.path)).map(|(i, _)| i).collect();
+        let next = ixs.last().zip(ixs.first()).and_then(|(&last, &first)| {
+            let depth = self.rows[last].depth;
+            let after = (last + 1..self.rows.len()).find(|&i| self.rows[i].depth <= depth).filter(|&i| self.rows[i].depth == depth);
+            after.or_else(|| (0..first).rev().find(|&i| !gone(&self.rows[i].entry.path))).map(|i| self.rows[i].entry.path.clone())
         });
-        match trash::delete(&path) {
-            Ok(()) => {
-                cx.emit(Request::Deleted(vec![path.clone()]));
-                if let Some(parent) = path.parent() {
-                    self.refresh_dirs([parent]);
-                }
-                self.selected = next;
-                self.clip = self.clip.take().filter(|(ps, _)| !ps.contains(&path));
+        let mut deleted = Vec::new();
+        for path in &paths {
+            match delete(path) {
+                Ok(()) => deleted.push(path.clone()),
+                Err(e) => cx.emit(Request::Error(format!("Couldn't move {} to Trash: {e}", self.rel(path)))),
             }
-            Err(e) => cx.emit(Request::Error(format!("Couldn't move to Trash: {e}"))),
+        }
+        if !deleted.is_empty() {
+            self.refresh_dirs(deleted.iter().filter_map(|p| p.parent()));
+            self.clip = self.clip.take().map(|(ps, cut)| (ps.into_iter().filter(|p| !deleted.contains(p)).collect::<Vec<_>>(), cut)).filter(|(ps, _)| !ps.is_empty());
+            if deleted.len() == paths.len() {
+                self.marked.clear();
+                self.selected = next;
+            }
+            cx.emit(Request::Deleted(deleted));
         }
         cx.notify();
     }
 
     fn copy_file(&mut self, _: &CopyFile, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        if let Some(p) = self.target() {
-            cx.emit(Request::Message(format!("Copied {} — ⌘V in a folder to paste", self.rel(&p))));
-            self.clip = Some((vec![p], false));
+        let paths = self.targets();
+        if !paths.is_empty() {
+            cx.emit(Request::Message(format!("Copied {} — ⌘V in a folder to paste", self.named(&paths))));
+            self.clip = Some((paths, false));
             cx.notify();
         }
     }
 
     fn cut_file(&mut self, _: &CutFile, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        if let Some(p) = self.target() {
-            cx.emit(Request::Message(format!("Cut {} — ⌘V in a folder to move it there", self.rel(&p))));
-            self.clip = Some((vec![p], true));
+        let paths = self.targets();
+        if !paths.is_empty() {
+            cx.emit(Request::Message(format!("Cut {} — ⌘V in a folder to move {} there", self.named(&paths), if paths.len() > 1 { "them" } else { "it" })));
+            self.clip = Some((paths, true));
             cx.notify();
         }
     }
@@ -577,8 +738,46 @@ impl FileTree {
     fn paste_file(&mut self, _: &PasteFile, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let Some((paths, cut)) = self.clip.clone() else { return };
-        let dir = self.target_dir();
-        let mut last = None;
+        if cut {
+            self.clip = None;
+        }
+        self.put(paths, self.target_dir(), cut, cx);
+    }
+
+    /// Dropped on a folder of the tree (or on a file, for the folder it's in): moved there once
+    /// confirmed, or copied with ⌥.
+    fn drop_on(&mut self, paths: &[PathBuf], on: &Path, copy: bool, cx: &mut Context<Self>) {
+        let dir = if on.is_dir() { on.to_path_buf() } else { on.parent().map_or_else(|| self.root.clone(), Path::to_path_buf) };
+        if copy {
+            return self.put(paths.to_vec(), dir, false, cx);
+        }
+        let paths: Vec<PathBuf> = paths.iter().filter(|p| p.parent() != Some(dir.as_path()) && **p != dir).cloned().collect();
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let what = match &paths[..] {
+            [] => return,
+            [one] => format!("'{}'", name(one)),
+            all => format!("these {} items", all.len()),
+        };
+        let list = if paths.len() > 1 { paths.iter().take(10).map(|p| name(p)).chain((paths.len() > 10).then(|| format!("and {} more", paths.len() - 10))).collect::<Vec<_>>().join("\n") } else { String::new() };
+        let tree = cx.entity().downgrade();
+        cx.emit(Request::Ask(crate::dialog::Ask {
+            cancel_default: false,
+            cancel_label: None,
+            output: None,
+            title: format!("Move {what} into '{}'?", name(&dir)),
+            detail: list,
+            buttons: vec!["Move".into()],
+            danger: false,
+            on_answer: std::rc::Rc::new(move |_, _, cx| {
+                let (paths, dir) = (paths.clone(), dir.clone());
+                tree.update(cx, |tree, cx| tree.put(paths, dir, true, cx)).ok();
+            }),
+        }));
+    }
+
+    /// Copies or moves files and folders into `dir`, and shows them there.
+    fn put(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, cx: &mut Context<Self>) {
+        let mut pasted = Vec::new();
         let mut touched: Vec<PathBuf> = vec![dir.clone()];
         for from in paths.into_iter().filter(|p| p.exists()) {
             let Some(name) = from.file_name() else { continue };
@@ -588,7 +787,7 @@ impl FileTree {
                     continue;
                 }
                 if from.parent() == Some(dir.as_path()) {
-                    last = Some(from);
+                    pasted.push(from);
                     continue;
                 }
                 let to = unique_path(&dir.join(name));
@@ -596,7 +795,7 @@ impl FileTree {
                     Ok(()) => {
                         touched.extend(from.parent().map(Path::to_path_buf));
                         cx.emit(Request::Moved { from, to: to.clone() });
-                        last = Some(to);
+                        pasted.push(to);
                     }
                     Err(e) => cx.emit(Request::Error(format!("Couldn't move: {e}"))),
                 }
@@ -607,50 +806,49 @@ impl FileTree {
                 }
                 let to = unique_path(&dir.join(name));
                 match copy_recursive(&from, &to) {
-                    Ok(()) => last = Some(to),
+                    Ok(()) => pasted.push(to),
                     Err(e) => cx.emit(Request::Error(format!("Couldn't copy: {e}"))),
                 }
             }
         }
-        if cut {
-            self.clip = None;
-        }
         self.expanded.insert(dir);
         self.refresh_dirs(touched.iter().map(PathBuf::as_path));
-        if let Some(p) = last {
-            self.reveal(&p, cx);
-        }
+        self.reveal_all(pasted, cx);
         cx.notify();
     }
 
     fn duplicate(&mut self, _: &Duplicate, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let Some(from) = self.target() else { return };
-        let to = unique_path(&from);
-        match copy_recursive(&from, &to) {
-            Ok(()) => {
-                if let Some(parent) = to.parent() {
-                    self.refresh_dirs([parent]);
-                }
-                self.reveal(&to, cx);
+        let mut made = Vec::new();
+        for from in self.targets() {
+            let to = unique_path(&from);
+            match copy_recursive(&from, &to) {
+                Ok(()) => made.push(to),
+                Err(e) => cx.emit(Request::Error(format!("Couldn't duplicate {}: {e}", self.rel(&from)))),
             }
-            Err(e) => cx.emit(Request::Error(format!("Couldn't duplicate: {e}"))),
         }
+        let dirs: Vec<PathBuf> = made.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+        self.refresh_dirs(dirs.iter().map(PathBuf::as_path));
+        self.reveal_all(made, cx);
+    }
+
+    fn picks_or_root(&self) -> Vec<PathBuf> {
+        Some(self.picks()).filter(|p| !p.is_empty()).unwrap_or_else(|| vec![self.root.clone()])
     }
 
     fn copy_path(&mut self, _: &CopyPath, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let p = self.selected.clone().unwrap_or(self.root.clone());
-        cx.write_to_clipboard(ClipboardItem::new_string(p.to_string_lossy().to_string()));
-        cx.emit(Request::Message("Copied path".into()));
+        let paths = self.picks_or_root();
+        cx.write_to_clipboard(ClipboardItem::new_string(paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join("\n")));
+        cx.emit(Request::Message(if paths.len() > 1 { format!("Copied {} paths", paths.len()) } else { "Copied path".into() }));
     }
 
     fn copy_relative_path(&mut self, _: &CopyRelativePath, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let p = self.selected.clone().unwrap_or(self.root.clone());
-        let rel = if self.is_root(&p) { ".".to_string() } else { self.rel(&p) };
-        cx.write_to_clipboard(ClipboardItem::new_string(rel));
-        cx.emit(Request::Message("Copied relative path".into()));
+        let paths = self.picks_or_root();
+        let rel = |p: &PathBuf| if self.is_root(p) { ".".to_string() } else { self.rel(p) };
+        cx.write_to_clipboard(ClipboardItem::new_string(paths.iter().map(rel).collect::<Vec<_>>().join("\n")));
+        cx.emit(Request::Message(if paths.len() > 1 { format!("Copied {} relative paths", paths.len()) } else { "Copied relative path".into() }));
     }
 
     /// The selected file in the app macOS uses for it, like a double-click in Finder.
@@ -664,8 +862,12 @@ impl FileTree {
 
     fn reveal_in_finder(&mut self, _: &RevealInFinder, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let p = self.selected.clone().filter(|p| p.exists()).unwrap_or(self.root.clone());
-        if let Err(e) = std::process::Command::new("open").arg("-R").arg(&p).spawn() {
+        let mut paths = self.picks_or_root();
+        paths.retain(|p| p.exists());
+        if paths.is_empty() {
+            paths.push(self.root.clone());
+        }
+        if let Err(e) = std::process::Command::new("open").arg("-R").args(&paths).spawn() {
             cx.emit(Request::Error(format!("Couldn't open Finder: {e}")));
         }
         cx.notify();
@@ -684,13 +886,21 @@ impl FileTree {
             self.commit_inline(window, cx);
         }
         window.focus(&self.focus, cx);
-        self.selected = Some(path.clone());
+        // On one of several picked, the menu is for all of them.
+        if !(self.many() && self.marked.contains(&path)) {
+            self.pick_only(path.clone());
+        } else {
+            self.selected = Some(path.clone());
+        }
         self.menu = Some((at, path));
         cx.notify();
     }
 
     /// The right-click menu for `path`: (label, keys, enabled, action), None for a separator.
     fn menu_items(&self, path: &Path) -> Vec<Option<MenuItem>> {
+        if self.many() && self.marked.contains(path) {
+            return self.menu_for_many();
+        }
         let is_root = self.is_root(path);
         let added = self.extra.iter().any(|r| r == path);
         let can_paste = self.clip.is_some();
@@ -786,6 +996,40 @@ impl FileTree {
         items
     }
 
+    fn menu_for_many(&self) -> Vec<Option<MenuItem>> {
+        let picks = self.picks();
+        let mut items: Vec<Option<MenuItem>> = Vec::new();
+        if picks.iter().any(|p| p.is_file()) {
+            items.push(Some(("Open", "Enter", true, |t, w, cx| {
+                t.menu = None;
+                t.open(&Open, w, cx);
+                cx.notify();
+            })));
+        }
+        items.push(Some(("Reveal in Finder", "⌥⌘R", true, |t, w, cx| t.reveal_in_finder(&RevealInFinder, w, cx))));
+        if picks.len() == 2 && picks.iter().all(|p| p.is_file()) {
+            items.push(Some(("Compare Selected", "", true, |t, _, cx| {
+                t.menu = None;
+                if let [a, b] = &t.picks()[..] {
+                    cx.emit(Request::CompareFiles(a.clone(), b.clone()));
+                }
+                cx.notify();
+            })));
+        }
+        items.extend([
+            None,
+            Some(("Cut", "⌘X", true, (|t, w, cx| t.cut_file(&CutFile, w, cx)) as MenuAct)),
+            Some(("Copy", "⌘C", true, |t, w, cx| t.copy_file(&CopyFile, w, cx))),
+            Some(("Duplicate", "⌘D", true, |t, w, cx| t.duplicate(&Duplicate, w, cx))),
+            None,
+            Some(("Copy Paths", "⌥⌘C", true, |t, w, cx| t.copy_path(&CopyPath, w, cx))),
+            Some(("Copy Relative Paths", "⌥⇧⌘C", true, |t, w, cx| t.copy_relative_path(&CopyRelativePath, w, cx))),
+            None,
+            Some(("Delete", "⌘⌫", true, |t, w, cx| t.delete(&Delete, w, cx))),
+        ]);
+        items
+    }
+
     #[cfg(test)]
     pub(crate) fn menu_labels(&self, path: &Path) -> Vec<&'static str> {
         self.menu_items(path).into_iter().flatten().map(|i| i.0).collect()
@@ -850,7 +1094,8 @@ impl FileTree {
             _ => theme::fg(),
         };
         let cut = self.clip.as_ref().is_some_and(|(ps, cut)| *cut && ps.contains(&row.entry.path));
-        let selected = !row.pending && self.selected.as_ref() == Some(&row.entry.path);
+        let selected = !row.pending && self.is_picked(&row.entry.path);
+        let lead = self.selected.as_ref() == Some(&row.entry.path);
         let input = self.editing.as_ref().filter(|e| row.pending || e.kind == EditKind::Rename(row.entry.path.clone())).map(|e| e.input.clone());
         let path = row.entry.path.clone();
         let selector = format!("tree-row-{}", row.entry.name);
@@ -869,7 +1114,7 @@ impl FileTree {
             .when(cut, |d| d.opacity(0.5))
             .when(selected, |d| {
                 d.bg(if focused { theme::selected_focused() } else { theme::selected() })
-                    .when(focused, |d| d.border_1().border_color(theme::focus_border()))
+                    .when(focused && lead, |d| d.border_1().border_color(theme::focus_border()))
             })
             .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
             // Not the empty space under the rows (which selects the root until the click lands).
@@ -877,7 +1122,14 @@ impl FileTree {
             .on_click(cx.listener(move |tree, ev: &ClickEvent, window, cx| {
                 tree.menu = None;
                 window.focus(&tree.focus, cx);
-                tree.activate(ix, ev.click_count() < 2, cx);
+                let keys = ev.modifiers();
+                if keys.shift {
+                    tree.pick_to(ix, keys.platform, cx);
+                } else if keys.platform {
+                    tree.toggle_pick(ix, cx);
+                } else {
+                    tree.activate(ix, ev.click_count() < 2, cx);
+                }
             }))
             .when(!row.pending, |d| {
                 d.on_mouse_down(
@@ -888,9 +1140,18 @@ impl FileTree {
                     }),
                 )
             })
-            .when(!row.entry.is_dir && !row.pending, |d| {
-                let drag = ui::DraggedFile { path: row.entry.path.clone(), label: row.entry.name.clone() };
-                d.on_drag(drag, |f: &ui::DraggedFile, _, _, cx| cx.new(|_| ui::DragChip(f.label.clone())))
+            .when(!row.pending && !is_root, |d| {
+                // One of several picked takes the others along.
+                let paths = if selected && self.many() { self.targets() } else { vec![row.entry.path.clone()] };
+                let label = if paths.len() > 1 { format!("{} items", paths.len()) } else { row.entry.name.clone() };
+                d.on_drag(ui::DraggedFile { paths, label }, |f: &ui::DraggedFile, _, _, cx| cx.new(|_| ui::DragChip(f.label.clone())))
+            })
+            .when(!row.pending, |d| {
+                let on = row.entry.path.clone();
+                d.drag_over::<ui::DraggedFile>(|s, _, _, _| s.bg(theme::selected_focused())).on_drop(cx.listener(move |t, d: &ui::DraggedFile, w, cx| {
+                    cx.stop_propagation();
+                    t.drop_on(&d.paths, &on, w.modifiers().alt, cx);
+                }))
             })
             .child(if row.entry.is_dir && !row.pending {
                 ui::small_icon(if row.expanded { "chevron-down" } else { "chevron-right" }, theme::fg())
@@ -976,6 +1237,10 @@ impl Render for FileTree {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(|t, _: &ExtendDown, _, cx| t.extend(1, cx)))
+            .on_action(cx.listener(|t, _: &ExtendUp, _, cx| t.extend(-1, cx)))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::select_one))
             .on_action(cx.listener(Self::expand))
             .on_action(cx.listener(Self::collapse))
             .on_action(cx.listener(Self::open))
@@ -1043,6 +1308,10 @@ impl Render for FileTree {
                             tree.open_menu(root, ev.position, window, cx);
                         }),
                     )
+                    .on_drop(cx.listener(|t, d: &ui::DraggedFile, w, cx| {
+                        let root = t.root.clone();
+                        t.drop_on(&d.paths, &root, w.modifiers().alt, cx);
+                    }))
                     .child(
                         uniform_list(
                             "file-tree",

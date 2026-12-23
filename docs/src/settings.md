@@ -14,6 +14,18 @@ They're kept in `~/.config/oskl/settings` as plain `key = value` lines: `sidebar
 
 **Settings › Shortcuts** (⌘K ⌘S) lists every shortcut, searchable. Click one to change it; pause after ⌘K to see what can follow. The [shortcuts page](shortcuts.html) has the full list.
 
+### Shortcuts as a file
+
+**Export…** saves every command with its keys, what it does and where it works as a JSON file. Edit it by hand, or give it to an AI assistant and ask for the keys you want: the file explains its own format and lists the keys macOS keeps for itself.
+
+**Import…** reads the file back and shows what would change before anything does: each command with its old and new keys, and what can't be used and why (a key that's already taken, a name it doesn't know). Only the commands in the file change, so a short file with three of them is fine:
+
+```json
+{ "shortcuts": [{ "command": "editor::FindUsages", "keys": "cmd-shift-u" }] }
+```
+
+After an import, **Undo import** puts the shortcuts from before it back.
+
 ## The command line
 
 ⌘⇧P or ⌘;. Type a command; Tab completes paths and branches.

@@ -25,7 +25,7 @@ impl Workspace {
         match self.side {
             Side::Git if git_tab => Some(View::History),
             Side::Git => Some(View::Review),
-            Side::Files | Side::Search | Side::Outline => Some(View::Code),
+            Side::Files | Side::Search | Side::Outline | Side::Usages => Some(View::Code),
             Side::Databases => Some(View::Data),
             Side::Api => Some(View::Api),
             Side::Prs | Side::Settings | Side::Keys => None,

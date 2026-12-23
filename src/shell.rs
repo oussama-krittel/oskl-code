@@ -364,7 +364,7 @@ impl Workspace {
     fn render_top_bar(&self, window: &Window, name: String, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let changes: usize = self.repos.iter().map(|r| r.read(cx).status.change_count()).sum();
         let tab = |id: &'static str, label: &'static str, side: Side, tip: &'static str, count: usize, ws: &Self, cx: &mut Context<Self>| {
-            let on = ws.side_visible && (ws.side == side || (side == Side::Files && matches!(ws.side, Side::Search | Side::Outline)) || (side == Side::Settings && ws.side == Side::Keys));
+            let on = ws.side_visible && (ws.side == side || (side == Side::Files && matches!(ws.side, Side::Search | Side::Outline | Side::Usages)) || (side == Side::Settings && ws.side == Side::Keys));
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())

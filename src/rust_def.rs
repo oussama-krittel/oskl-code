@@ -420,7 +420,41 @@ fn children_dir(module: &Mod) -> Option<PathBuf> {
     Some(d)
 }
 
+/// `#[path = "file.rs"] mod name;` in the files of a folder: (the file with it, the module's
+/// name, the file it names). Read once in a while, for as many questions as come.
+fn path_mods(dir: &Path) -> std::sync::Arc<Vec<(PathBuf, String, PathBuf)>> {
+    type Read = (std::time::Instant, std::sync::Arc<Vec<(PathBuf, String, PathBuf)>>);
+    static KEPT: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Read>>> = std::sync::LazyLock::new(Default::default);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, found)) = kept.get(dir)
+        && at.elapsed() < std::time::Duration::from_secs(10)
+    {
+        return found.clone();
+    }
+    let pattern = re(r#"(?m)^[ \t]*#\[path\s*=\s*"([^"]+)"\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"#);
+    let mut found = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "rs") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        if text.contains("#[path") {
+            found.extend(pattern.captures_iter(&text).map(|c| (p.clone(), c[2].to_string(), dir.join(&c[1]))));
+        }
+    }
+    let found = std::sync::Arc::new(found);
+    kept.insert(dir.to_path_buf(), (std::time::Instant::now(), found.clone()));
+    found
+}
+
 fn child_module(module: &Mod, name: &str) -> Option<PathBuf> {
+    if module.inline.is_empty()
+        && let Some(dir) = module.file.parent()
+        && let Some((_, _, f)) = path_mods(dir).iter().find(|(p, n, f)| *p == module.file && n == name && f.is_file())
+    {
+        return Some(f.clone());
+    }
     let dir = children_dir(module)?;
     [dir.join(format!("{name}.rs")), dir.join(name).join("mod.rs")].into_iter().find(|p| p.is_file())
 }
@@ -437,6 +471,9 @@ fn parent_module(module: &Mod) -> Option<Mod> {
 fn parent_file(module: &Path) -> Option<PathBuf> {
     if is_crate_root(module) {
         return None;
+    }
+    if let Some((p, _, _)) = path_mods(module.parent()?).iter().find(|(p, _, f)| f == module && p != module) {
+        return Some(p.clone());
     }
     let dir = if module.file_stem()? == "mod" { module.parent()?.parent()? } else { module.parent()? };
     // The file whose children are in `dir`.
