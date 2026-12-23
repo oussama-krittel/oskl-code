@@ -79,6 +79,13 @@ pub(super) fn parse_window_color(text: &str) -> Option<u32> {
     }
 }
 
+/// Whether the window's buttons are at the bar's left: not in full screen, nor on a Linux desktop
+/// that draws a title bar of its own above the page.
+pub(crate) fn lights(window: &Window) -> bool {
+    let theirs = cfg!(all(target_os = "linux", not(test))) && matches!(window.window_decorations(), gpui::Decorations::Server);
+    !window.is_fullscreen() && !theirs
+}
+
 pub(super) fn kbd(text: impl Into<SharedString>) -> Div {
     div().flex_none().px(px(4.)).rounded(px(3.)).bg(theme::badge()).text_color(theme::fg_bright()).text_size(px(11.)).child(text.into())
 }
@@ -296,7 +303,7 @@ impl Workspace {
                 .gap(px(6.))
                 .h(px(TITLE_H))
                 // The window buttons sit at the left, over the bar.
-                .pl(if window.is_fullscreen() { px(8.) } else { gpui::px(LIGHTS_W) })
+                .pl(if lights(window) { gpui::px(LIGHTS_W) } else { px(8.) })
                 .pr(px(8.))
                 .bg(self.chrome_bg())
                 .border_b_1()
@@ -423,7 +430,7 @@ impl Workspace {
             .gap(px(2.))
             .h(px(TITLE_H))
             // Beside the sidebar on the left, the window buttons and the sidebar's are on it.
-            .pl(if docked || window.is_fullscreen() { px(8.) } else { gpui::px(LIGHTS_W) })
+            .pl(if docked || !lights(window) { px(8.) } else { gpui::px(LIGHTS_W) })
             .pr(px(8.))
             .bg(self.chrome_bg())
             .border_b_1()
@@ -543,7 +550,7 @@ impl Workspace {
                 .top(px(TITLE_H - 4.))
                 // Under the project's name: centered with the views in the title bar.
                 .when(self.settings.nav_top && !(self.bar_over_main() && !self.settings.sidebar_right), |d| d.left(relative(0.5)).ml(px(-150.)))
-                .when(!self.settings.nav_top || (self.bar_over_main() && !self.settings.sidebar_right), |d| d.left(if window.is_fullscreen() { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) }))
+                .when(!self.settings.nav_top || (self.bar_over_main() && !self.settings.sidebar_right), |d| d.left(if !lights(window) { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) }))
                 .w(px(300.))
                 .max_w(relative(0.96))
                 .flex()

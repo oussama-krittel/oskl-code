@@ -863,10 +863,10 @@ mod tests {
         let t = texts(&d);
         let read: Vec<&str> = t.iter().map(|t| t.text.as_ref()).collect();
         assert_eq!(read, ["Hello", "•", "First", "1)", "Second"]);
-        assert!(t[0].x > 250. && t[0].x < 350. && t[0].size > 38., "the title, in the middle of its place: {} {}", t[0].x, t[0].size);
+        assert!(t[0].x > 250. && t[0].x < 350. && t[0].size > if cfg!(target_os = "macos") { 38. } else { 34. }, "the title, in the middle of its place: {} {}", t[0].x, t[0].size);
         let red = gpui::Rgba::from(t[0].runs[0].color);
         assert!(red.r > 0.95 && red.g < 0.05);
-        assert!(t[1].y >= 150. && (t[2].size - 12.).abs() < 1. && t[4].size > 24., "the body under it");
+        assert!(t[1].y >= 150. && (t[2].size - 12.).abs() < if cfg!(target_os = "macos") { 1. } else { 2.5 } && t[4].size > if cfg!(target_os = "macos") { 24. } else { 20. }, "the body under it");
         assert!((t[2].x - (100. + 7.2 + 18.)).abs() < 0.1, "text hangs beside its bullet: {}", t[2].x);
         // A shape in a group, half as big as the group measures it.
         let Some(Item::Shape { x, y, shape }) = d.pages[0].items.iter().find(|i| matches!(i, Item::Shape { .. })) else { panic!() };

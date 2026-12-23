@@ -93,7 +93,9 @@ fn diagrams_are_laid_out_as_mermaid_does() {
 #[test]
 fn a_diagrams_text_is_measured_as_it_is_drawn() {
     let w = |t: &str, bold| super::mermaid::text_width(t, 14., bold).unwrap();
-    assert!((w("needs_second_factor", None) - 133.).abs() < 5., "{}", w("needs_second_factor", None));
+    // Helvetica's width, and that of the wider font the app brings elsewhere.
+    let drawn = if cfg!(target_os = "macos") { 133. } else { 147. };
+    assert!((w("needs_second_factor", None) - drawn).abs() < 5., "{}", w("needs_second_factor", None));
     assert!(w("needs_second_factor", Some("bold")) > w("needs_second_factor", None));
     assert!((w("a b", None) - w("a", None) - w(" b", None)).abs() < 0.2, "spaces at the ends count");
     assert!(w("a < b & c ✅", None) > 60., "marks and emoji too");

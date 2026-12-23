@@ -74,7 +74,7 @@ mod present;
 
 // The window's shell: title bar, breadcrumb, start screens, zen mode, the ⌘K hints.
 #[path = "shell.rs"]
-mod shell;
+pub(crate) mod shell;
 
 actions!(
     workspace,
@@ -8313,7 +8313,7 @@ impl Workspace {
         };
         let right = self.settings.sidebar_right;
         // The window buttons sit over the top-left corner: whatever is there makes room for them.
-        let lights = !window.is_fullscreen();
+        let lights = shell::lights(window);
         // The window buttons sit in the title bar; in zen mode, with it gone, they float over the editor.
         let pin = self.pin();
         self.lights_pad = if lights && (self.shell.zen || (pin.is_some() && !self.pin_strip())) { LIGHTS_W } else { 0. };
@@ -8381,7 +8381,7 @@ impl Workspace {
                     .border_b_1()
                     .border_color(self.chrome_border())
                     // Beside the window buttons: the project, which opens the project switcher.
-                    .pl(if window.is_fullscreen() { px(9.) } else { gpui::px(LIGHTS_W) })
+                    .pl(if shell::lights(window) { gpui::px(LIGHTS_W) } else { px(9.) })
                     .child(
                         div()
                             .id("title-project")
@@ -10376,6 +10376,16 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             TabKind::Preview(v) => Some(v.clone()),
             _ => None,
         })).expect("the preview");
+        // Once its own picture has loaded, the one before is let go at the next redraw.
+        for _ in 0..100 {
+            if preview.read_with(cx, |v, _| v.diagrams_shown()).len() == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            preview.update_in(cx, |v, window, cx| v.refresh(window, cx));
+            cx.update(|window, _| window.refresh());
+        }
         let old = preview.read_with(cx, |v, _| v.diagrams_shown());
         let old_bg = theme::bg_editor();
         let other = if theme::current() == theme::Theme::Light { theme::Theme::Default } else { theme::Theme::Light };

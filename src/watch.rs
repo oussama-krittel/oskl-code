@@ -83,7 +83,7 @@ mod each {
                     while let Ok(what) = rx.recv() {
                         match what {
                             Do::End => break,
-                            Do::Add(dir) => add(&mut watcher, &mut on, &dir),
+                            Do::Add(dir) => add(&mut watcher, &mut on, &dir, None),
                             Do::Remove(dir) => on.retain(|d| {
                                 let keep = !d.starts_with(&dir);
                                 if !keep {
@@ -92,12 +92,13 @@ mod each {
                                 keep
                             }),
                             Do::New(dirs) => {
-                                for d in &dirs {
+                                let mut found = Vec::new();
+                                for d in dirs.iter().filter(|d| !left_out(d)) {
                                     // One of the same name that was deleted isn't watched any more.
                                     on.retain(|o| !o.starts_with(d));
-                                    add(&mut watcher, &mut on, d);
+                                    add(&mut watcher, &mut on, d, Some(&mut found));
                                 }
-                                heard(dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).collect());
+                                heard(found);
                             }
                         }
                     }
@@ -131,13 +132,22 @@ mod each {
         name == "node_modules" || name == "target" || ((name == "objects" || name == "logs") && dir.parent().is_some_and(|p| p.ends_with(".git")))
     }
 
-    fn add(watcher: &mut RecommendedWatcher, on: &mut HashSet<PathBuf>, dir: &Path) {
+    /// Watches a folder and those under it. `found` gets all that is in them already: what was
+    /// put in a new one, at any depth, before it was watched.
+    fn add(watcher: &mut RecommendedWatcher, on: &mut HashSet<PathBuf>, dir: &Path, mut found: Option<&mut Vec<PathBuf>>) {
         let mut next = vec![dir.to_path_buf()];
         while let Some(d) = next.pop() {
             if on.contains(&d) || (d != dir && left_out(&d)) || watcher.watch(&d, RecursiveMode::NonRecursive).is_err() {
                 continue;
             }
-            next.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    next.push(e.path());
+                }
+                if let Some(found) = &mut found {
+                    found.push(e.path());
+                }
+            }
             on.insert(d);
         }
     }
@@ -178,6 +188,11 @@ mod tests {
         assert!(heard(&dir.join("src/deep/a.txt")));
         std::fs::create_dir_all(dir.join("later/on")).unwrap();
         assert!(heard(&dir.join("later/on/b.txt")), "in a folder made after");
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(heard(&dir.join("later/on/c.txt")), "and once it is watched");
+        std::fs::create_dir(dir.join("src/node_modules")).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!heard(&dir.join("src/node_modules/d.txt")), "one passed over, made after");
         w.remove(&dir);
         std::thread::sleep(Duration::from_millis(400));
         assert!(!heard(&dir.join("src/deep/c.txt")), "no longer watched");

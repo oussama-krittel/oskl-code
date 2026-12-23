@@ -340,7 +340,7 @@ impl Workspace {
                 .bg(self.chrome_bg())
                 .border_b_1()
                 .border_color(self.chrome_border())
-                .pl(if window.is_fullscreen() { px(15.) } else { gpui::px(LIGHTS_W) + px(5.) })
+                .pl(if shell::lights(window) { gpui::px(LIGHTS_W) + px(5.) } else { px(15.) })
                 .pr(px(7.))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright()).child(pin.label()))
                 .child(self.unpin_button(cx)),

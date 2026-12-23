@@ -15,7 +15,7 @@ pub fn around(page: AnyElement, window: &mut Window) -> AnyElement {
     // (No shadow around it: the page would start further in, and places on it are the window's.)
     gpui_kit::component::window_border()
         .shadow_size(px(0.))
-        .child(div().relative().size_full().child(page).when(!window.is_fullscreen(), |d| d.child(buttons(window))))
+        .child(div().relative().size_full().child(page).when(crate::workspace::shell::lights(window), |d| d.child(buttons(window))))
         .into_any_element()
 }
 

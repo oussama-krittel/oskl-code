@@ -352,7 +352,7 @@ fn sample(top: bool, right: bool, spaces: SpacesAt, w: f32, h: f32) -> AnyElemen
             .text_color(theme::fg_muted())
             .child(small("search", theme::fg_muted()).size(px(12.)))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
-            .when(!compact, |d| d.child(shell::kbd("⌘P")))
+            .when(!compact, |d| d.child(shell::kbd(crate::keybindings::text("⌘P").into_owned())))
     };
     let project = || div().flex().items_center().h(px(24.)).min_w_0().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::fg_bright());
     let name = || div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child("bookshelf");
