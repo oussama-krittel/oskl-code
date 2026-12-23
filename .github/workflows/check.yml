@@ -1,0 +1,79 @@
+# Runs every test on Linux and Windows, where the app isn't developed. (On a Mac: `cargo test`.)
+name: Check
+
+on:
+  push:
+    branches: [main, "try-*"]
+    paths: ["src/**", "assets/**", "build.rs", "Cargo.*", ".cargo/**", "packaging/windows/**", "packaging/linux/**", ".github/workflows/check.yml", ".github/actions/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: Linux }
+          - { os: windows-2022, name: Windows }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The tests compare text as it is in the repository.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check
+          cache-on-failure: true
+      - name: Build
+        run: |
+          cargo test --locked --no-run --message-format short 2>&1 | tee build.txt
+          test "${PIPESTATUS[0]}" = 0
+          sed -n 's/.*Executable.*(\(.*\))$/\1/p' build.txt | tail -1 | tr '\\' '/' > bin.txt
+      - name: Test
+        run: |
+          git config --global user.name "Sam Lee"; git config --global user.email sam@example.com
+          git config --global init.defaultBranch main
+          bin="$(cat bin.txt)"; ok=0
+          "$bin" -q ui_tests > one.txt 2>&1 & a=$!
+          "$bin" -q --skip ui_tests > two.txt 2>&1 & b=$!
+          wait $a || ok=1; wait $b || ok=1
+          for f in one.txt two.txt; do echo "=== $f"; tail -c 60000 $f; done
+          exit $ok
+      - name: Passwords in the system's own store
+        if: always() && hashFiles('bin.txt') != ''
+        env:
+          OSKL_DB_LIVE: "1"
+        run: |
+          bin="$(cat bin.txt)"
+          if [ "$RUNNER_OS" = Windows ]; then "$bin" -q keychain; else
+            dbus-run-session -- bash -c 'echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; sleep 1; "$0" -q keychain' "$bin"
+          fi
+      - name: Build the app
+        if: always() && hashFiles('bin.txt') != ''
+        run: cargo build --locked --bin oskl
+      - name: Look at it
+        if: always() && runner.os == 'Windows' && hashFiles('bin.txt') != ''
+        shell: pwsh
+        run: ./packaging/windows/look.ps1 target\debug\oskl.exe pictures
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows' && hashFiles('pictures/*') != ''
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 3

@@ -118,6 +118,10 @@ hayro = "0.10"
 # TIFF pictures pasted into Markdown.
 image = { version = "0.25", default-features = false, features = ["tiff", "png"] }
 
+[target.'cfg(windows)'.build-dependencies]
+# Puts the icon in the program (GPUI builds with it already).
+embed-resource = "3"
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 # Windows' own calls (the version already built for others): files, processes, passwords, windows.

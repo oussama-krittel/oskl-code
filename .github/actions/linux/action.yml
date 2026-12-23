@@ -1,0 +1,11 @@
+# What the app is built with on Linux, the same for every workflow.
+name: Linux packages
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq --no-install-recommends clang cmake pkg-config libssl-dev libdbus-1-dev \
+          libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
+          libfreetype-dev libvulkan-dev fonts-dejavu fonts-liberation fonts-noto-color-emoji dbus gnome-keyring unzip

@@ -1,0 +1,3 @@
+# Windows: the C runtime goes in the app, so it runs on a PC that never had Visual C++'s installed.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
