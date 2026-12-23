@@ -23,11 +23,180 @@ thread_local! {
 
 /// A default binding (registered with `collect`).
 pub fn kb<A: Action>(keys: &str, action: A, ctx: Option<&str>) -> Def {
-    Def { keys: keys.to_string(), action: Box::new(action), ctx: ctx.map(String::from) }
+    Def { keys: here(keys), action: Box::new(action), ctx: ctx.map(String::from) }
 }
 
 pub fn collect(defs: impl IntoIterator<Item = Def>) {
-    DEFAULTS.with(|d| d.borrow_mut().extend(defs));
+    // (Keys with no meaning on this system come out empty.)
+    DEFAULTS.with(|d| d.borrow_mut().extend(defs.into_iter().filter(|d| !d.keys.is_empty())));
+}
+
+/// Shortcuts are written the Mac's way everywhere in the app; this gives them as they are on this
+/// system: unchanged on a Mac.
+pub fn here(keys: &str) -> String {
+    if cfg!(target_os = "macos") { keys.to_string() } else { elsewhere(keys) }
+}
+
+/// A Mac shortcut on Linux and Windows: ⌘ is Ctrl and ⌃ is Alt, but for the keys that already
+/// have a meaning there (words and lines, tabs, going back). Empty: it has none there.
+fn elsewhere(keys: &str) -> String {
+    let one = |k: &str| -> String {
+        let (mut cmd, mut ctrl, mut alt, mut shift, mut key) = (false, false, false, false, k);
+        while let Some((m, rest)) = key.split_once('-').filter(|(_, r)| !r.is_empty()) {
+            match m {
+                "cmd" => cmd = true,
+                "ctrl" => ctrl = true,
+                "alt" => alt = true,
+                "shift" => shift = true,
+                _ => break,
+            }
+            key = rest;
+        }
+        let set = |mods: &str| format!("{mods}{}{key}", if shift { "shift-" } else { "" });
+        let to = |mods: &str, key: &str| format!("{mods}{}{key}", if shift { "shift-" } else { "" });
+        match (ctrl, alt, cmd, key) {
+            // Words and lines.
+            (false, true, false, "left" | "right" | "backspace" | "delete") => set("ctrl-"),
+            (false, true, false, "b" | "f") if !shift => String::new(),
+            (false, false, true, "left") => to("", "home"),
+            (false, false, true, "right") => to("", "end"),
+            (false, false, true, "up") => to("ctrl-", "home"),
+            (false, false, true, "down") => to("ctrl-", "end"),
+            (false, false, true, "backspace") => "ctrl-shift-backspace".into(),
+            (true, false, false, "k") if !shift => "alt-delete".into(),
+            // The Mac's own ⌃ letters in text.
+            (true, false, false, "a" | "b" | "d" | "e" | "f" | "h" | "n" | "p" | "u" | "w") if !shift => String::new(),
+            // Parts of words, lines and cursors.
+            (true, true, false, "left") => to("alt-", ","),
+            (true, true, false, "right") => to("alt-", "."),
+            (true, true, false, "backspace") => "alt-backspace".into(),
+            (true, true, false, "up" | "down") if !shift => set("ctrl-"),
+            (true, false, false, "up" | "down") if shift => set("ctrl-"),
+            (true, false, false, "i") if shift => "alt-shift-enter".into(),
+            (true, false, true, "left" | "right") if shift => set("alt-"),
+            // Tabs, spaces, windows, back and forward.
+            (true, false, false, "tab" | "`") => set("ctrl-"),
+            (false, false, true, "`") => set("alt-"),
+            (true, false, false, "-") => if shift { "alt-right" } else { "alt-left" }.into(),
+            (true, false, false, "1") if shift => set("ctrl-"),
+            (true, false, true, "left") => "ctrl-pageup".into(),
+            (true, false, true, "right") => "ctrl-pagedown".into(),
+            (true, false, true, "up") => "ctrl-alt-pageup".into(),
+            (true, false, true, "down") => "ctrl-alt-pagedown".into(),
+            (true, false, true, "o" | "w") => set("alt-"),
+            // (The same as the arrows, which other shortcuts have there; and macOS's own panel.)
+            (true, false, true, "{left}" | "{right}" | "{up}" | "{down}" | "space") => String::new(),
+            _ => {
+                let c = if cmd { "ctrl-" } else { "" };
+                let a = if ctrl || alt { "alt-" } else { "" };
+                let s = if shift || (ctrl && alt && !cmd) { "shift-" } else { "" };
+                format!("{c}{a}{s}{key}")
+            }
+        }
+    };
+    let all: Vec<String> = keys.split_whitespace().map(one).collect();
+    if all.iter().any(String::is_empty) { String::new() } else { all.join(" ") }
+}
+
+/// A text of the app with its shortcuts ("Split right (⌘\\)") as they are on this system.
+pub fn text(t: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(target_os = "macos") || !(t.contains(['⌘', '⌃', '⌥', '⇧']) || t.contains("Finder") || t.contains("Keychain")) { t.into() } else { text_elsewhere(t).into() }
+}
+
+/// The same, for what's put on screen.
+pub fn shown(t: impl Into<gpui::SharedString>) -> gpui::SharedString {
+    let t = t.into();
+    match text(&t) {
+        std::borrow::Cow::Owned(new) => new.into(),
+        std::borrow::Cow::Borrowed(_) => t,
+    }
+}
+
+fn text_elsewhere(t: &str) -> String {
+    let mods = |c: char| match c {
+        '⌘' => Some("cmd-"),
+        '⌃' => Some("ctrl-"),
+        '⌥' => Some("alt-"),
+        '⇧' => Some("shift-"),
+        _ => None,
+    };
+    let t = t.replace("Reveal in Finder", "Show in File Manager").replace("your Keychain", "your password store").replace("the Keychain", "the password store");
+    let (mut out, mut rest) = (String::new(), t.as_str());
+    while let Some(at) = rest.find(['⌘', '⌃', '⌥', '⇧']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let n: usize = rest.chars().take_while(|c| mods(*c).is_some()).map(char::len_utf8).sum();
+        let held: String = rest[..n].chars().filter_map(mods).collect();
+        rest = &rest[n..];
+        let named = [("Page Up", "pageup"), ("Page Down", "pagedown"), ("PgUp", "pageup"), ("PgDn", "pagedown"), ("Backspace", "backspace"), ("Delete", "delete"), ("Enter", "enter"), ("Space", "space"), ("Esc", "escape"), ("Tab", "tab"), ("Home", "home"), ("End", "end"), ("F12", "f12"), ("F5", "f5"), ("F8", "f8"), ("F3", "f3"), ("F2", "f2"), ("↩", "enter"), ("⌫", "backspace"), ("⌦", "delete"), ("⇥", "tab"), ("↑", "up"), ("↓", "down"), ("←", "left"), ("→", "right"), ("−", "-")];
+        let next = rest.chars().next();
+        let word = |s: &str| s.chars().take(2).filter(|c| c.is_alphabetic()).count() == 2;
+        let (key, len) = if let Some((n, k)) = named.iter().find(|(n, _)| rest.starts_with(n)) {
+            (k.to_string(), n.len())
+        } else {
+            match next {
+                // "⌘-click", "⌘click", "⌘ keys": the held key alone.
+                Some('-') if word(&rest[1..]) => (String::new(), 1),
+                Some(c) if !c.is_whitespace() && !matches!(c, ')' | '·' | '…') && !word(rest) => (c.to_lowercase().collect(), c.len_utf8()),
+                _ => (String::new(), 0),
+            }
+        };
+        if key.is_empty() {
+            let names: Vec<&str> = [("cmd-", "Ctrl"), ("ctrl-", "Alt"), ("alt-", "Alt"), ("shift-", "Shift")].iter().filter(|(m, _)| held.contains(m)).map(|(_, n)| *n).collect();
+            out.push_str(&names.join("+"));
+            if len == 1 || next.is_some_and(char::is_alphabetic) {
+                out.push('+');
+            }
+        } else {
+            out.push_str(&label_elsewhere(&elsewhere(&format!("{held}{key}"))));
+        }
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// "ctrl-shift-p" → "Ctrl+Shift+P".
+fn label_elsewhere(keys: &str) -> String {
+    let one = |k: &str| {
+        let Ok(ks) = Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac) else { return k.to_string() };
+        let m = &ks.modifiers;
+        let mut parts: Vec<String> = [(m.platform, "Super"), (m.control, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift")].iter().filter(|(on, _)| *on).map(|(_, n)| n.to_string()).collect();
+        parts.push(match ks.key.as_str() {
+            "up" => "↑".into(),
+            "down" => "↓".into(),
+            "left" => "←".into(),
+            "right" => "→".into(),
+            "pageup" => "Page Up".into(),
+            "pagedown" => "Page Down".into(),
+            "escape" => "Esc".into(),
+            k => {
+                // "enter" → "Enter", "p" → "P", "f12" → "F12".
+                let mut c = k.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }
+        });
+        parts.join("+")
+    };
+    keys.split_whitespace().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// Presses keys in a test, written the Mac's way.
+#[cfg(test)]
+pub fn press(cx: &mut gpui::VisualTestContext, keys: &str) {
+    let there = here(keys);
+    cx.simulate_keystrokes(if there.is_empty() { keys } else { &there });
+}
+
+/// ⌘ held during a click in a test, or Ctrl elsewhere.
+#[cfg(test)]
+pub fn held() -> gpui::Modifiers {
+    gpui::Modifiers { platform: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() }
+}
+
+/// Whether the key held for the app's own shortcuts and clicks is down: ⌘, or Ctrl elsewhere.
+pub fn cmd(m: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") { m.platform } else { m.control }
 }
 
 /// One rebindable command: an action in a context, with its default keys.
@@ -266,7 +435,7 @@ impl Config {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).ok();
         }
-        let mut out = String::from("# OSKL Code shortcuts — edit them in the Shortcuts tab (⌘K ⌘S).\n");
+        let mut out = text("# OSKL Code shortcuts — edit them in the Shortcuts tab (⌘K ⌘S).\n").into_owned();
         out.push_str("version = 2\n");
         out.push_str(&format!("directions = {}\n", self.dirs.join(" ")));
         for (id, keys) in &self.overrides {
@@ -322,6 +491,14 @@ pub fn translate_arrow(ks: &Keystroke) -> Option<Keystroke> {
     let ix = dirs.iter().position(|d| d.eq_ignore_ascii_case(&ks.key))?;
     let arrow = ["left", "down", "up", "right"][ix];
     let mut out = m;
+    if !cfg!(target_os = "macos") {
+        // Alt [Shift] + letter → [Shift] arrow.
+        if m.control || m.platform {
+            return None;
+        }
+        out.alt = false;
+        return Some(Keystroke { modifiers: out, key: arrow.into(), key_char: None });
+    }
     match (m.control, m.platform) {
         (true, false) => {
             out.control = false;
@@ -396,6 +573,17 @@ pub fn normalize(keys: &str) -> Option<String> {
 /// macOS shortcuts the system (or another app) owns.
 pub fn reserved(keys: &str) -> Option<&'static str> {
     let k = normalize(keys)?;
+    if !cfg!(target_os = "macos") {
+        return Some(match k.as_str() {
+            "alt-tab" | "alt-shift-tab" | "alt-escape" => "switching windows",
+            "alt-f4" => "closing the window",
+            "ctrl-alt-delete" | "ctrl-alt-backspace" => "the system",
+            "ctrl-q" => "Quit",
+            // (The Windows key, "cmd" here.)
+            k if k.contains("cmd-") => "the desktop",
+            _ => return None,
+        });
+    }
     Some(match k.as_str() {
         "cmd-tab" | "cmd-shift-tab" => "macOS app switcher",
         "cmd-space" => "Spotlight",
@@ -469,6 +657,9 @@ pub fn follow_ups(window: &gpui::Window) -> Vec<(String, String)> {
 
 /// "cmd-alt-shift-j" → "⌘⌥⇧J"; Page Up/Down also show the fn+arrow they come from on Macs.
 pub fn label(keys: &str) -> String {
+    if !cfg!(target_os = "macos") {
+        return label_elsewhere(keys);
+    }
     keys.split_whitespace()
         .map(|k| {
             let Ok(ks) = Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac) else { return k.to_string() };
@@ -519,12 +710,40 @@ mod tests {
 
     #[test]
     fn labels_and_normalizing() {
-        assert_eq!(label("cmd-alt-shift-j"), "⌥⇧⌘J");
-        assert_eq!(label("pageup"), "Page Up (fn ↑)");
-        assert_eq!(label("cmd-k cmd-s"), "⌘K ⌘S");
+        if cfg!(target_os = "macos") {
+            assert_eq!(label("cmd-alt-shift-j"), "⌥⇧⌘J");
+            assert_eq!(label("pageup"), "Page Up (fn ↑)");
+            assert_eq!(label("cmd-k cmd-s"), "⌘K ⌘S");
+        } else {
+            assert_eq!(label("ctrl-alt-shift-j"), "Ctrl+Alt+Shift+J");
+        }
         assert_eq!(normalize("shift-cmd-p"), normalize("cmd-shift-p"));
     }
 
+    /// Shortcuts and texts as Linux and Windows have them (checked on every system).
+    #[test]
+    fn shortcuts_elsewhere() {
+        use super::{elsewhere, text_elsewhere};
+        for (mac, there) in [("cmd-shift-p", "ctrl-shift-p"), ("cmd-k cmd-s", "ctrl-k ctrl-s"), ("ctrl-3", "alt-3"), ("ctrl-alt-3", "alt-shift-3"), ("ctrl-cmd-n", "ctrl-alt-n"), ("alt-left", "ctrl-left"), ("cmd-shift-left", "shift-home"), ("cmd-alt-{left}", "ctrl-alt-{left}"), ("ctrl-a", ""), ("cmd--", "ctrl--"), ("ctrl--", "alt-left"), ("escape", "escape"), ("cmd-k z", "ctrl-k z")] {
+            assert_eq!(elsewhere(mac), there, "{mac}");
+        }
+        for (mac, there) in [
+            ("Split right (⌘\\)", "Split right (Ctrl+\\)"),
+            ("⌘K ⌘S", "Ctrl+K Ctrl+S"),
+            ("go (⌃1–9)", "go (Alt+1–9)"),
+            ("⇧⌘E · ⇧⌘F", "Ctrl+Shift+E · Ctrl+Shift+F"),
+            ("⌘-click a name", "Ctrl+click a name"),
+            ("hold ⌘ and click", "hold Ctrl and click"),
+            ("⌃⇧Tab or ⌘Enter", "Ctrl+Shift+Tab or Ctrl+Enter"),
+            ("⌘⇧+  ⌘⇧−", "Ctrl+Shift++  Ctrl+Shift+-"),
+            ("⌥⌘R", "Ctrl+Alt+R"),
+            ("Kept in your Keychain", "Kept in your password store"),
+        ] {
+            assert_eq!(text_elsewhere(mac), there);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn rules() {
         assert!(reserved("cmd-space").is_some());
@@ -537,6 +756,7 @@ mod tests {
         assert!(!blocks_typing("cmd-j", None));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn letters_become_arrows() {
         use super::translate_arrow;

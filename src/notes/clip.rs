@@ -19,6 +19,23 @@ pub fn formatted() -> Option<String> {
     on_clipboard()
 }
 
+/// Kept open while the app runs: on X11 each opening asks the display server anew.
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(test, allow(dead_code))]
+fn on_clipboard() -> Option<String> {
+    thread_local! {
+        static BOARD: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) };
+    }
+    const MOST: usize = 4 << 20;
+    BOARD.with_borrow_mut(|b| {
+        if b.is_none() {
+            *b = arboard::Clipboard::new().ok();
+        }
+        b.as_mut()?.get().html().ok().filter(|h| !h.is_empty() && h.len() <= MOST)
+    })
+}
+
+#[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 fn on_clipboard() -> Option<String> {
     use objc::runtime::Object;

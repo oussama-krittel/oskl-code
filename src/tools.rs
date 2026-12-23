@@ -21,7 +21,7 @@ fn shell_path() -> Option<&'static String> {
             if std::env::var_os("TERM").is_some() {
                 return None;
             }
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| crate::system::SHELL.into());
             // Markers around PATH so shell startup chatter can't corrupt it.
             let out = Command::new(shell)
                 .args(["-lic", "printf '__OSKL_PATH__%s__OSKL_END__' \"$PATH\""])
@@ -188,7 +188,7 @@ fn run_within(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path, l
     let watch = limit.map(|limit| {
         std::thread::spawn(move || {
             if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                Command::new("/bin/kill").args(["-9", &pid]).status().ok();
+                Command::new(if cfg!(target_os = "macos") { "/bin/kill" } else { "kill" }).args(["-9", &pid]).status().ok();
             }
         })
     });
@@ -375,7 +375,7 @@ pub fn lint(root: &Path, target: Option<&Path>) -> ToolOutput {
 }
 
 pub fn shell(root: &Path, line: &str) -> ToolOutput {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| crate::system::SHELL.into());
     let mut c = command(Path::new(&shell));
     c.args(["-c", line]);
     run(c, line.into(), None, root)

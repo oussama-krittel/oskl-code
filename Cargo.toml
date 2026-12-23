@@ -31,7 +31,6 @@ base64 = "0.22"
 mongodb = "3"
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
-security-framework = "3"
 # API requests: an HTTP client (HTTP/2, macOS TLS, proxies), WebSocket, scripts (QuickJS),
 # JSONPath and JSON Schema for tests, hashes for Digest and AWS signatures.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy", "charset", "multipart", "stream", "gzip", "brotli", "deflate", "zstd", "socks"] }
@@ -45,8 +44,6 @@ md-5 = "0.11"
 fastrand = "2"
 futures-util = "0.3"
 anyhow = "1"
-# Objective-C blocks (the successor of `block`, already built for GPUI).
-block2 = "0.6"
 futures = "0.3"
 # GPUI snapshots from Zed (the `gpui` crate on crates.io stopped at 0.2.2), named `gpui` so imports stay
 # `use gpui::*`. Pinned exactly: gpui-kit needs this same version, and snapshots break APIs.
@@ -70,7 +67,6 @@ encoding_rs = "0.8.42"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 notify = "6"
-objc = "0.2.7"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 ropey = "1.6"
@@ -97,6 +93,30 @@ yaml-rust2 = "0.13.0"
 tree-sitter-c = "0.24.2"
 tree-sitter-cpp = "0.23.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+# Objective-C blocks (the successor of `block`, already built for GPUI).
+block2 = "0.6"
+objc = "0.2.7"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The Mac's real fonts in a test (previews drawn to pictures).
+gpui-apple = { package = "gpui-pre-apple", version = "=0.3.12", features = ["font-kit"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["wayland", "x11"] }
+# Passwords, in the desktop's own store (the version and features GPUI already uses).
+oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
+# The formatted copy on the clipboard.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# PDF pages and their text (macOS draws them itself).
+hayro = "0.10"
+# TIFF pictures pasted into Markdown.
+image = { version = "0.25", default-features = false, features = ["tiff", "png"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12", features = ["font-kit"] }
 
 # The objc crate's macros check `feature = "cargo-clippy"`, an old clippy convention.
 [lints.rust]
@@ -135,5 +155,3 @@ resvg = "0.45.1"
 usvg = "0.45.1"
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["test-support"] }
-# The Mac's real fonts in a test (previews drawn to pictures).
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.12", features = ["font-kit"] }

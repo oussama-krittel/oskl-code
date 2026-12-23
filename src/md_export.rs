@@ -280,6 +280,28 @@ function run(argv) {
 }
 "#;
 
+/// Prints the HTML to a PDF with what's installed (outside macOS): a browser, else a converter.
+fn print(html: &Path, target: &Path, dir: &Path) -> Result<(), String> {
+    let on_path = |name: &&str| crate::tools::search_path().into_iter().map(|d| d.join(name)).find(|p| p.is_file());
+    let browsers = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser", "microsoft-edge", "microsoft-edge-stable", "vivaldi"];
+    std::fs::remove_file(target).ok();
+    let mut run = if let Some(b) = browsers.iter().find_map(on_path) {
+        let mut c = std::process::Command::new(b);
+        // A profile of its own: the person's browser may be open.
+        c.args(["--headless", "--disable-gpu", "--no-first-run", "--no-pdf-header-footer"]).arg(format!("--user-data-dir={}", dir.join("browser").display())).arg(format!("--print-to-pdf={}", target.display())).arg(crate::system::file_url(html));
+        c
+    } else if let Some(c) = ["weasyprint", "wkhtmltopdf"].iter().find_map(on_path) {
+        let mut c = std::process::Command::new(c);
+        c.arg(html).arg(target);
+        c
+    } else {
+        return Err("Making a PDF needs a browser such as Chromium or Chrome (or WeasyPrint) installed. HTML needs nothing.".into());
+    };
+    let out = run.stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    if target.is_file() { Ok(()) } else { Err(err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("The PDF couldn't be made").to_string()) }
+}
+
 /// Writes the page to `target` as HTML, or as a PDF (made from the HTML by WebKit through
 /// `osascript`: nothing to install, and it prints what a browser would).
 pub fn export(page: &Path, text: &str, target: &Path, pdf: bool) -> Result<(), String> {
@@ -291,6 +313,11 @@ pub fn export(page: &Path, text: &str, target: &Path, pdf: bool) -> Result<(), S
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let (page_html, script) = (dir.join("page.html"), dir.join("pdf.js"));
     std::fs::write(&page_html, html).and_then(|_| std::fs::write(&script, PDF_SCRIPT)).map_err(|e| e.to_string())?;
+    if !cfg!(target_os = "macos") {
+        let made = print(&page_html, target, &dir);
+        std::fs::remove_dir_all(&dir).ok();
+        return made;
+    }
     let run = std::process::Command::new("/usr/bin/osascript").arg("-l").arg("JavaScript").arg(&script).arg(&page_html).arg(target).output();
     std::fs::remove_dir_all(&dir).ok();
     let out = run.map_err(|e| e.to_string())?;

@@ -76,7 +76,7 @@ pub fn bind_keys() {
 }
 
 /// Prose in Markdown reads better in the system font than in the code font.
-const PROSE_FONT: &str = ".SystemUIFont";
+const PROSE_FONT: &str = theme::UI_FONT;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {

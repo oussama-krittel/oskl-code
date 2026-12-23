@@ -39,17 +39,17 @@ fn ctrl_option_arrows_move_select_and_delete_by_the_parts_of_a_name(cx: &mut Tes
     let ed = open(&ws, "a.ts", cx);
     ed.update(cx, |e, cx| e.go_to(0, 4, cx));
     let at = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.cursor_rc().1);
-    cx.simulate_keystrokes("ctrl-alt-right ctrl-alt-right");
+    crate::keybindings::press(cx, "ctrl-alt-right ctrl-alt-right");
     assert_eq!(at(cx), 10, "foo, Bar");
-    cx.simulate_keystrokes("ctrl-alt-left");
+    crate::keybindings::press(cx, "ctrl-alt-left");
     assert_eq!(at(cx), 7);
-    cx.simulate_keystrokes("ctrl-alt-shift-right");
+    crate::keybindings::press(cx, "ctrl-alt-shift-right");
     assert_eq!(ed.read_with(cx, |e, _| e.buf.slice(e.buf.sel.range())), "Bar");
     // The other word-wise keys still jump over the whole name.
-    cx.simulate_keystrokes("alt-right");
+    crate::keybindings::press(cx, "alt-right");
     assert_eq!(at(cx), 13, "⌥→ moves by whole words");
     // ⌃⌥⌫ takes the part before the cursor: "Baz" goes.
-    cx.simulate_keystrokes("ctrl-alt-backspace");
+    crate::keybindings::press(cx, "ctrl-alt-backspace");
     assert_eq!(ed.read_with(cx, |e, _| e.buf.text()), "let fooBar = snake_case_name;\n");
 }
 
@@ -129,23 +129,23 @@ fn find_in_selection_limits_find_and_replace_all(cx: &mut TestAppContext) {
     let ed = open(&ws, "f.txt", cx);
     // The two middle lines selected, then ⌘F: it searches only those.
     ed.update(cx, |e, cx| e.select_range(4..12, cx));
-    cx.simulate_keystrokes("cmd-f");
+    crate::keybindings::press(cx, "cmd-f");
     cx.run_until_parked();
     cx.simulate_input("foo");
     cx.run_until_parked();
     let count = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.find.read(cx).match_count().0);
     assert_eq!(count(cx), 2, "opened on several lines: in selection by itself");
-    cx.simulate_keystrokes("alt-cmd-s");
+    crate::keybindings::press(cx, "alt-cmd-s");
     cx.run_until_parked();
     assert_eq!(count(cx), 4, "turned off: the whole file");
-    cx.simulate_keystrokes("alt-cmd-s");
+    crate::keybindings::press(cx, "alt-cmd-s");
     cx.run_until_parked();
     assert_eq!(count(cx), 2, "and on again, for the same lines");
     // Replace all stays inside, and the range follows the change.
-    cx.simulate_keystrokes("alt-cmd-f");
+    crate::keybindings::press(cx, "alt-cmd-f");
     cx.run_until_parked();
     cx.simulate_input("x");
-    cx.simulate_keystrokes("alt-enter");
+    crate::keybindings::press(cx, "alt-enter");
     cx.run_until_parked();
     assert_eq!(ed.read_with(cx, |e, _| e.buf.text()), "foo\nx\nx\nfoo\n");
     assert_eq!(count(cx), 0, "nothing left to find in those lines");
@@ -207,13 +207,13 @@ fn compare_with_clipboard_from_the_menu_and_two_files_from_the_explorer(cx: &mut
 fn a_new_file_stays_with_the_folder_until_saved_or_closed(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |_| {});
     let root = ws.read_with(cx, |ws, cx| ws.root(cx));
-    cx.simulate_keystrokes("cmd-n");
+    crate::keybindings::press(cx, "cmd-n");
     cx.run_until_parked();
     let title = |ws: &gpui::Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.active.map(|a| ws.tab_title(&ws.tabs[a], cx).0));
     assert_eq!(title(&ws, cx).as_deref(), Some("Untitled-1"));
     cx.simulate_input("notes for later");
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-n");
+    crate::keybindings::press(cx, "cmd-n");
     cx.run_until_parked();
     assert_eq!(title(&ws, cx).as_deref(), Some("Untitled-2"), "numbered");
     ws.update(cx, |ws, cx| ws.save_session(cx));
@@ -249,7 +249,7 @@ fn option_cmd_o_opens_the_file_in_its_default_app(cx: &mut TestAppContext) {
     open(&ws, "notes.md", cx);
     let root = ws.read_with(cx, |ws, cx| ws.root(cx));
     crate::live_server::OPENED.with(|o| o.borrow_mut().clear());
-    cx.simulate_keystrokes("alt-cmd-o");
+    crate::keybindings::press(cx, "alt-cmd-o");
     // `open` runs off the main thread.
     wait_for(cx, "the file handed to macOS", |_| crate::live_server::OPENED.with(|o| !o.borrow().is_empty()));
     let opened = crate::live_server::OPENED.with(|o| o.borrow().clone());
@@ -266,7 +266,7 @@ fn saving_asks_when_another_program_changed_the_file(cx: &mut TestAppContext) {
     let ed = ws.read_with(cx, |ws, _| ws.active_editor()).unwrap();
     ed.update(cx, |e, cx| e.apply_format("mine\n", cx));
     std::fs::write(&file, "theirs\n").unwrap();
-    cx.simulate_keystrokes("cmd-s");
+    crate::keybindings::press(cx, "cmd-s");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs\n", "nothing written before the answer");
     cx.update(|window, _| window.refresh());
@@ -275,7 +275,7 @@ fn saving_asks_when_another_program_changed_the_file(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
     ed.update(cx, |e, cx| e.apply_format("mine again\n", cx));
     std::fs::write(&file, "theirs again\n").unwrap();
-    cx.simulate_keystrokes("cmd-s");
+    crate::keybindings::press(cx, "cmd-s");
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     click_on(cx, "dialog-button-Use Theirs");
@@ -314,10 +314,10 @@ fn closed_tabs_are_saved_with_the_session_for_reopening_after_a_restart(cx: &mut
 #[gpui::test]
 fn cmd_f_in_a_terminal_searches_the_terminal(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |_| {});
-    cx.simulate_keystrokes("cmd-t");
+    crate::keybindings::press(cx, "cmd-t");
     cx.run_until_parked();
     assert!(ws.read_with(cx, |ws, _| matches!(ws.active.map(|a| &ws.tabs[a].kind), Some(TabKind::Terminal(_)))), "a terminal in front");
-    cx.simulate_keystrokes("cmd-f");
+    crate::keybindings::press(cx, "cmd-f");
     cx.run_until_parked();
     assert!(ws.read_with(cx, |ws, _| matches!(ws.find_on, Some((_, super::FindOn::Terminal(_))))), "the find bar searches the terminal");
 }
@@ -402,7 +402,7 @@ fn the_views_can_sit_in_the_title_bar_and_the_spaces_in_three_places(cx: &mut Te
 #[gpui::test]
 fn a_full_screen_program_gets_its_keys_before_the_apps_shortcuts(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |_| {});
-    cx.simulate_keystrokes("cmd-t");
+    crate::keybindings::press(cx, "cmd-t");
     cx.run_until_parked();
     let term = ws.read_with(cx, |ws, _| match ws.active.map(|a| &ws.tabs[a].kind) {
         Some(TabKind::Terminal(t)) => t.clone(),
@@ -422,12 +422,12 @@ fn a_full_screen_program_gets_its_keys_before_the_apps_shortcuts(cx: &mut TestAp
     term.read_with(cx, |t, _| t.run("printf '\\033[?1049h'; echo re''ady; cat -v"));
     wait_for(cx, "ready");
     // zellij's ⌥j and ⌃⇧G go to it: not an arrow, not Source Control.
-    cx.simulate_keystrokes("alt-j ctrl-shift-g enter");
+    crate::keybindings::press(cx, "alt-j ctrl-shift-g enter");
     wait_for(cx, "^[j^G");
     assert!(ws.read_with(cx, |ws, _| ws.side != Side::Git || !ws.side_visible), "Source Control didn't open");
     // ⌘ shortcuts stay the app's: ⌘T opens another terminal.
     let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
-    cx.simulate_keystrokes("cmd-t");
+    crate::keybindings::press(cx, "cmd-t");
     cx.run_until_parked();
     assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), tabs + 1);
 }
@@ -439,7 +439,7 @@ fn programs_find_the_keyboard_protocol_and_pictures(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
         std::fs::write(dir.join("ask.py"), "import sys,termios,tty\nfd=sys.stdin.fileno();old=termios.tcgetattr(fd);tty.setraw(fd)\nsys.stdout.write('\\x1b[?u\\x1b[c');sys.stdout.flush()\nr=b''\nwhile not r.endswith(b'c'): r+=sys.stdin.buffer.read(1)\ntermios.tcsetattr(fd,termios.TCSADRAIN,old)\nprint('GOT'+r.decode().replace('\\x1b','^'))\n").unwrap();
     });
-    cx.simulate_keystrokes("cmd-t");
+    crate::keybindings::press(cx, "cmd-t");
     cx.run_until_parked();
     let term = ws.read_with(cx, |ws, _| match ws.active.map(|a| &ws.tabs[a].kind) {
         Some(TabKind::Terminal(t)) => t.clone(),
@@ -518,7 +518,7 @@ fn files_are_formatted_when_saved_by_hand_and_by_themselves(cx: &mut TestAppCont
     ed.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Changed));
     autosaved(cx);
     assert_eq!(disk("a.sql"), "select a,b from t;\n");
-    cx.simulate_keystrokes("cmd-s");
+    crate::keybindings::press(cx, "cmd-s");
     cx.run_until_parked();
     assert_eq!(disk("a.sql"), formatted, "by hand");
 
@@ -527,7 +527,7 @@ fn files_are_formatted_when_saved_by_hand_and_by_themselves(cx: &mut TestAppCont
     ed.update(cx, |e, cx| e.apply_format("select 2;\n", cx));
     autosaved(cx);
     assert_eq!(disk("a.sql"), "select 2;\n");
-    cx.simulate_keystrokes("cmd-s");
+    crate::keybindings::press(cx, "cmd-s");
     cx.run_until_parked();
     assert_eq!(disk("a.sql"), "select 2;\n");
     ws.update(cx, |ws, _| ws.settings.format_on_save = true);
@@ -543,7 +543,7 @@ fn files_are_formatted_when_saved_by_hand_and_by_themselves(cx: &mut TestAppCont
     // One that can't be formatted is saved all the same, and ⌘S says why.
     let ed = open(cx, "a.sql");
     ed.update(cx, |e, cx| e.apply_format("<<<<<<< ours\nselect 1;\n=======\nselect 2;\n>>>>>>> theirs\n", cx));
-    cx.simulate_keystrokes("cmd-s");
+    crate::keybindings::press(cx, "cmd-s");
     cx.run_until_parked();
     assert!(disk("a.sql").starts_with("<<<<<<< ours\nselect 1;"));
     assert!(ws.read_with(cx, |ws, _| ws.message.as_ref().is_some_and(|m| m.0.contains("not formatted. Resolve the merge conflicts first"))));
@@ -598,14 +598,14 @@ fn usages_fill_their_tab_stay_and_open_what_is_picked(cx: &mut TestAppContext) {
         w.focus(&e.focus_target(cx), cx);
         e.go_to(0, 18, cx);
     });
-    cx.simulate_keystrokes("f12");
+    crate::keybindings::press(cx, "f12");
     let (summary, rows) = wait(cx);
     assert_eq!(summary, "1 use, 1 import in 1 file");
     assert_eq!(rows, ["Used", "shop.ts", "3: format(1);", "Imported or declared", "shop.ts", "1: import { format } from './money';"]);
     assert!(ws.read_with(cx, |ws, _| ws.side == Side::Usages && ws.side_visible));
     assert!(cx.debug_bounds("side-tab-usages").is_some());
     // Down to the first use, Enter opens it with the name selected; the list stays.
-    cx.simulate_keystrokes("down down down enter");
+    crate::keybindings::press(cx, "down down down enter");
     cx.run_until_parked();
     let at = ws.read_with(cx, |ws, cx| {
         let e = ws.active_editor().unwrap();
@@ -622,7 +622,7 @@ fn usages_fill_their_tab_stay_and_open_what_is_picked(cx: &mut TestAppContext) {
     });
     cx.simulate_input("format(3);");
     shop.update(cx, |e, cx| e.go_to(2, 1, cx));
-    cx.simulate_keystrokes("shift-f12");
+    crate::keybindings::press(cx, "shift-f12");
     let (summary, rows) = wait(cx);
     assert!(rows.contains(&"5: format(3);".to_string()), "{summary} {rows:?}");
     // Folding a file, and Refresh keeping it so.
@@ -640,7 +640,7 @@ fn usages_fill_their_tab_stay_and_open_what_is_picked(cx: &mut TestAppContext) {
 
 /// A terminal in front with a real shell, and a wait for something on its screen.
 fn terminal_showing(ws: &gpui::Entity<Workspace>, cx: &mut VisualTestContext) -> gpui::Entity<crate::terminal::TerminalView> {
-    cx.simulate_keystrokes("cmd-t");
+    crate::keybindings::press(cx, "cmd-t");
     cx.run_until_parked();
     ws.read_with(cx, |ws, _| match ws.active.map(|a| &ws.tabs[a].kind) {
         Some(TabKind::Terminal(t)) => t.clone(),
@@ -667,7 +667,7 @@ fn cmd_a_selects_the_whole_terminal(cx: &mut TestAppContext) {
     // More than a screen: the history counts.
     term.read_with(cx, |t, _| t.run("for i in $(seq 1 200); do echo line-$i-; done; echo the-$((1+1))nd-end"));
     assert!(shown_within(&term, "the-2nd-end", cx));
-    cx.simulate_keystrokes("cmd-a cmd-c");
+    crate::keybindings::press(cx, "cmd-a cmd-c");
     let text = cx.read_from_clipboard().and_then(|c| c.text()).expect("copied");
     assert!(text.contains("line-1-") && text.contains("line-200-") && text.contains("the-2nd-end"), "{} characters", text.len());
     assert!(!text.ends_with("\n\n"), "without the empty lines under it");
@@ -695,7 +695,7 @@ fn a_drag_goes_to_a_program_that_asks_for_every_movement(cx: &mut TestAppContext
     cx.simulate_mouse_down(a, gpui::MouseButton::Left, shift);
     cx.simulate_mouse_move(b, gpui::MouseButton::Left, shift);
     cx.simulate_mouse_up(b, gpui::MouseButton::Left, shift);
-    cx.simulate_keystrokes("cmd-c");
+    crate::keybindings::press(cx, "cmd-c");
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("ready"));
     assert!(!term.read_with(cx, |t, _| t.screen_text().contains("[<0;1;1M")));
 }

@@ -450,7 +450,7 @@ impl PrView {
                                     .items_center()
                                     .gap(px(8.))
                                     .child(self.render_replies(replies::Target::Comment, cx))
-                                    .child(div().flex_1().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(busy.map(|b| format!("{b}…")).unwrap_or_else(|| "⌘Enter to send".into())))
+                                    .child(div().flex_1().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(busy.map(|b| format!("{b}…")).unwrap_or_else(|| crate::keybindings::text("⌘Enter to send").into_owned())))
                                     .when(!self.comment_input.read(cx).text().is_empty(), |d| d.child(action_button("pr-comment-cancel", "Cancel", Btn::Ghost).on_click(cx.listener(|v, _, _, cx| v.comment_input.update(cx, |e, cx| e.set_text("", cx))))))
                                     .when(d.state != "MERGED", |el| {
                                         let typed = !self.comment_input.read(cx).text().trim().is_empty();

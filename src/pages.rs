@@ -788,8 +788,20 @@ fn part_of(runs: &[TextRun], a: usize, b: usize) -> Vec<TextRun> {
     out
 }
 
+/// The system's text, as the app gets it, for tests.
+#[cfg(all(test, target_os = "macos"))]
+pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {
+    Arc::new(gpui_apple::AppleTextSystem::new())
+}
+#[cfg(all(test, not(target_os = "macos")))]
+pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {
+    let text = gpui_wgpu::CosmicTextSystem::new("DejaVu Sans");
+    gpui::PlatformTextSystem::add_fonts(&text, crate::theme::own_fonts()).expect("the app's fonts");
+    Arc::new(text)
+}
+
 /// Text shaped as in the app, for tests.
 #[cfg(test)]
 pub fn test_text() -> Arc<TextSystem> {
-    Arc::new(TextSystem::new(Arc::new(gpui_apple::AppleTextSystem::new())))
+    Arc::new(TextSystem::new(platform_text()))
 }

@@ -100,7 +100,7 @@ impl GitView {
         let commit_msg = cx.new(|cx| {
             let mut ed = Editor::new(EditorMode::MultiLine, cx);
             ed.font_size = 12.;
-            ed.placeholder = "Message (⌘Enter to commit)".into();
+            ed.placeholder = crate::keybindings::shown("Message (⌘Enter to commit)");
             ed.suggest = Some(git::more::CoAuthors::hook(&coauthors));
             ed.wrap = true;
             ed

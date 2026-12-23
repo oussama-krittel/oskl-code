@@ -778,9 +778,9 @@ mod tests {
         };
         // The theme first.
         let was = crate::theme::current();
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         assert_ne!(crate::theme::current(), was);
-        cx.simulate_keystrokes("up");
+        crate::keybindings::press(cx, "up");
         assert_eq!(crate::theme::current(), was);
         assert!(cx.debug_bounds("welcome-nav-top").is_none(), "the layout is the second step");
         click(cx, "welcome-next");
@@ -795,7 +795,7 @@ mod tests {
             assert_eq!(ws.settings.spaces, crate::settings::SpacesAt::Outer);
         });
         click(cx, "welcome-back");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         click(cx, "welcome-nav-side");
         click(cx, "welcome-left");
         click(cx, "welcome-spaces-inner");

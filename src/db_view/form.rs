@@ -324,7 +324,7 @@ impl DbView {
         let fields = if kind == Kind::Sqlite {
             div().flex().flex_col().gap(px(16.)).child(row().child(cell(db_label, ff(6, &f.database, 400.))).child(choose("db-choose-file", f.database.clone(), cx)))
         } else if f.conn.use_url && url_ok {
-            div().flex().flex_col().gap(px(16.)).child(cell("Connection string", ff(7, &f.url, 560.))).child(indented(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child("Kept in your Keychain, like passwords.")))
+            div().flex().flex_col().gap(px(16.)).child(cell("Connection string", ff(7, &f.url, 560.))).child(indented(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(crate::keybindings::shown("Kept in your Keychain, like passwords."))))
         } else {
             div()
                 .flex()
@@ -332,7 +332,7 @@ impl DbView {
                 .gap(px(16.))
                 .child(row().child(cell("Host", ff(2, &f.host, 360.))).child(cell(if kind == Kind::RabbitMq { "API port" } else { "Port" }, ff(3, &f.port, 96.))))
                 .child(row().child(cell("Username", ff(4, &f.user, 260.))).child(cell("Password", ff(5, &f.password, 260.))))
-                .when(f.saved, |d| d.child(indented(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child("Password saved in your Keychain: leave it empty to keep it"))))
+                .when(f.saved, |d| d.child(indented(div().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(crate::keybindings::shown("Password saved in your Keychain: leave it empty to keep it")))))
                 .child(cell(db_label, ff(6, &f.database, 260.)))
         };
         let options = div()

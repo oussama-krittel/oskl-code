@@ -121,7 +121,7 @@ pub fn empty_state(name: &str, title: impl Into<SharedString>, hint: impl Into<S
         .text_color(theme::fg_dim())
         .child(icon(name, theme::fg_muted()).size(px(22.)))
         .child(div().text_size(px(14.)).text_color(theme::fg_bright()).child(title.into()))
-        .child(div().max_w(px(380.)).min_w_0().w_full().child(hint.into()))
+        .child(div().max_w(px(380.)).min_w_0().w_full().child(crate::keybindings::shown(hint)))
 }
 
 /// A dialog centered near the top of the window, over a dimmed backdrop as big as the window.
@@ -229,11 +229,11 @@ impl Render for TextTooltip {
 }
 
 pub fn tooltip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_, cx| cx.new(|_| TextTooltip(text.into())).into()
+    move |_, cx| cx.new(|_| TextTooltip(crate::keybindings::shown(text))).into()
 }
 
 pub fn tooltip_text(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
+    let text: SharedString = crate::keybindings::shown(text);
     move |_, cx| cx.new(|_| TextTooltip(text.clone())).into()
 }
 
@@ -586,7 +586,7 @@ pub fn kbd(text: impl Into<SharedString>) -> Div {
         .bg(theme::ghost_fill())
         .text_color(theme::fg_dim())
         .text_size(theme::text_sm())
-        .child(text.into())
+        .child(crate::keybindings::shown(text))
 }
 
 /// A form field's caption.
@@ -648,7 +648,7 @@ pub fn pop_danger<V>(label: impl Into<SharedString>, act: impl Fn(&mut V, &mut W
 
 /// `keys`: its shortcut, or a dim detail, shown at the right.
 pub fn pop_item<V>(label: impl Into<SharedString>, keys: impl Into<SharedString>, act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Option<PopItem<V>> {
-    Some(PopItem { label: label.into(), keys: keys.into(), act: std::rc::Rc::new(act), kind: PopKind::Normal, checked: false, sel: None })
+    Some(PopItem { label: crate::keybindings::shown(label), keys: crate::keybindings::shown(keys), act: std::rc::Rc::new(act), kind: PopKind::Normal, checked: false, sel: None })
 }
 
 /// Draws a view's open menu; `slot` is where the view keeps it (cleared by a pick, Esc or a click outside).

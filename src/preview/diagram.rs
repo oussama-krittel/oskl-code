@@ -201,7 +201,7 @@ impl PreviewView {
                                             None => div().size_full().child(picture),
                                         }
                                         .on_scroll(cx.listener(|v, e: &ScrollEvent, window, cx| {
-                                            if e.modifiers.platform {
+                                            if crate::keybindings::cmd(&e.modifiers) {
                                                 cx.stop_propagation();
                                                 let by = f32::from(e.delta.pixel_delta(window.line_height()).y);
                                                 v.zoom_at(e.position, (by / 200.).exp(), cx);

@@ -280,7 +280,7 @@ impl NotePage {
             self.drag = Some(Drag::Size { b, id, from: (x, y), start, moved: false });
             return cx.notify();
         }
-        let more = ev.modifiers.shift || ev.modifiers.platform;
+        let more = ev.modifiers.shift || crate::keybindings::cmd(&ev.modifiers);
         let mut ids = self.picked.clone().filter(|p| p.0 == b).map(|p| p.1).or(self.shape.filter(|_| self.head.b == b).map(|s| vec![s])).unwrap_or_default();
         self.leave_shape();
         self.head = Pos { b, at: 0 };

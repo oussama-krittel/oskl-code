@@ -41,7 +41,10 @@ mod md_export;
 mod md_links;
 mod md_write;
 mod merge_view;
+#[cfg(target_os = "macos")]
 mod native_bar;
+#[cfg(not(target_os = "macos"))]
+mod window_frame;
 mod update;
 mod usages;
 mod usages_panel;
@@ -49,7 +52,15 @@ mod notes;
 mod office;
 mod pages;
 mod pdf;
+#[cfg(target_os = "macos")]
+mod pdf_mac;
+#[cfg(not(target_os = "macos"))]
+mod pdf_other;
 mod pdf_text;
+#[cfg(target_os = "macos")]
+mod pdf_text_mac;
+#[cfg(not(target_os = "macos"))]
+mod pdf_text_other;
 mod pinch;
 mod pr_panel;
 mod pptx;
@@ -65,6 +76,7 @@ mod session;
 mod signature;
 mod symbols;
 mod system;
+mod watch;
 mod settings;
 mod table;
 mod term_gfx;
@@ -134,12 +146,20 @@ pub fn open_window_with(root: PathBuf, file: Option<PathBuf>, cx: &mut App) {
         // The bar drawn at the top moves the window and takes the double click (`moves_window`).
         app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(600.), px(400.))),
+        // Outside macOS the app draws its own frame and buttons (`window_frame`), and the desktop
+        // knows it by this name.
+        #[cfg(not(target_os = "macos"))]
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        #[cfg(not(target_os = "macos"))]
+        app_id: Some("dev.oskl.code".into()),
         focus: true,
         show: true,
         ..Default::default()
     };
     theme::sync_kit(cx);
     cx.open_window(options, |window, cx| {
+        #[cfg(not(target_os = "macos"))]
+        window_frame::when_closed(window, cx);
         let ws = cx.new(|cx| Workspace::new(root, window, cx));
         // Bring back this project's splits, files and terminals.
         ws.update(cx, |ws, cx| ws.restore_session(window, cx));
@@ -213,7 +233,7 @@ fn main() {
         let fonts = std::thread::spawn(move || text.all_font_names());
         keybindings::init_kit(cx);
         theme::init_fonts(fonts.join().unwrap_or_default());
-        if !theme::load_icon_font() {
+        if !theme::load_icon_font(cx) {
             eprintln!("[oskl] the terminal's icon font didn't load");
         }
         editor::bind_keys();

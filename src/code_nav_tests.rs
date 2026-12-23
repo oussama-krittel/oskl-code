@@ -80,7 +80,7 @@ fn clicking_a_change_mark_peeks_at_the_old_lines_and_esc_closes_it(cx: &mut Test
     for id in ["peek-stage", "peek-revert", "peek-diff", "peek-old", "peek-new"] {
         assert!(shown(cx, id), "{id}");
     }
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     cx.run_until_parked();
     assert!(!ed.read_with(cx, |e, _| e.peek_open()), "Esc closes it");
 
@@ -169,7 +169,7 @@ fn the_peek_opens_the_editable_diff(cx: &mut TestAppContext) {
 fn go_to_symbol_lists_filters_and_jumps(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, repo);
     let ed = open(&ws, cx, "lib.rs");
-    cx.simulate_keystrokes("cmd-shift-o");
+    crate::keybindings::press(cx, "cmd-shift-o");
     cx.run_until_parked();
     assert!(ws.read_with(cx, |ws, _| ws.cmd_mode) == Some(CmdMode::Symbols), "⌘⇧O opens the symbol list");
     let labels = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.cmd_items.iter().map(|i| i.label.clone()).collect::<Vec<_>>());
@@ -177,7 +177,7 @@ fn go_to_symbol_lists_filters_and_jumps(cx: &mut TestAppContext) {
     ws.update(cx, |ws, cx| ws.cmd.update(cx, |c, cx| c.set_text("gm", cx)));
     cx.run_until_parked();
     assert_eq!(labels(cx), ["gamma"], "fuzzy filtering");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     cx.run_until_parked();
     assert!(ws.read_with(cx, |ws, _| ws.cmd_mode) == None);
     assert_eq!(ed.read_with(cx, |e, _| e.cursor_rc()), (7, 7), "the cursor is on the name");

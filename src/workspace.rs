@@ -770,7 +770,7 @@ pub struct Workspace {
     tool_task: Option<Task<()>>,
     format_save_task: Option<Task<()>>,
     watch_task: Option<Task<()>>,
-    _watcher: Option<notify::RecommendedWatcher>,
+    _watcher: Option<crate::watch::Watch>,
     /// Live Server, while it runs (one at a time); its menu in the status bar, if open.
     live: Option<crate::live_server::LiveServer>,
     live_menu: Option<Point<Pixels>>,
@@ -1304,8 +1304,7 @@ impl Workspace {
             return;
         }
         if let Some(w) = self._watcher.as_mut() {
-            use notify::Watcher;
-            let _ = w.watch(&dir, notify::RecursiveMode::Recursive);
+            w.add(&dir);
         }
         let folder = cx.new(|cx| Repo::at(dir.clone(), cx));
         self.folders.push(folder);
@@ -1316,8 +1315,7 @@ impl Workspace {
         let Some(ix) = self.folders.iter().position(|f| f.read(cx).root == dir) else { return };
         self.folders.remove(ix);
         if let Some(w) = self._watcher.as_mut() {
-            use notify::Watcher;
-            let _ = w.unwatch(dir);
+            w.remove(dir);
         }
         self.refresh_repos(window, cx);
     }
@@ -1603,6 +1601,7 @@ impl Workspace {
     }
 
     fn flash(&mut self, msg: String, err: bool, cx: &mut Context<Self>) {
+        let msg = crate::keybindings::text(&msg).into_owned();
         self.message = Some((msg, err));
         self.message_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(if err { 8 } else { 4 })).await;
@@ -4295,7 +4294,10 @@ impl Workspace {
         }
         self.native_bar_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(900)).await;
+            #[cfg(target_os = "macos")]
             this.update(cx, |_, _| crate::native_bar::clear()).ok();
+            #[cfg(not(target_os = "macos"))]
+            let _ = this;
         }));
     }
 
@@ -4872,7 +4874,7 @@ impl Workspace {
                     .child(side_choice("sidebar-left", "Left", !right, cx))
                     .child(side_choice("sidebar-right", "Right", right, cx)),
             )
-            .child(div().px(px(14.)).pt(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child("⌘K ⌘B"))
+            .child(div().px(px(14.)).pt(px(3.)).text_size(px(10.)).text_color(theme::fg_muted()).child(crate::keybindings::shown("⌘K ⌘B")))
             .child(section("Editor"))
             .child(
                 div()
@@ -4918,7 +4920,7 @@ impl Workspace {
                         ws.side = Side::Keys;
                         ws.focus_sidebar(window, cx);
                     }))
-                    .child("Keyboard shortcuts…  (⌘K ⌘S)"),
+                    .child(crate::keybindings::shown("Keyboard shortcuts…  (⌘K ⌘S)")),
             );
         // The version and its updates stay in view, whatever is scrolled above them.
         div().flex().flex_col().size_full().child(all).child(self.render_update_settings(cx))
@@ -5683,7 +5685,7 @@ impl Workspace {
                 .filter_map(|(name, detail, takes_arg)| {
                     let (score, positions) = util::fuzzy(text, name)?;
                     let bonus = if name.starts_with(text) { 100 } else { 0 };
-                    Some((score + bonus, CmdItem { label: name.to_string(), detail: detail.to_string(), value: name.to_string(), positions, exec: !takes_arg }))
+                    Some((score + bonus, CmdItem { label: name.to_string(), detail: crate::keybindings::text(detail).into_owned(), value: name.to_string(), positions, exec: !takes_arg }))
                 })
                 .collect();
             items.sort_by(|a, b| b.0.cmp(&a.0));
@@ -6306,18 +6308,13 @@ impl Workspace {
     // ------------------------------------------------------------ file watching
 
     fn start_watcher(&mut self, cx: &mut Context<Self>) {
-        use notify::{RecursiveMode, Watcher};
         let root = self.root(cx);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
-        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(ev) = res
-                && !matches!(ev.kind, notify::EventKind::Access(_))
-            {
-                let _ = tx.unbounded_send(ev.paths);
-            }
-        });
-        let Ok(mut watcher) = watcher else { return };
-        if watcher.watch(&root, RecursiveMode::Recursive).is_err() {
+        let watcher = crate::watch::Watch::new(Box::new(move |paths| {
+            let _ = tx.unbounded_send(paths);
+        }));
+        let Some(mut watcher) = watcher else { return };
+        if !watcher.add(&root) {
             return;
         }
         self._watcher = Some(watcher);
@@ -6753,9 +6750,9 @@ impl Workspace {
                         div().size(px(7.)).rounded_full().bg(color).when(on, |d| d.shadow(vec![gpui::BoxShadow { inset: false, color: color.opacity(0.7), offset: gpui::point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.) }])).into_any_element()
                     })
                     .child(svg().path(crate::assets::vtext_path(&name)).w(px(tw)).h(px(th)).flex_none().text_color(if on { theme::fg_bright() } else { theme::fg_dim() }))
-                    .when(i < 9, |d| d.child(div().text_size(px(9.)).text_color(if on { color } else { theme::fg_muted() }).child(format!("⌃{}", i + 1))))
+                    .when(i < 9, |d| d.child(div().text_size(px(9.)).text_color(if on { color } else { theme::fg_muted() }).child(crate::keybindings::shown(format!("⌃{}", i + 1)))))
             });
-            let keys = |k: &'static str| div().text_size(px(9.)).text_color(theme::fg_muted()).child(k);
+            let keys = |k: &'static str| div().text_size(px(9.)).text_color(theme::fg_muted()).child(crate::keybindings::shown(k));
             deferred(
                 div()
                     .id("space-panel")
@@ -6834,7 +6831,7 @@ impl Workspace {
                             })),
                     )
                     .child(div().mb(px(4.)).child(keys("⌃⌘N")))
-                    .child(div().mb(px(10.)).text_size(px(9.)).text_color(theme::fg_muted()).child("⌃⌘↑↓"))
+                    .child(div().mb(px(10.)).text_size(px(9.)).text_color(theme::fg_muted()).child(crate::keybindings::shown("⌃⌘↑↓")))
                     // Slides out of the strip.
                     .with_animation("space-panel-open", gpui::Animation::new(Duration::from_millis(130)).with_easing(gpui::ease_out_quint()), |d, t| d.w(px(12. + 38. * t)).opacity(0.35 + 0.65 * t)),
             )
@@ -6931,7 +6928,7 @@ impl Workspace {
                         .gap(px(8.))
                         .child(div().size(px(9.)).rounded(px(5.)).bg(color))
                         .child(div().flex_1().text_color(theme::fg_bright()).font_weight(FontWeight::MEDIUM).child(sp.name.clone()))
-                        .when(i < 9, |d| d.child(div().text_size(px(11.)).text_color(theme::fg_muted()).child(format!("⌃{}", i + 1)))),
+                        .when(i < 9, |d| d.child(div().text_size(px(11.)).text_color(theme::fg_muted()).child(crate::keybindings::shown(format!("⌃{}", i + 1))))),
                 )
                 .child(div().h(px(170.)).flex().child(self.mini_layout(layout, panes, color, cx)))
         });
@@ -7515,7 +7512,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
                     .on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx)))
-                    .child("Open Folder…   ⌘O"),
+                    .child(crate::keybindings::shown("Open Folder…   ⌘O")),
             )
             .when(!recent.is_empty(), |d| d.child(div().mt(px(22.)).mb(px(4.)).text_size(px(11.)).text_color(theme::fg_muted()).child("Recent")))
             .children(recent.into_iter().enumerate().map(|(i, f)| {
@@ -8250,6 +8247,15 @@ fn edge_under_bar(left: bool) -> Div {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.draw(window, cx);
+        #[cfg(not(target_os = "macos"))]
+        let page = crate::window_frame::around(page, window);
+        page
+    }
+}
+
+impl Workspace {
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.ask.is_none() && let Some(ask) = self.pending_ask.take() {
             self.open_ask(ask, window, cx);
         }
@@ -8965,7 +8971,7 @@ mod ui_tests {
             e.resolve_conflict(0, crate::editor::ConflictAction::Both, cx);
         });
         assert_eq!(ed.read_with(cx, |e, _| e.text()), "ours\ntheirs\nkeep\n");
-        cx.simulate_keystrokes("cmd-s");
+        crate::keybindings::press(cx, "cmd-s");
         cx.run_until_parked();
         assert!(ws.read_with(cx, |ws, cx| ws.repo.read(cx).status.conflicts.is_empty()), "saved without markers → staged");
         ws.update_in(cx, |ws, window, cx| ws.git_panel.update(cx, |p, cx| p.commit(None, false, false, window, cx)));
@@ -9045,11 +9051,11 @@ mod ui_tests {
         ws.update_in(cx, |ws, window, cx| ws.open_cmd(CmdMode::Command, "abcd", window, cx));
         cx.run_until_parked();
         assert_eq!(cursor(&ws, cx), 4);
-        cx.simulate_keystrokes("left");
+        crate::keybindings::press(cx, "left");
         assert_eq!(cursor(&ws, cx), 3, "plain arrow");
-        cx.simulate_keystrokes("ctrl-alt-j");
+        crate::keybindings::press(cx, "ctrl-alt-j");
         assert_eq!(cursor(&ws, cx), 2, "⌃⌥J should act as ←");
-        cx.simulate_keystrokes("ctrl-alt-l ctrl-alt-l");
+        crate::keybindings::press(cx, "ctrl-alt-l ctrl-alt-l");
         assert_eq!(cursor(&ws, cx), 4, "⌃⌥L should act as →");
     }
 
@@ -9059,22 +9065,22 @@ mod ui_tests {
         // File finder (⌘P)
         ws.update_in(cx, |ws, window, cx| ws.open_cmd(CmdMode::Files, "abcd", window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-alt-j");
+        crate::keybindings::press(cx, "ctrl-alt-j");
         assert_eq!(cursor(&ws, cx), 3, "finder: ⌃⌥J should act as ←");
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         // Project search box (⇧⌘F)
-        cx.simulate_keystrokes("cmd-shift-f");
+        crate::keybindings::press(cx, "cmd-shift-f");
         cx.run_until_parked();
         let query = ws.read_with(cx, |ws, cx| ws.search.read(cx).query.clone());
         query.update(cx, |q, cx| q.set_text("abcd", cx));
         cx.run_until_parked();
         let pos = |cx: &mut VisualTestContext| query.read_with(cx, |q, _| q.buf.sel.head);
         assert_eq!(pos(cx), 4);
-        cx.simulate_keystrokes("left");
+        crate::keybindings::press(cx, "left");
         assert_eq!(pos(cx), 3, "search: plain arrow");
-        cx.simulate_keystrokes("ctrl-alt-j");
+        crate::keybindings::press(cx, "ctrl-alt-j");
         assert_eq!(pos(cx), 2, "search: ⌃⌥J should act as ←");
-        cx.simulate_keystrokes("ctrl-alt-l");
+        crate::keybindings::press(cx, "ctrl-alt-l");
         assert_eq!(pos(cx), 3, "search: ⌃⌥L should act as →");
     }
 
@@ -9122,35 +9128,35 @@ mod ui_tests {
         cx.run_until_parked();
         let ed = ws.read_with(cx, |ws, _| ws.active_editor()).expect("editor open");
         let sel = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.buf.sel.range());
-        cx.simulate_keystrokes("cmd-f");
+        crate::keybindings::press(cx, "cmd-f");
         cx.run_until_parked();
         cx.simulate_input("foo");
         cx.run_until_parked();
         assert_eq!(sel(cx), 0..3, "typing jumps to the first match");
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         assert_eq!(sel(cx), 12..15, "↓ goes to the next match");
-        cx.simulate_keystrokes("ctrl-alt-k");
+        crate::keybindings::press(cx, "ctrl-alt-k");
         cx.run_until_parked();
         assert_eq!(sel(cx), 16..19, "⌃⌥K (mapped ↓) goes to the next match");
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         assert_eq!(sel(cx), 0..3, "wraps around");
-        cx.simulate_keystrokes("up");
+        crate::keybindings::press(cx, "up");
         assert_eq!(sel(cx), 16..19, "↑ goes back, wrapping");
-        cx.simulate_keystrokes("ctrl-alt-i");
+        crate::keybindings::press(cx, "ctrl-alt-i");
         cx.run_until_parked();
         assert_eq!(sel(cx), 12..15, "⌃⌥I (mapped ↑) goes back");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert_eq!(sel(cx), 16..19, "Enter goes to the next match");
         // Replace all, as one undo step.
-        cx.simulate_keystrokes("alt-cmd-f");
+        crate::keybindings::press(cx, "alt-cmd-f");
         cx.run_until_parked();
         cx.simulate_input("baz");
-        cx.simulate_keystrokes("alt-enter");
+        crate::keybindings::press(cx, "alt-enter");
         cx.run_until_parked();
         assert_eq!(ed.read_with(cx, |e, _| e.buf.text()), "baz one\nbar baz\nbaz end\n");
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         assert!(ws.read_with(cx, |ws, _| ws.find_on.is_none()), "Esc closes the bar");
-        cx.simulate_keystrokes("cmd-z");
+        crate::keybindings::press(cx, "cmd-z");
         assert_eq!(ed.read_with(cx, |e, _| e.buf.text()), "foo one\nbar foo\nfoo end\n", "one undo restores all");
     }
 
@@ -9163,13 +9169,13 @@ mod ui_tests {
         cx.run_until_parked();
         let ed = ws.read_with(cx, |ws, _| ws.active_editor()).expect("editor open");
         ed.update(cx, |e, _| e.buf.sel = crate::buffer::Sel::at(4));
-        cx.simulate_keystrokes("cmd-d cmd-d cmd-d");
+        crate::keybindings::press(cx, "cmd-d cmd-d cmd-d");
         assert_eq!(ed.read_with(cx, |e, _| e.buf.extra.len()), 2, "⌘D ×3 → three cursors");
         cx.simulate_input("bc");
         assert_eq!(ed.read_with(cx, |e, _| e.buf.text()), "let bc = bc + bc;\n");
-        cx.simulate_keystrokes("cmd-z");
+        crate::keybindings::press(cx, "cmd-z");
         assert_eq!(ed.read_with(cx, |e, _| e.buf.text()), "let a = a + a;\n");
-        cx.simulate_keystrokes("cmd-d escape");
+        crate::keybindings::press(cx, "cmd-d escape");
         assert!(ed.read_with(cx, |e, _| e.buf.extra.is_empty()), "Esc goes back to one cursor");
     }
 
@@ -9183,15 +9189,15 @@ mod ui_tests {
         let ed = ws.read_with(cx, |ws, _| ws.active_editor()).expect("editor open");
         ed.update(cx, |e, _| e.buf.sel = crate::buffer::Sel::at(9));
         let sels = |cx: &mut gpui::VisualTestContext| ed.read_with(cx, |e, _| (e.buf.sel.range(), e.buf.extra.len()));
-        cx.simulate_keystrokes("cmd-d cmd-d");
+        crate::keybindings::press(cx, "cmd-d cmd-d");
         assert_eq!(sels(cx), (12..15, 1), "goes down to the last one");
-        cx.simulate_keystrokes("cmd-d");
+        crate::keybindings::press(cx, "cmd-d");
         assert_eq!(sels(cx), (0..3, 2), "then wraps to the first");
-        cx.simulate_keystrokes("cmd-d");
+        crate::keybindings::press(cx, "cmd-d");
         assert_eq!(sels(cx), (4..7, 3), "all four picked, view stays on the last one added");
-        cx.simulate_keystrokes("cmd-d");
+        crate::keybindings::press(cx, "cmd-d");
         assert_eq!(sels(cx), (8..11, 3), "the next ⌘D goes back to the one the run started on");
-        cx.simulate_keystrokes("cmd-d");
+        crate::keybindings::press(cx, "cmd-d");
         assert_eq!(sels(cx), (8..11, 3), "and stays there");
     }
 
@@ -9212,29 +9218,29 @@ mod ui_tests {
 
         cx.simulate_input("<Vi");
         assert_eq!(first(cx).as_deref(), Some("View"), "components from the file and React Native");
-        cx.simulate_keystrokes("tab");
+        crate::keybindings::press(cx, "tab");
         cx.simulate_input(" sty");
         assert_eq!(first(cx).as_deref(), Some("style"));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert!(text(cx).ends_with("<View style={}"), "props that take code get braces: {:?}", text(cx));
         cx.simulate_input("s}>");
         assert!(text(cx).ends_with("<View style={s}></View>"), "> closes the tag: {:?}", text(cx));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert!(text(cx).ends_with("<View style={s}>\n  \n</View>"), "Enter opens the pair: {:?}", text(cx));
         cx.simulate_input("<Text>hi</");
         assert!(text(cx).ends_with("<Text>hi</Text>\n</View>"), "</ steps over the tag > added: {:?}", text(cx));
         cx.simulate_input("<Text>");
-        cx.simulate_keystrokes("right right right right right right right");
+        crate::keybindings::press(cx, "right right right right right right right");
         cx.simulate_input("x</");
         assert!(text(cx).ends_with("<Text>hi</Text><Text></Text>x</View>\n</View>"), "</ finishes the innermost open tag: {:?}", text(cx));
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
 
         ed.update(cx, |e, _| e.buf.sel = crate::buffer::Sel::at(0));
         cx.simulate_input("import Card from './co");
         assert_eq!(first(cx).as_deref(), Some("components"));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert_eq!(first(cx).as_deref(), Some("Card"), "a folder opens straight into its files");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert!(text(cx).starts_with("import Card from './components/Cardimport"), "{:?}", text(cx));
     }
 
@@ -9257,30 +9263,30 @@ mod ui_tests {
         let put = |cx: &mut gpui::VisualTestContext, row: usize, col: usize| ed.update(cx, |e, _| e.buf.sel = crate::buffer::Sel::at(e.buf.rc_to_pos(row, col)));
 
         put(cx, 2, 2);
-        cx.simulate_keystrokes("f12");
+        crate::keybindings::press(cx, "f12");
         assert_eq!(at(cx), ("app.tsx".into(), (1, 9)), "same file");
         put(cx, 3, 3);
-        cx.simulate_keystrokes("f12");
+        crate::keybindings::press(cx, "f12");
         cx.run_until_parked();
         assert_eq!(at(cx), ("Button.tsx".into(), (2, 16)), "imported component");
-        cx.simulate_keystrokes("ctrl--");
+        crate::keybindings::press(cx, "ctrl--");
         assert_eq!(at(cx), ("app.tsx".into(), (3, 3)), "back to where the jump started");
-        cx.simulate_keystrokes("ctrl--");
+        crate::keybindings::press(cx, "ctrl--");
         assert_eq!(at(cx), ("app.tsx".into(), (2, 2)), "back past a jump within the file");
-        cx.simulate_keystrokes("ctrl-shift--");
+        crate::keybindings::press(cx, "ctrl-shift--");
         assert_eq!(at(cx), ("app.tsx".into(), (3, 3)));
-        cx.simulate_keystrokes("ctrl-shift--");
+        crate::keybindings::press(cx, "ctrl-shift--");
         assert_eq!(at(cx), ("Button.tsx".into(), (2, 16)), "forward again");
 
         ws.update_in(cx, |ws, window, cx| ws.open_file(file.clone(), None, false, window, cx));
         put(cx, 4, 3);
-        cx.simulate_keystrokes("f12");
+        crate::keybindings::press(cx, "f12");
         cx.run_until_parked();
         assert_eq!(at(cx), ("money.ts".into(), (0, 13)), "not imported: found in the project");
 
         ws.update_in(cx, |ws, window, cx| ws.open_file(file.clone(), None, false, window, cx));
         put(cx, 0, 27);
-        cx.simulate_keystrokes("f12");
+        crate::keybindings::press(cx, "f12");
         cx.run_until_parked();
         assert_eq!(at(cx), ("Button.tsx".into(), (0, 0)), "import path opens the file");
     }
@@ -9335,20 +9341,20 @@ mod ui_tests {
         assert_eq!(line(cx, 2), "  <ViewBox style={s.a}>");
         assert_eq!(line(cx, 5), "  </ViewBox>", "the closing tag follows");
         assert_eq!(line(cx, 3), "    <View />", "other tags stay");
-        cx.simulate_keystrokes("backspace backspace backspace");
+        crate::keybindings::press(cx, "backspace backspace backspace");
         assert_eq!(line(cx, 5), "  </View>", "deleting follows too");
 
         // From a closing tag back to its opening tag; one undo puts both back.
         ed.update(cx, |e, cx| e.go_to(4, 18, cx));
         cx.simulate_input("Line");
         assert_eq!(line(cx, 4), "    <TextLine>hi</TextLine>");
-        cx.simulate_keystrokes("cmd-z");
+        crate::keybindings::press(cx, "cmd-z");
         assert_eq!(line(cx, 4), "    <Text>hi</Text>", "undo restores both");
 
         // Tab after an abbreviation writes the markup (React Native: Views and styles).
         ed.update(cx, |e, cx| e.go_to(8, 2, cx));
         cx.simulate_input("View.card>Text*2");
-        cx.simulate_keystrokes("tab");
+        crate::keybindings::press(cx, "tab");
         let text = ed.read_with(cx, |e, _| e.buf.text());
         assert!(text.contains("const B = () => (\n  <View style={styles.card}>\n    <Text></Text>\n    <Text></Text>\n  </View>\n);"), "{text}");
         assert_eq!(ed.read_with(cx, |e, _| e.cursor_rc()), (9, 10), "the cursor waits in the first Text");
@@ -9357,12 +9363,12 @@ mod ui_tests {
         let end = ed.read_with(cx, |e, _| e.buf.line_count() - 1);
         ed.update(cx, |e, cx| e.go_to(end, 0, cx));
         cx.simulate_input("const y = a.b");
-        cx.simulate_keystrokes("escape tab");
+        crate::keybindings::press(cx, "escape tab");
         assert!(ed.read_with(cx, |e, _| e.buf.text()).contains("const y = a.b"), "not expanded");
 
         // Deleting the rest of the line inside a tag name doesn't rename the partner.
         ed.update(cx, |e, cx| e.go_to(2, 5, cx));
-        cx.simulate_keystrokes("ctrl-k");
+        crate::keybindings::press(cx, "ctrl-k");
         assert_eq!(line(cx, 2), "  <Vi");
         assert_eq!(line(cx, 5), "  </View>", "an unfinished tag doesn't drag its partner along");
     }
@@ -9494,16 +9500,16 @@ mod ui_tests {
         cx.run_until_parked();
         assert_eq!(diff.read_with(cx, |d, _| d.selection_text()), "A", "the new line");
         assert_eq!(diff_shown(cx).as_deref(), Some("a.txt"), "twice on text selects; it doesn't open the file");
-        cx.simulate_keystrokes("cmd-c");
+        crate::keybindings::press(cx, "cmd-c");
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("A"));
         let (from, to) = (text_at(cx, "diff-text-0-new"), text_at(cx, "diff-text-1-new") + gpui::point(gpui::px(200.), gpui::px(0.)));
         cx.simulate_mouse_down(from - gpui::point(gpui::px(2.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
         cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-c");
+        crate::keybindings::press(cx, "cmd-c");
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("a\nA"), "a drag over both lines, the new side only");
-        cx.simulate_keystrokes("cmd-a cmd-c");
+        crate::keybindings::press(cx, "cmd-a cmd-c");
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("a\nA\n"), "⌘A: the whole new version, as in the file");
 
         // Rows that go away keep their old debug bounds, so ask the panel what's open.
@@ -9544,7 +9550,7 @@ mod ui_tests {
         let d = diff(cx);
         assert!(!d.read_with(cx, |d, _| d.show_blame), "off by default");
         assert_eq!(d.read_with(cx, |d, _| d.blame_authors(false)), ["Ann", "Bob"], "read anyway, for the selected line's note");
-        cx.simulate_keystrokes("b");
+        crate::keybindings::press(cx, "b");
         cx.run_until_parked();
         assert!(d.read_with(cx, |d, _| d.show_blame));
         assert_eq!(d.read_with(cx, |d, _| d.blame_authors(true)), ["Ann", "Ann"], "old side: the removed line is Ann's");
@@ -9556,10 +9562,10 @@ mod ui_tests {
         cx.run_until_parked();
         assert!(!d.read_with(cx, |d, _| d.show_blame), "the status bar switched it off");
         d.update_in(cx, |d, window, cx| window.focus(&d.focus_target(cx), cx));
-        cx.simulate_keystrokes("down down");
+        crate::keybindings::press(cx, "down down");
         cx.run_until_parked();
         assert!(cx.debug_bounds("blame-note-new").is_some() && cx.debug_bounds("blame-note-old").is_some(), "the selected line shows its author on both sides");
-        cx.simulate_keystrokes("b");
+        crate::keybindings::press(cx, "b");
         cx.run_until_parked();
 
         // The next diff opens with blame on too.
@@ -9607,17 +9613,17 @@ mod ui_tests {
         let tree_row = |cx: &mut VisualTestContext| cx.debug_bounds("settings-tab-general").map(|b| b.size.height);
 
         // ⌘⇧+ (it arrives as ⌘+) zooms the interface only; ⌘= still zooms the code.
-        cx.simulate_keystrokes("cmd-+ cmd-+");
+        crate::keybindings::press(cx, "cmd-+ cmd-+");
         assert!((crate::ui::scale() - 1.2).abs() < 1e-4, "{}", crate::ui::scale());
         assert_eq!(code(cx), before, "code text keeps its size");
-        cx.simulate_keystrokes("cmd-)");
+        crate::keybindings::press(cx, "cmd-)");
         assert_eq!(crate::ui::scale(), 1.);
-        cx.simulate_keystrokes("cmd-=");
+        crate::keybindings::press(cx, "cmd-=");
         assert_eq!(code(cx), before + 1.);
         assert_eq!(crate::ui::scale(), 1., "and ⌘= leaves the interface alone");
 
         // ⌘, opens Settings; its buttons do the same, and the interface really grows.
-        cx.simulate_keystrokes("cmd-,");
+        crate::keybindings::press(cx, "cmd-,");
         cx.run_until_parked();
         let small = tree_row(cx).expect("Settings is shown");
         let click = |cx: &mut VisualTestContext, sel: &'static str| {
@@ -9638,12 +9644,12 @@ mod ui_tests {
         cx.run_until_parked();
         assert_eq!(crate::theme::current(), crate::theme::Theme::Light, "shown while picking");
         assert_eq!(crate::theme::bg_editor(), crate::theme::c(0xffffff));
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         cx.run_until_parked();
         assert_eq!(crate::theme::current(), crate::theme::Theme::Default, "Esc goes back");
         click(cx, "theme-pick");
         cx.simulate_input("Light");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert_eq!(crate::theme::current(), crate::theme::Theme::Light, "Enter keeps it");
         crate::theme::set(crate::theme::Theme::Default);
@@ -9705,7 +9711,7 @@ mod ui_tests {
         crate::ui::set_scale(1.);
 
         // The output panel's top edge: grabbed a little above its line, dragged up 80px.
-        cx.simulate_keystrokes("cmd-j");
+        crate::keybindings::press(cx, "cmd-j");
         cx.run_until_parked();
         let height = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.output_h);
         let h = height(cx);
@@ -9933,7 +9939,7 @@ mod ui_tests {
         cx.run_until_parked();
         let first = ws.read_with(cx, |ws, _| ws.focused_pane);
         assert!(cx.debug_bounds(Box::leak(format!("pane-focus-line-{first}").into_boxed_str())).is_some());
-        cx.simulate_keystrokes("cmd-\\");
+        crate::keybindings::press(cx, "cmd-\\");
         cx.run_until_parked();
         cx.update(|w, _| w.refresh());
         cx.run_until_parked();
@@ -10047,14 +10053,14 @@ mod ui_tests {
         let spec = crate::request::DiffSpec { path: "a.txt".into(), old_path: None, left: crate::git::Rev::Commit("HEAD".into()), right: crate::git::Rev::Index, back: None };
         ws.update_in(cx, |ws, window, cx| ws.open_diff(spec, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-f");
+        crate::keybindings::press(cx, "cmd-f");
         cx.simulate_input("beta");
         cx.run_until_parked();
         assert_eq!(count(cx), (3, Some(0)), "both sides searched: old beta, new beta two, beta three");
         assert!(ws.read_with(cx, |ws, cx| ws.find_target(cx).is_some()), "the bar shows on the diff");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert_eq!(count(cx).1, Some(1), "Enter goes to the next match");
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         assert!(ws.read_with(cx, |ws, _| ws.find_on.is_none()));
 
         // Editable diff (working tree): the bar shows on its editor side.
@@ -10062,7 +10068,7 @@ mod ui_tests {
         let spec = crate::request::DiffSpec { path: "a.txt".into(), old_path: None, left: crate::git::Rev::Index, right: crate::git::Rev::Working, back: None };
         ws.update_in(cx, |ws, window, cx| ws.open_diff(spec, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-f");
+        crate::keybindings::press(cx, "cmd-f");
         cx.simulate_input("four");
         cx.run_until_parked();
         assert!(ws.read_with(cx, |ws, cx| ws.find_target(cx).is_some()), "the bar shows on the editable diff too");
@@ -10088,9 +10094,9 @@ mod ui_tests {
         cx.run_until_parked();
         let letters = "abcdefghijklmnopqrstuvwxyz";
         for k in letters.chars() {
-            cx.simulate_keystrokes(&k.to_string());
+            crate::keybindings::press(cx, &k.to_string());
         }
-        cx.simulate_keystrokes("space shift-g");
+        crate::keybindings::press(cx, "space shift-g");
         cx.simulate_input(": /!");
         cx.run_until_parked();
         let msg = ws.read_with(cx, |ws, cx| ws.git_panel.read(cx).commit_input.read(cx).text());
@@ -10103,7 +10109,7 @@ mod ui_tests {
         let file = ws.read_with(cx, |ws, cx| ws.root(cx)).join("a.txt");
         ws.update(cx, |ws, cx| ws.tree.update(cx, |t, _| t.select(file)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("r cmd-a");
+        crate::keybindings::press(cx, "r cmd-a");
         cx.simulate_input("x: /!sdo");
         cx.run_until_parked();
         let name = ws.read_with(cx, |ws, cx| ws.tree.read(cx).naming_text(cx));
@@ -10122,7 +10128,7 @@ mod ui_tests {
         });
         ws.update_in(cx, |ws, window, cx| window.focus(&ws.tree.read(cx).focus_target(cx), cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("a");
+        crate::keybindings::press(cx, "a");
         cx.simulate_input("home");
         cx.run_until_parked();
         let input = ws.read_with(cx, |ws, cx| ws.tree.read(cx).naming_input()).expect("the name box");
@@ -10171,7 +10177,7 @@ mod ui_tests {
         // A file shows its diff beside the files, and Enter opens nothing more.
         click(cx, "commit-file-c.txt");
         assert!(page(cx).is_some() && cx.debug_bounds("open-file").is_some(), "beside the files");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert_eq!(page(cx).map(|p| p.0), Some("dev...feature".into()), "still the comparison");
         let tabs = ws.read_with(cx, |ws, _| ws.tabs.iter().filter(|t| matches!(t.kind, TabKind::Commit(_))).count());
@@ -10245,7 +10251,7 @@ mod ui_tests {
         assert!(detail.contains(".env.local") && detail.contains("pay.ts:1") && detail.contains("Stripe"), "{detail}");
         assert!(!detail.contains("abcdefghijklmnop"), "the key itself isn't shown: {detail}");
         assert_eq!(sel, n, "Enter means Cancel here");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert_eq!(git_out(&root, &["rev-list", "--count", "HEAD"]), "1", "cancelled: nothing committed");
 
@@ -10268,7 +10274,7 @@ mod ui_tests {
         std::fs::write(root.join("README.md"), md).unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("README.md"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-shift-v");
+        crate::keybindings::press(cx, "cmd-shift-v");
         cx.run_until_parked();
         let b = |cx: &mut VisualTestContext, s: String| cx.debug_bounds(Box::leak(s.into_boxed_str())).unwrap_or_else(|| panic!("table cell on screen"));
         for r in 0..4 {
@@ -10315,7 +10321,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("report.md"), md).unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("report.md"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-k v");
+        crate::keybindings::press(cx, "cmd-k v");
         cx.run_until_parked();
         let b = |cx: &mut VisualTestContext, s: String| cx.debug_bounds(Box::leak(s.into_boxed_str()));
         let mut w = 1300.;
@@ -10345,7 +10351,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("flow.md"), None, false, window, cx));
         cx.run_until_parked();
         let ed = ws.read_with(cx, |ws, _| ws.active_editor()).unwrap();
-        cx.simulate_keystrokes("cmd-k v");
+        crate::keybindings::press(cx, "cmd-k v");
         cx.run_until_parked();
         let shown = cx.debug_bounds("md-mermaid-1").expect("the diagram is drawn");
         assert!(shown.size.width > gpui::px(100.) && shown.size.height > gpui::px(20.), "{shown:?}");
@@ -10404,7 +10410,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("people.csv"), "name,city,note\nAda,London,\"likes, commas\"\nGrace,NYC,\n").unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("people.csv"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-k v");
+        crate::keybindings::press(cx, "cmd-k v");
         let preview = || ws.read_with(cx, |ws, _| ws.tabs.iter().find_map(|t| match &t.kind {
             TabKind::Preview(v) => Some(v.clone()),
             _ => None,
@@ -10473,7 +10479,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             _ => None,
         }));
         let copied = |cx: &mut VisualTestContext| {
-            cx.simulate_keystrokes("cmd-c");
+            crate::keybindings::press(cx, "cmd-c");
             cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default()
         };
         let drag = |cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>| {
@@ -10488,12 +10494,12 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("note.md"), "# Title\n\nFirst para with **bold** and [a link](https://example.com).\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nlet x = 1;\nlet y = 2;\n```\n").unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("note.md"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-k v");
+        crate::keybindings::press(cx, "cmd-k v");
         wait_for(cx, "the page", |cx| cx.debug_bounds("md-para-0").is_some());
         let para = cx.debug_bounds("md-para-0").unwrap();
         drag(cx, para.origin + gpui::point(gpui::px(1.), gpui::px(4.)), gpui::point(para.right() - gpui::px(1.), para.top() + gpui::px(4.)));
         assert_eq!(copied(cx), "First para with bold and a link.", "a drag over the paragraph");
-        cx.simulate_keystrokes("cmd-a");
+        crate::keybindings::press(cx, "cmd-a");
         assert_eq!(copied(cx), "Title\nFirst para with bold and a link.\na\tb\n1\t2\nlet x = 1;\nlet y = 2;", "⌘A: the whole page");
         // A click starts afresh: nothing selected.
         cx.simulate_click(para.center(), gpui::Modifiers::none());
@@ -10503,7 +10509,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("people.csv"), "name,city\nAda,London\nGrace,NYC\n").unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("people.csv"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-k v");
+        crate::keybindings::press(cx, "cmd-k v");
         wait_for(cx, "the table", |cx| preview(cx).is_some_and(|p| p.read_with(cx, |v, _| v.table()).is_some()) && cx.debug_bounds("table").is_some());
         let table = preview(cx).unwrap().read_with(cx, |v, _| v.table()).unwrap();
         let c = cx.debug_bounds("table").unwrap().center();
@@ -10514,7 +10520,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             cx.notify();
         });
         assert_eq!(copied(cx), "Ada\tLondon\nGrace\tNYC");
-        cx.simulate_keystrokes("cmd-a");
+        crate::keybindings::press(cx, "cmd-a");
         assert_eq!(copied(cx), "name\tcity\nAda\tLondon\nGrace\tNYC");
 
         // PDF: a drag along the first line of text, then a double click on a word.
@@ -10558,7 +10564,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         wait_for(cx, "the document", |cx| cx.debug_bounds("pages").is_some());
         let c = cx.debug_bounds("pages").unwrap().center();
         cx.simulate_click(c, gpui::Modifiers::none());
-        cx.simulate_keystrokes("cmd-a");
+        crate::keybindings::press(cx, "cmd-a");
         assert_eq!(copied(cx), "Dear team\nName\tQty\nThanks");
     }
 
@@ -10596,7 +10602,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         cx.simulate_click(below, gpui::Modifiers::none());
         assert_eq!(table.read_with(cx, |t, _| t.sel), Some((0, 1)));
         assert_eq!(table.read_with(cx, |t, _| t.cell_text(0, 1)), "a long piece of text that does not fit in its cell at all");
-        cx.simulate_keystrokes("down right");
+        crate::keybindings::press(cx, "down right");
         assert_eq!(table.read_with(cx, |t, _| t.sel), Some((1, 2)));
     }
 
@@ -10645,7 +10651,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("doc.md"), md).unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("doc.md"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-k v");
+        crate::keybindings::press(cx, "cmd-k v");
         cx.run_until_parked();
         let preview = ws.read_with(cx, |ws, _| ws.tabs.iter().find_map(|t| match &t.kind {
             TabKind::Preview(v) => Some(v.clone()),
@@ -10719,7 +10725,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("d.md"), big).unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("d.md"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-shift-v");
+        crate::keybindings::press(cx, "cmd-shift-v");
         let settle = |cx: &mut VisualTestContext| {
             for _ in 0..4 {
                 cx.run_until_parked();
@@ -10778,7 +10784,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("long.md"), md).unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("long.md"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-shift-v");
+        crate::keybindings::press(cx, "cmd-shift-v");
         let settle = |cx: &mut VisualTestContext| {
             for _ in 0..3 {
                 cx.run_until_parked();
@@ -10816,19 +10822,19 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let page = cx.debug_bounds("preview-markdown").unwrap().center();
         cx.simulate_click(page, gpui::Modifiers::none());
         let y = |cx: &mut VisualTestContext| -(preview.read_with(cx, |v, _| v.page_scroll().0.y) / gpui::px(1.));
-        cx.simulate_keystrokes("down down");
+        crate::keybindings::press(cx, "down down");
         settle(cx);
         assert_eq!(y(cx), 80., "two lines down");
-        cx.simulate_keystrokes("up");
+        crate::keybindings::press(cx, "up");
         settle(cx);
         assert_eq!(y(cx), 40.);
-        cx.simulate_keystrokes("pagedown");
+        crate::keybindings::press(cx, "pagedown");
         settle(cx);
         assert!(y(cx) > 200., "a screen down: {}", y(cx));
-        cx.simulate_keystrokes("end");
+        crate::keybindings::press(cx, "end");
         settle(cx);
         assert_eq!(y(cx), max, "the end");
-        cx.simulate_keystrokes("home");
+        crate::keybindings::press(cx, "home");
         settle(cx);
         assert_eq!(y(cx), 0.);
     }
@@ -10851,7 +10857,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
                 _ => None,
             }).collect::<Vec<_>>())
         };
-        cx.simulate_keystrokes("cmd-k v");
+        crate::keybindings::press(cx, "cmd-k v");
         cx.run_until_parked();
         assert_eq!(previews(cx), vec![("Preview README.md".to_string(), 2)]);
         assert_eq!(ws.read_with(cx, |ws, _| ws.panes.len()), 2, "beside, in a new split");
@@ -10893,7 +10899,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
                 let (r, c) = e.buf.pos_to_rc(at);
                 e.go_to(r, c, cx)
             });
-            cx.simulate_keystrokes("cmd-k cmd-i");
+            crate::keybindings::press(cx, "cmd-k cmd-i");
             cx.run_until_parked();
         };
 
@@ -10901,13 +10907,13 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         key(cx, pos("formatMoney", 1));
         assert_eq!(card(cx), Some(("function formatMoney(cents: number, currency = 'EUR'): string".into(), "Formats cents as money.".into())));
         assert!(cx.debug_bounds("hover-card").is_some());
-        cx.simulate_keystrokes("right");
+        crate::keybindings::press(cx, "right");
         assert_eq!(card(cx), None, "moving the cursor closes it");
 
         // Not imported: found across the project in the background.
         key(cx, pos("clamp", 0));
         assert_eq!(card(cx).map(|c| c.0).as_deref(), Some("const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))"));
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         assert_eq!(card(cx), None, "Esc closes it");
         key(cx, pos("nothing", 0));
         assert_eq!(card(cx), None, "nothing to show for an unknown name");
@@ -10967,10 +10973,10 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert!(!open(cx), "and moving away closes it");
         // ⌘K ⌘I opens it from the keyboard; Esc closes it.
         ed.update(cx, |e, cx| e.go_to(0, 12, cx));
-        cx.simulate_keystrokes("cmd-k cmd-i");
+        crate::keybindings::press(cx, "cmd-k cmd-i");
         cx.run_until_parked();
         assert!(open(cx));
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         cx.run_until_parked();
         assert!(!open(cx));
     }
@@ -10996,9 +11002,9 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
 
         // New file at the root (root row selected), typed into the name box.
         select(cx, root.clone());
-        cx.simulate_keystrokes("a");
+        crate::keybindings::press(cx, "a");
         cx.simulate_input("new.ts");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert!(root.join("new.ts").is_file(), "created");
         assert_eq!(ws.read_with(cx, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone())), Some(root.join("new.ts")), "and opened");
@@ -11006,28 +11012,28 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         // Rename: the name box selects the name without the extension.
         ws.update_in(cx, |ws, window, cx| window.focus(&ws.tree.read(cx).focus_target(cx), cx));
         select(cx, root.join("new.ts"));
-        cx.simulate_keystrokes("f2");
+        crate::keybindings::press(cx, "f2");
         cx.simulate_input("renamed");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert!(root.join("renamed.ts").is_file() && !root.join("new.ts").exists());
         assert_eq!(ws.read_with(cx, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone())), Some(root.join("renamed.ts")), "the open tab follows");
 
         // Copy a.ts into src, then again (gets a Finder-style name).
         select(cx, root.join("a.ts"));
-        cx.simulate_keystrokes("cmd-c");
+        crate::keybindings::press(cx, "cmd-c");
         select(cx, root.join("src"));
-        cx.simulate_keystrokes("cmd-v");
+        crate::keybindings::press(cx, "cmd-v");
         select(cx, root.join("src"));
-        cx.simulate_keystrokes("cmd-v");
+        crate::keybindings::press(cx, "cmd-v");
         assert_eq!(std::fs::read_to_string(root.join("src/a.ts")).unwrap(), "a");
         assert!(root.join("src/a copy.ts").is_file() && root.join("a.ts").is_file());
 
         // Cut renamed.ts into src: moved, and its tab follows.
         select(cx, root.join("renamed.ts"));
-        cx.simulate_keystrokes("cmd-x");
+        crate::keybindings::press(cx, "cmd-x");
         select(cx, root.join("src"));
-        cx.simulate_keystrokes("cmd-v");
+        crate::keybindings::press(cx, "cmd-v");
         cx.run_until_parked();
         assert!(root.join("src/renamed.ts").is_file() && !root.join("renamed.ts").exists());
         assert_eq!(ws.read_with(cx, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone())), Some(root.join("src/renamed.ts")));
@@ -11035,9 +11041,9 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         // Delete asks first; Cancel leaves the file alone.
         ws.update_in(cx, |ws, window, cx| window.focus(&ws.tree.read(cx).focus_target(cx), cx));
         select(cx, root.join("b.ts"));
-        cx.simulate_keystrokes("cmd-backspace");
+        crate::keybindings::press(cx, "cmd-backspace");
         assert!(ws.read_with(cx, |ws, _| ws.ask.is_some()), "asks before moving to the Trash");
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         assert!(ws.read_with(cx, |ws, _| ws.ask.is_none()), "Esc cancels");
         cx.run_until_parked();
         assert!(root.join("b.ts").is_file());
@@ -11098,7 +11104,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert!(cx.debug_bounds("scm-menu").is_none(), "which one would it act on?");
         click(cx, "group-menu-web");
         assert!(cx.debug_bounds("menu-Pull").is_some() && cx.debug_bounds("menu-Stage all changes").is_some());
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         cx.run_until_parked();
         let height = |cx: &mut VisualTestContext| cx.debug_bounds("changes-group-docs").unwrap().top() - cx.debug_bounds("changes-group-api").unwrap().top();
         let before = height(cx);
@@ -11241,7 +11247,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             cx.run_until_parked();
         };
         let left = gpui::MouseButton::Left;
-        let (none, cmd, shift) = (gpui::Modifiers::none(), gpui::Modifiers::command(), gpui::Modifiers::shift());
+        let (none, cmd, shift) = (gpui::Modifiers::none(), crate::keybindings::held(), gpui::Modifiers::shift());
         let picks = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, cx| ws.tree.read(cx).picks().iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().to_string()).collect::<Vec<_>>());
         let active = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, cx| ws.active_editor().and_then(|e| e.read(cx).path.clone()));
 
@@ -11259,13 +11265,13 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         // The keyboard: ⇧↑ grows it.
         click(cx, "tree-row-m2.ts", none, left);
         assert_eq!(picks(cx), ["m2.ts"], "a plain click picks one");
-        cx.simulate_keystrokes("shift-down shift-down shift-up");
+        crate::keybindings::press(cx, "shift-down shift-down shift-up");
         assert_eq!(picks(cx), ["m2.ts", "m3.ts"]);
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         assert_eq!(picks(cx), ["m4.ts"]);
         // The project's folder is never one of several.
         click(cx, "tree-row-m1.ts", none, left);
-        cx.simulate_keystrokes("g");
+        crate::keybindings::press(cx, "g");
         click(cx, "tree-row-m2.ts", cmd, left);
         assert_eq!(picks(cx), ["m2.ts"]);
 
@@ -11279,29 +11285,29 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         // Copy and paste into a folder: both, picked there; then cut moves both back.
         click(cx, "menu-Copy", none, left);
         click(cx, "tree-row-lib", none, left);
-        cx.simulate_keystrokes("cmd-v");
+        crate::keybindings::press(cx, "cmd-v");
         assert!(root.join("lib/m2.ts").is_file() && root.join("lib/m4.ts").is_file() && root.join("m2.ts").is_file());
         assert_eq!(picks(cx), ["lib/m2.ts", "lib/m4.ts"]);
-        cx.simulate_keystrokes("cmd-d");
+        crate::keybindings::press(cx, "cmd-d");
         assert_eq!(picks(cx), ["lib/m2 copy.ts", "lib/m4 copy.ts"]);
-        cx.simulate_keystrokes("cmd-x");
+        crate::keybindings::press(cx, "cmd-x");
         click(cx, "tree-row-m1.ts", none, left);
-        cx.simulate_keystrokes("cmd-v");
+        crate::keybindings::press(cx, "cmd-v");
         assert!(root.join("m2 copy.ts").is_file() && !root.join("lib/m2 copy.ts").exists());
         assert_eq!(picks(cx), ["m2 copy.ts", "m4 copy.ts"]);
 
         // Enter opens them all.
         let open = |cx: &mut gpui::VisualTestContext| ws.read_with(cx, |ws, _| ws.tabs.len());
         let before = open(cx);
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert_eq!(open(cx), before + 2);
 
         // ⌘A takes everything shown, Esc goes back to one.
         click(cx, "tree-row-m1.ts", none, left);
-        cx.simulate_keystrokes("cmd-a");
+        crate::keybindings::press(cx, "cmd-a");
         assert!(picks(cx).len() > 8 && picks(cx).contains(&"lib/x.ts".to_string()));
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         assert_eq!(picks(cx).len(), 1);
 
         // Dragged onto a folder: both move there once confirmed.
@@ -11323,7 +11329,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click(cx, "tree-row-lib", none, left);
         click(cx, "tree-row-m2.ts", cmd, left);
         click(cx, "tree-row-m3.ts", cmd, left);
-        cx.simulate_keystrokes("cmd-backspace");
+        crate::keybindings::press(cx, "cmd-backspace");
         let (title, detail) = ws.read_with(cx, |ws, _| ws.ask.as_ref().map(|a| (a.ask.title.clone(), a.ask.detail.clone())).expect("it asks"));
         assert_eq!(title, "Are you sure you want to delete these 3 items?");
         assert!(detail.starts_with("lib/\nm2.ts\nm3.ts\n"), "{detail}");
@@ -11366,9 +11372,9 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click(cx, "tree-row-a.ts", 1);
         assert_eq!(active(cx), Some(root.join("a.ts")), "previewed");
         assert!(tree_focused(cx), "single click keeps the keyboard in the explorer");
-        cx.simulate_keystrokes("cmd-c");
+        crate::keybindings::press(cx, "cmd-c");
         click(cx, "tree-row-src", 1);
-        cx.simulate_keystrokes("cmd-v");
+        crate::keybindings::press(cx, "cmd-v");
         assert!(root.join("src/a.ts").is_file(), "⌘C ⌘V copied the file, not text");
         assert_eq!(std::fs::read_to_string(root.join("a.ts")).unwrap(), "const a = 1;\n");
 
@@ -11376,18 +11382,18 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click(cx, "tree-row-a.ts", 1);
         click(cx, "tree-new-file", 1);
         cx.simulate_input("fresh.ts");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert!(root.join("fresh.ts").is_file(), "typed into the name box");
         click(cx, "tree-new-folder", 1);
         cx.simulate_input("lib");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert!(root.join("lib").is_dir());
 
         // Delete from a clicked row asks, and never touches the open file's text.
         click(cx, "tree-row-b.ts", 1);
-        cx.simulate_keystrokes("cmd-backspace");
+        crate::keybindings::press(cx, "cmd-backspace");
         assert!(ws.read_with(cx, |ws, _| ws.ask.is_some()), "⌘⌫ asks to move b.ts to the Trash");
         let at = cx.debug_bounds("dialog-button-Cancel").expect("Cancel on screen").center();
         cx.simulate_click(at, gpui::Modifiers::none());
@@ -11411,15 +11417,15 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let ed = ws.read_with(cx, |ws, _| ws.active_editor()).expect("editor open");
         let row = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.cursor_rc().0);
         ed.update(cx, |e, _| e.buf.sel = crate::buffer::Sel::at(0));
-        cx.simulate_keystrokes("alt-cmd-[");
+        crate::keybindings::press(cx, "alt-cmd-[");
         assert!(ed.read_with(cx, |e, _| e.is_folded(0)));
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         assert_eq!(row(cx), 3, "↓ jumps over the folded body");
-        cx.simulate_keystrokes("up");
+        crate::keybindings::press(cx, "up");
         assert_eq!(row(cx), 0);
-        cx.simulate_keystrokes("alt-cmd-]");
+        crate::keybindings::press(cx, "alt-cmd-]");
         assert!(!ed.read_with(cx, |e, _| e.is_folded(0)));
-        cx.simulate_keystrokes("down cmd-right");
+        crate::keybindings::press(cx, "down cmd-right");
         cx.simulate_input("(");
         assert!(ed.read_with(cx, |e, _| e.buf.line(1)).ends_with("one();()"), "( auto-closes");
     }
@@ -11435,18 +11441,18 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let ed = ws.read_with(cx, |ws, _| ws.active_editor()).unwrap();
         let rc = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.cursor_rc());
         ed.update(cx, |e, _| e.buf.sel = crate::buffer::Sel::at(0));
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         assert_eq!(rc(cx).0, 1, "no wrap: ↓ goes to the next line");
-        cx.simulate_keystrokes("up alt-z");
+        crate::keybindings::press(cx, "up alt-z");
         cx.run_until_parked();
         assert!(crate::editor::word_wrap());
         let segs = ed.read_with(cx, |e, _| e.seg_starts(0).len());
         assert!(segs > 2, "the long line wraps into several rows ({segs})");
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         let (row, col) = rc(cx);
         assert_eq!(row, 0, "wrapped: ↓ stays in the same line, one screen row down");
         assert!(col > 0);
-        cx.simulate_keystrokes("alt-z");
+        crate::keybindings::press(cx, "alt-z");
         cx.run_until_parked();
         assert!(!crate::editor::word_wrap());
         assert_eq!(ed.read_with(cx, |e, _| e.seg_starts(0).len()), 1);
@@ -11463,13 +11469,13 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let head = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.buf.sel.head);
         let start = head(cx);
         let top = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.scroll_top());
-        cx.simulate_keystrokes("ctrl-cmd-k ctrl-cmd-k ctrl-cmd-k");
+        crate::keybindings::press(cx, "ctrl-cmd-k ctrl-cmd-k ctrl-cmd-k");
         assert!(top(cx) > 0., "⌃⌘K scrolls the view down");
         let scrolled = top(cx);
-        cx.simulate_keystrokes("ctrl-cmd-i");
+        crate::keybindings::press(cx, "ctrl-cmd-i");
         assert!(top(cx) < scrolled, "⌃⌘I scrolls back up");
         assert_eq!(head(cx), start, "⌃⌘K/I leave the cursor where it is");
-        cx.simulate_keystrokes("ctrl-alt-k");
+        crate::keybindings::press(cx, "ctrl-alt-k");
         assert_ne!(head(cx), start, "⌃⌥K is ↓ and moves the cursor");
     }
 
@@ -11478,9 +11484,9 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let (ws, cx) = setup(cx);
         let panes = |ws: &gpui::Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.panes.len());
         assert_eq!(panes(&ws, cx), 1);
-        cx.simulate_keystrokes("cmd-\\ escape");
+        crate::keybindings::press(cx, "cmd-\\ escape");
         assert_eq!(panes(&ws, cx), 2, "⌘\\ splits right");
-        cx.simulate_keystrokes("cmd-shift-\\ escape");
+        crate::keybindings::press(cx, "cmd-shift-\\ escape");
         assert_eq!(panes(&ws, cx), 3, "⌘⇧\\ splits down");
     }
 
@@ -11488,7 +11494,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
     fn focus_wraps_like_reading_past_the_edges(cx: &mut TestAppContext) {
         let (ws, cx) = setup(cx);
         // A 2×2 grid: left | right, each cut top / bottom.
-        cx.simulate_keystrokes("cmd-\\ escape");
+        crate::keybindings::press(cx, "cmd-\\ escape");
         let tr = ws.read_with(cx, |ws, _| ws.focused_pane);
         let tl = ws.read_with(cx, |ws, _| ws.panes.iter().map(|p| p.id).find(|id| *id != tr).unwrap());
         ws.update_in(cx, |ws, window, cx| {
@@ -11505,7 +11511,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let go = |cx: &mut gpui::VisualTestContext, from: usize, keys: &str| {
             ws.update(cx, |ws, _| ws.set_focused_pane(from));
             cx.run_until_parked();
-            cx.simulate_keystrokes(keys);
+            crate::keybindings::press(cx, keys);
             ws.read_with(cx, |ws, _| ws.focused_pane)
         };
         assert_eq!(go(cx, tr, "cmd-alt-right"), bl, "→ at the right edge: next row, leftmost");
@@ -11537,7 +11543,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let root = ws.read_with(cx, |ws, cx| ws.root(cx));
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         // Left split cut in two (top / bottom), right split full height — like the screenshot.
-        cx.simulate_keystrokes("cmd-\\ escape");
+        crate::keybindings::press(cx, "cmd-\\ escape");
         let right = ws.read_with(cx, |ws, _| ws.focused_pane);
         let left = ws.read_with(cx, |ws, _| ws.panes.iter().map(|p| p.id).find(|id| *id != right).unwrap());
         ws.update_in(cx, |ws, window, cx| {
@@ -11547,7 +11553,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             ws.open_file(root.join("a.txt"), None, false, window, cx);
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-alt-shift-down");
+        crate::keybindings::press(cx, "cmd-alt-shift-down");
         cx.run_until_parked();
         ws.read_with(cx, |ws, _| {
             assert_eq!(ws.panes.len(), 4, "nothing below the right split: it splits down");
@@ -11555,7 +11561,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             assert!(holder != left && holder != right, "file went to the new split, not bottom-left");
         });
         // Now there's a split right below: moving up goes back into it, no new split.
-        cx.simulate_keystrokes("cmd-alt-shift-up");
+        crate::keybindings::press(cx, "cmd-alt-shift-up");
         cx.run_until_parked();
         ws.read_with(cx, |ws, _| {
             assert_eq!(ws.panes.len(), 4);
@@ -11608,7 +11614,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         std::fs::write(root.join("b.txt"), "bee\n").unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("a.txt"), Some(3), false, window, cx));
-        cx.simulate_keystrokes("cmd-\\ escape");
+        crate::keybindings::press(cx, "cmd-\\ escape");
         ws.update_in(cx, |ws, window, cx| {
             ws.open_file(root.join("b.txt"), None, false, window, cx);
             ws.save_session(cx);
@@ -11659,7 +11665,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let (row, chip) = inside(cx);
         assert!(chip.right() <= row.right() + gpui::px(1.) && chip.left() >= row.left() - gpui::px(1.), "the last opened is in view: {chip:?} in {row:?}");
         // The first: scrolled back to it.
-        cx.simulate_keystrokes("cmd-1");
+        crate::keybindings::press(cx, "cmd-1");
         let (row, chip) = inside(cx);
         assert!(chip.left() >= row.left() - gpui::px(1.) && chip.right() <= row.right() + gpui::px(1.), "the first is in view: {chip:?} in {row:?}");
         // The wheel moves the row sideways.
@@ -11698,7 +11704,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let type_in = |cx: &mut VisualTestContext, text: &str| {
             let ed = tab.read_with(cx, |t, _| t.editor_in_card()).expect("typing in the card");
             ed.update(cx, |e, cx| e.set_text(text, cx));
-            cx.simulate_keystrokes("enter");
+            crate::keybindings::press(cx, "enter");
             cx.run_until_parked();
         };
         // Lines: _id 1, n 2, name 3, tags 4, addr 5, note 6.
@@ -11771,7 +11777,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert!(tab.read_with(cx, |t, _| t.card_error(0)).is_some_and(|e| e.contains("ObjectId")), "{:?}", tab.read_with(cx, |t, _| t.card_error(0)));
         assert!(cx.debug_bounds("db-doc-bar-0").is_some(), "shown in the bar");
         assert!(tab.read_with(cx, |t, _| t.editor_in_card()).is_some(), "the box stays to fix it");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert!(tab.read_with(cx, |t, _| t.card_error(0)).is_some(), "Enter says so too");
         assert_eq!(read_back(&conn), before, "nothing saved");
         click_on(cx, "db-doc-cancel-0");
@@ -11845,10 +11851,10 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert!(cx.debug_bounds("db-cell-label").is_some(), "New field name");
         let ed = tab.read_with(cx, |t, _| t.editor_in_card()).unwrap();
         ed.update(cx, |e, cx| e.set_text("extra", cx));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         let ed = tab.read_with(cx, |t, _| t.editor_in_card()).unwrap();
         ed.update(cx, |e, cx| e.set_text("1", cx));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert_eq!(tab.read_with(cx, |t, _| t.added_fields(0)), ["extra"]);
         click_on(cx, "db-doc-cancel-0");
@@ -11857,7 +11863,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let grid = cx.debug_bounds("db-grid").unwrap();
         cx.simulate_click(gpui::point(grid.right() - gpui::px(5.), grid.bottom() - gpui::px(5.)), gpui::Modifiers::none());
         tab.update_in(cx, |t, window, cx| window.focus(&gpui::Focusable::focus_handle(t, cx), cx));
-        cx.simulate_keystrokes("cmd-a cmd-c");
+        crate::keybindings::press(cx, "cmd-a cmd-c");
         let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
         assert_eq!(copied.lines().count(), 26, "the header and 25 rows");
         assert!(copied.starts_with("_id\tn\tname"), "{}", &copied[..60.min(copied.len())]);
@@ -11900,7 +11906,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         filter.update(cx, |e, cx| e.set_text("", cx));
         cx.simulate_input("{ na");
         assert!(!filter.read_with(cx, |e, _| e.completion_labels()).is_empty());
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert_eq!(filter.read_with(cx, |e, _| e.text()), "{ na}", "not completed");
         assert!(tab.read_with(cx, |t, _| t.bar_error()).is_some(), "Find ran (and said what's wrong)");
         filter.update(cx, |e, cx| e.set_text("", cx));
@@ -12010,7 +12016,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         cx.run_until_parked();
         let ed = tab.read_with(cx, |t, _| t.editor_in_card()).expect("editing a document with an object _id");
         ed.update(cx, |e, cx| e.set_text("deux", cx));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
 
         // Unsaved, then a sort asked for: asked first; kept, nothing is read again.
@@ -12087,7 +12093,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click_on(cx, "db-type-Int32");
         let ed = tab.read_with(cx, |t, _| t.editor_in_card()).unwrap();
         ed.update(cx, |e, cx| e.set_text("77", cx));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         click_on(cx, "db-doc-update-0");
         wait_for(cx, "saved", |cx| cx.debug_bounds("db-doc-bar-0").is_none());
@@ -12237,7 +12243,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
             cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
             cx.run_until_parked();
             tab.update_in(cx, |t, window, cx| window.focus(&gpui::Focusable::focus_handle(t, cx), cx));
-            cx.simulate_keystrokes("cmd-c");
+            crate::keybindings::press(cx, "cmd-c");
             let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
             assert_ne!(copied, "before", "{mode}: dragging selected something");
             assert!(copied.lines().count() > 1 || mode == "db-mode-table", "{mode}: over several lines: {copied:?}");
@@ -12305,7 +12311,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert_eq!(filter.read_with(cx, |e, _| e.text()), "{}", "closed");
         cx.simulate_input(" na");
         assert_eq!(filter.read_with(cx, |e, _| e.completion_labels()).first().map(String::as_str), Some("name"));
-        cx.simulate_keystrokes("tab");
+        crate::keybindings::press(cx, "tab");
         assert_eq!(filter.read_with(cx, |e, _| e.text()), "{ name}", "Tab takes the suggestion");
         filter.update(cx, |e, cx| e.set_text("", cx));
         // The shell suggests the database's collections after db.
@@ -12314,9 +12320,9 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         tab.update_in(cx, |_, window, cx| window.focus(&shell.read(cx).focus_target(cx), cx));
         cx.simulate_input("db.compass_u");
         assert_eq!(shell.read_with(cx, |e, _| e.completion_labels()).first().map(String::as_str), Some("compass_ui"));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.simulate_input(".fin");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         assert_eq!(shell.read_with(cx, |e, _| e.text()), "db.compass_ui.find({})");
         click_on(cx, "db-tab-data");
 
@@ -12643,14 +12649,14 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click_on(cx, "api-new-coll");
         // The name box has the cursor: typing names it, Enter keeps it.
         cx.simulate_input("Payments");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         let names = |roots: &[std::path::PathBuf]| crate::api::collections(roots).iter().map(|c| c.name().to_string()).collect::<Vec<_>>();
         assert_eq!(names(&roots), ["Payments"]);
         // Esc on a new one makes nothing.
         click_on(cx, "api-new-coll");
         cx.simulate_input("Nope");
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         cx.run_until_parked();
         assert_eq!(names(&roots), ["Payments"]);
         // Rename, from the collection's menu.
@@ -12661,7 +12667,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert!(cx.debug_bounds("menu-Rename").is_some(), "Rename in the menu");
         click_on(cx, "menu-Rename");
         cx.simulate_input("Billing");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert_eq!(names(&roots), ["Billing"], "typing replaces the selected old name");
     }
@@ -12704,7 +12710,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         click_on(cx, "api-save-new-coll");
         // The cursor is in the name box: typing names it, Enter makes it.
         cx.simulate_input("Payments");
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         click_on(cx, "api-save-ok");
         let colls = crate::api::collections(&roots);
@@ -12726,15 +12732,15 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         }));
         open(cx, "a.rs");
         // A second space: empty, split in two, its own files.
-        cx.simulate_keystrokes("cmd-k n");
+        crate::keybindings::press(cx, "cmd-k n");
         cx.run_until_parked();
         assert_eq!(ws.read_with(cx, |ws, _| (ws.spaces.len(), ws.space, ws.active)), (2, 1, None), "a new, empty space");
         open(cx, "b.rs");
-        cx.simulate_keystrokes("cmd-\\");
+        crate::keybindings::press(cx, "cmd-\\");
         open(cx, "c.rs");
         assert_eq!(ws.read_with(cx, |ws, _| ws.panes.len()), 2);
         // ⌃1 back: one pane, a.rs.
-        cx.simulate_keystrokes("ctrl-1");
+        crate::keybindings::press(cx, "ctrl-1");
         assert_eq!(ws.read_with(cx, |ws, _| (ws.space, ws.panes.len())), (0, 1));
         assert_eq!(shown(cx).as_deref(), Some("a.rs"));
         // A file open in another space: opening it goes there (one tab per file).
@@ -12743,7 +12749,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert_eq!(shown(cx).as_deref(), Some("b.rs"));
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 3, "not opened twice");
         // ⌃0: the last space.
-        cx.simulate_keystrokes("ctrl-0");
+        crate::keybindings::press(cx, "ctrl-0");
         assert_eq!(ws.read_with(cx, |ws, _| ws.space), 0);
         // Saved and restored: both spaces, their splits and files.
         let snap = ws.read_with(cx, |ws, cx| ws.snapshot(cx));
@@ -12751,15 +12757,15 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert_eq!(snap.spaces[0].panes.len(), 2);
         ws.update(cx, |ws, cx| ws.save_session(cx));
         // ⌃⌥2: a.rs moves to space 2, and we follow it.
-        cx.simulate_keystrokes("ctrl-alt-2");
+        crate::keybindings::press(cx, "ctrl-alt-2");
         assert_eq!(ws.read_with(cx, |ws, _| ws.space), 1);
         assert_eq!(shown(cx).as_deref(), Some("a.rs"));
         // Closing space 2: its tabs go to space 1.
-        cx.simulate_keystrokes("ctrl-cmd-w");
+        crate::keybindings::press(cx, "ctrl-cmd-w");
         assert_eq!(ws.read_with(cx, |ws, _| ws.spaces.len()), 2, "asks first");
         let title = ws.read_with(cx, |ws, _| ws.ask.as_ref().map(|a| a.ask.title.clone()));
         assert!(title.is_some_and(|t| t.starts_with("Close the space")));
-        cx.simulate_keystrokes("enter");
+        crate::keybindings::press(cx, "enter");
         cx.run_until_parked();
         assert_eq!(ws.read_with(cx, |ws, _| (ws.spaces.len(), ws.space)), (1, 0));
         let in_main: usize = ws.read_with(cx, |ws, _| ws.panes.iter().map(|p| p.items.len()).sum());
@@ -12777,23 +12783,23 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
     fn spaces_stop_at_nine(cx: &mut TestAppContext) {
         let (ws, cx) = setup(cx);
         for _ in 0..12 {
-            cx.simulate_keystrokes("cmd-k n");
+            crate::keybindings::press(cx, "cmd-k n");
         }
         cx.run_until_parked();
         let colors = ws.read_with(cx, |ws, _| ws.spaces.iter().map(|s| s.color).collect::<Vec<_>>());
         assert_eq!(colors.len(), super::MAX_SPACES, "one per ⌃1–9");
         assert!(colors.iter().all(|c| *c < super::SPACE_COLORS.len()));
-        cx.simulate_keystrokes("ctrl-cmd-up");
+        crate::keybindings::press(cx, "ctrl-cmd-up");
         assert_eq!(ws.read_with(cx, |ws, _| ws.space), 7, "⌃⌘↑: the one before");
-        cx.simulate_keystrokes("ctrl-cmd-down");
+        crate::keybindings::press(cx, "ctrl-cmd-down");
         assert_eq!(ws.read_with(cx, |ws, _| ws.space), 8, "⌃⌘↓: the one after");
     }
 
     #[gpui::test]
     fn the_spaces_rail_opens_on_click_and_switches(cx: &mut TestAppContext) {
         let (ws, cx) = setup(cx);
-        cx.simulate_keystrokes("cmd-k n");
-        cx.simulate_keystrokes("cmd-k n");
+        crate::keybindings::press(cx, "cmd-k n");
+        crate::keybindings::press(cx, "cmd-k n");
         cx.run_until_parked();
         assert_eq!(ws.read_with(cx, |ws, _| (ws.spaces.len(), ws.space)), (3, 2));
         let rail = cx.debug_bounds("space-rail").expect("the rail");
@@ -12848,19 +12854,19 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         cx.run_until_parked();
         assert!(!ws.read_with(cx, |ws, _| ws.rail_open));
         // With the side panel hidden it sits clear of the window's buttons.
-        cx.simulate_keystrokes("cmd-b");
+        crate::keybindings::press(cx, "cmd-b");
         cx.run_until_parked();
         assert!(!ws.read_with(cx, |ws, _| ws.side_visible));
         cx.update(|w, _| w.refresh());
         cx.run_until_parked();
         let mark = cx.debug_bounds("space-mark-0").expect("a mark");
         assert!(mark.origin.y >= gpui::px(super::shell::TITLE_H), "below the window buttons: {:?}", mark.origin);
-        cx.simulate_keystrokes("cmd-b");
+        crate::keybindings::press(cx, "cmd-b");
         // The overview: a card per space and one to make a new one.
-        cx.simulate_keystrokes("cmd-k o");
+        crate::keybindings::press(cx, "cmd-k o");
         cx.run_until_parked();
         assert!(cx.debug_bounds("space-card-1").is_some() && cx.debug_bounds("space-card-new").is_some());
-        cx.simulate_keystrokes("2");
+        crate::keybindings::press(cx, "2");
         assert_eq!(ws.read_with(cx, |ws, _| (ws.space, ws.overview)), (1, false), "its number goes there");
     }
 
@@ -12871,7 +12877,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         std::fs::write(root.join("a.txt"), "x").unwrap();
         ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("a.txt"), None, false, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-k f");
+        crate::keybindings::press(cx, "cmd-k f");
         cx.run_until_parked();
         let now = cx.update(|window, cx| window.root::<Workspace>().flatten().map(|w| w.read(cx).root(cx)));
         assert_eq!(now, Some(super::no_project_dir()), "the window shows no folder");
@@ -13050,18 +13056,18 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         cx.run_until_parked();
         assert_eq!(tab.read_with(cx, |t, cx| t.detail_state(cx)), (true, Some(0), None));
         assert!(cx.debug_bounds("db-fields").is_some(), "the fields are listed");
-        cx.simulate_keystrokes("down");
+        crate::keybindings::press(cx, "down");
         assert_eq!(tab.read_with(cx, |t, cx| t.detail_state(cx)).1, Some(1));
-        cx.simulate_keystrokes("escape");
+        crate::keybindings::press(cx, "escape");
         assert!(!tab.read_with(cx, |t, cx| t.detail_state(cx)).0, "closed");
         click_on(cx, "db-col-1");
         click_on(cx, "db-tab-query");
-        cx.simulate_keystrokes("cmd-enter");
+        crate::keybindings::press(cx, "cmd-enter");
         wait_for(cx, "the query", |cx| tab.read_with(cx, |t, _| t.query_result()).is_some());
         assert_eq!(tab.read_with(cx, |t, _| t.query_result()), Some(Ok((vec!["name".into(), "qty".into(), "note".into(), "at".into()], 11))));
         // A long result: moving between rows with ↓ keeps the open section in place on screen.
         tab.update(cx, |t, cx| t.set_query("SELECT * FROM sales.big LIMIT 300", cx));
-        cx.simulate_keystrokes("cmd-enter");
+        crate::keybindings::press(cx, "cmd-enter");
         wait_for(cx, "the long result", |cx| tab.read_with(cx, |t, _| t.query_result()) == Some(Ok((vec!["id".into(), "h".into()], 300))));
         let grid = cx.debug_bounds("db-grid").unwrap();
         cx.simulate_click(gpui::point(grid.left() + gpui::px(80.), grid.top() + gpui::px(28. + 26. * 5. + 13.)), gpui::Modifiers::none());
@@ -13069,7 +13075,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert_eq!(tab.read_with(cx, |t, cx| t.detail_state(cx)).1, Some(5));
         let at = cx.debug_bounds("db-fields").unwrap().top();
         for _ in 0..3 {
-            cx.simulate_keystrokes("down");
+            crate::keybindings::press(cx, "down");
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         }
@@ -13082,7 +13088,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.iter().filter(|t| matches!(t.kind, TabKind::Db(_))).count()), 1);
         // Its last tab closed: still connected (only Disconnect, or closing the window, ends it).
         assert!(crate::db::engine::connected(&c.id));
-        cx.simulate_keystrokes("cmd-w");
+        crate::keybindings::press(cx, "cmd-w");
         cx.run_until_parked();
         assert!(crate::db::engine::connected(&c.id), "closing the last tab keeps it connected");
         assert!(cx.debug_bounds("db-connect-0").is_none(), "Connect isn't shown");

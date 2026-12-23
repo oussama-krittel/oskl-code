@@ -20,6 +20,9 @@ pub fn lang(path: &Path) -> Option<Lang> {
 fn system_dirs() -> &'static [PathBuf] {
     static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
     DIRS.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return compiler_dirs();
+        }
         let sdk = std::process::Command::new("/usr/bin/xcrun")
             .args(["--show-sdk-path"])
             .stderr(std::process::Stdio::null())
@@ -35,6 +38,23 @@ fn system_dirs() -> &'static [PathBuf] {
         dirs.extend(["/opt/homebrew/include", "/usr/local/include"].map(PathBuf::from));
         dirs.into_iter().filter(|d| d.is_dir()).collect()
     })
+}
+
+/// The folders the installed compiler looks in, C++'s first (outside macOS).
+fn compiler_dirs() -> Vec<PathBuf> {
+    let said = ["c++", "clang++", "cc", "clang"].iter().find_map(|c| {
+        let out = std::process::Command::new(c).args(["-E", "-v", "-x", if c.ends_with("++") { "c++" } else { "c" }, "/dev/null"]).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stderr).into_owned())
+    });
+    let listed = said.iter().flat_map(|s| s.lines()).skip_while(|l| !l.starts_with("#include <")).skip(1).take_while(|l| l.starts_with(' ')).map(|l| PathBuf::from(l.trim()));
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for d in listed.chain(["/usr/local/include", "/usr/include"].map(PathBuf::from)).filter(|d| d.is_dir()) {
+        let d = d.canonicalize().unwrap_or(d);
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
 }
 
 /// The file `#include "spec"` or `<spec>` in `from` means: beside it, in the project's usual
@@ -203,8 +223,11 @@ pub fn clang_check(root: &Path, file: &Path) -> Option<Result<(String, Vec<Diag>
     let db = compile_db(root)?;
     let (dir, flags) = flags_for(&db, file)?;
     let clang = if lang(file) == Some(Lang::C) { "clang" } else { "clang++" };
-    let out = std::process::Command::new("/usr/bin/xcrun")
-        .arg(clang)
+    let mut run = std::process::Command::new(if cfg!(target_os = "macos") { "/usr/bin/xcrun" } else { clang });
+    if cfg!(target_os = "macos") {
+        run.arg(clang);
+    }
+    let out = run
         .args(["-fsyntax-only", "-fno-color-diagnostics", "-fno-caret-diagnostics"])
         .args(&flags)
         .arg(file)

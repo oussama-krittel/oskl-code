@@ -183,7 +183,7 @@ fn zen_mode_leaves_only_the_editor_and_esc_brings_it_back(cx: &mut TestAppContex
     for id in ["title-bar", "act-files", "side-panel", "status-branch"] {
         assert!(shown(cx, id), "{id} before");
     }
-    cx.simulate_keystrokes("cmd-k z");
+    crate::keybindings::press(cx, "cmd-k z");
     cx.run_until_parked();
     assert!(ws.read_with(cx, |ws, _| ws.shell.zen));
     for id in ["title-bar", "act-files", "side-panel", "status-branch"] {
@@ -191,7 +191,7 @@ fn zen_mode_leaves_only_the_editor_and_esc_brings_it_back(cx: &mut TestAppContex
     }
     assert!(shown(cx, "tab-row-0") && shown(cx, "zen-note"), "the editor's tabs stay, and a note says how to leave");
     // Esc in the editor leaves it.
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     cx.run_until_parked();
     assert!(!ws.read_with(cx, |ws, _| ws.shell.zen));
     assert!(shown(cx, "title-bar") && shown(cx, "act-files"));
@@ -200,10 +200,10 @@ fn zen_mode_leaves_only_the_editor_and_esc_brings_it_back(cx: &mut TestAppContex
     ws.update_in(cx, |ws, window, cx| ws.run_command("zen", window, cx));
     assert!(ws.read_with(cx, |ws, _| ws.shell.zen));
     ws.update_in(cx, |ws, window, cx| window.focus(&ws.focus, cx));
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     cx.run_until_parked();
     assert!(!ws.read_with(cx, |ws, _| ws.shell.zen));
-    cx.simulate_keystrokes("cmd-k z cmd-k z");
+    crate::keybindings::press(cx, "cmd-k z cmd-k z");
     assert!(!ws.read_with(cx, |ws, _| ws.shell.zen), "the same keys bring it back");
 }
 
@@ -211,7 +211,7 @@ fn zen_mode_leaves_only_the_editor_and_esc_brings_it_back(cx: &mut TestAppContex
 fn cmd_k_lists_what_can_follow_and_stops_when_done(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, repo);
     open(&ws, cx, "src/a/b.rs");
-    cx.simulate_keystrokes("cmd-k");
+    crate::keybindings::press(cx, "cmd-k");
     cx.run_until_parked();
     assert!(!shown(cx, "chord-hints"), "a quick chord stays quiet");
     cx.executor().advance_clock(std::time::Duration::from_millis(600));
@@ -221,14 +221,14 @@ fn cmd_k_lists_what_can_follow_and_stops_when_done(cx: &mut TestAppContext) {
     let rows = cx.update(|window, _| crate::keybindings::follow_ups(window));
     assert!(rows.iter().any(|(k, d)| k == "Z" && d.contains("Zen")), "{rows:?}");
     assert!(rows.iter().any(|(k, _)| k == "V"), "{rows:?}");
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     cx.run_until_parked();
     assert!(!shown(cx, "chord-hints"), "cancelled");
-    cx.simulate_keystrokes("cmd-k");
+    crate::keybindings::press(cx, "cmd-k");
     cx.executor().advance_clock(std::time::Duration::from_millis(600));
     cx.run_until_parked();
     assert!(shown(cx, "chord-hints"));
-    cx.simulate_keystrokes("z");
+    crate::keybindings::press(cx, "z");
     cx.run_until_parked();
     assert!(!shown(cx, "chord-hints"), "completed");
     assert!(ws.read_with(cx, |ws, _| ws.shell.zen));
@@ -482,7 +482,7 @@ fn shortcuts_are_imported_from_a_file_after_a_look_and_can_be_undone(cx: &mut Te
         cx.run_until_parked();
     };
     let works = |cx: &mut VisualTestContext, keys: &str| {
-        cx.simulate_keystrokes(keys);
+        crate::keybindings::press(cx, keys);
         cx.run_until_parked();
         let on = ws.read_with(cx, |ws, _| ws.overview);
         ws.update(cx, |ws, cx| {
@@ -538,14 +538,14 @@ fn documents_and_pictures_go_full_screen(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(page(&ws, cx), 0);
-    cx.simulate_keystrokes("right");
+    crate::keybindings::press(cx, "right");
     assert_eq!(page(&ws, cx), 1);
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     assert!(shown(cx, "title-bar") && ws.read_with(cx, |ws, _| ws.shown.is_none()));
     // The keys do the same, and the keyboard is back in the document after.
-    cx.simulate_keystrokes("cmd-enter");
+    crate::keybindings::press(cx, "cmd-enter");
     assert!(ws.read_with(cx, |ws, _| ws.shown.is_some()));
-    cx.simulate_keystrokes("cmd-enter");
+    crate::keybindings::press(cx, "cmd-enter");
     assert!(ws.read_with(cx, |ws, _| ws.shown.is_none()));
     // Nothing to show: nothing happens.
     open(&ws, cx, "notes.md");

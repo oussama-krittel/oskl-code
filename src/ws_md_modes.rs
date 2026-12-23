@@ -256,7 +256,7 @@ impl Workspace {
             ]))
             .child(note("A file's own switch (in its bar) changes it for that file"))
             .when(open == MdMode::Code, |d| {
-                d.child(div().px(px(14.)).pb(px(4.)).text_size(px(11.)).text_color(theme::fg_dim()).child("⇧⌘V shows the page"))
+                d.child(div().px(px(14.)).pb(px(4.)).text_size(px(11.)).text_color(theme::fg_dim()).child(crate::keybindings::shown("⇧⌘V shows the page")))
                     .child(row(vec![
                         choice("md-eye-place", "In place", !beside, cx, |ws| ws.settings.md_eye_beside = false),
                         choice("md-eye-beside", "Beside", beside, cx, |ws| ws.settings.md_eye_beside = true),
@@ -306,7 +306,7 @@ mod tests {
         let pane = ws.read_with(cx, |ws, _| ws.focused_pane);
         assert!(cx.debug_bounds(Box::leak(format!("crumb-preview-{pane}").into_boxed_str())).is_none(), "no eye: the switch does it");
         // ⇧⌘V: the page in place, and the switch's Code the text again.
-        cx.simulate_keystrokes("cmd-shift-v");
+        crate::keybindings::press(cx, "cmd-shift-v");
         cx.run_until_parked();
         assert_eq!(front(&ws, cx), "page");
         click(cx, &format!("md-mode-code-{pane}"));
@@ -361,7 +361,7 @@ mod tests {
         }
         assert_eq!(pages(&ws, cx), 2, "the page it had, not a new one each time");
         // ⇧⌘V still goes to the text, and the page closed is made again by the next click.
-        cx.simulate_keystrokes("cmd-shift-v");
+        crate::keybindings::press(cx, "cmd-shift-v");
         cx.run_until_parked();
         assert_eq!(front(&ws, cx), "code", "back to the text");
         show(cx, "c.txt");
@@ -399,10 +399,10 @@ mod tests {
         let (ws, cx) = setup_with(cx, |p| std::fs::write(p.join("a.md"), "# A\n").unwrap());
         ws.update(cx, |ws, _| ws.settings.md_eye_beside = true);
         open(&ws, cx, "a.md");
-        cx.simulate_keystrokes("cmd-shift-v");
+        crate::keybindings::press(cx, "cmd-shift-v");
         cx.run_until_parked();
         assert_eq!((front(&ws, cx), pages(&ws, cx)), ("code", 1), "beside, typing stays here");
-        cx.simulate_keystrokes("cmd-shift-v");
+        crate::keybindings::press(cx, "cmd-shift-v");
         cx.run_until_parked();
         assert_eq!(pages(&ws, cx), 0, "again closes it");
     }

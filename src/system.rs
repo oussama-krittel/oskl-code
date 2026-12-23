@@ -59,7 +59,7 @@ pub fn reveal(paths: &[PathBuf]) -> std::io::Result<()> {
 
 /// `file://` and the path, with everything but plain letters escaped.
 #[cfg(any(test, not(target_os = "macos")))]
-fn file_url(p: &Path) -> String {
+pub fn file_url(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut out = String::from("file://");
     for b in p.as_os_str().as_bytes() {
@@ -116,6 +116,21 @@ pub fn folder_of(pid: u32) -> Option<PathBuf> {
 #[cfg(not(target_os = "macos"))]
 pub fn folder_of(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// The shell to use when `$SHELL` doesn't say.
+pub const SHELL: &str = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/sh" };
+
+/// Where files that can be made again are kept: `~/Library/Caches/<name>`, or
+/// `$XDG_CACHE_HOME/<name>` (`~/.cache` by default).
+pub fn caches(name: &str) -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let all = if cfg!(target_os = "macos") {
+        home()?.join("Library/Caches")
+    } else {
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(home()?.join(".cache")))?
+    };
+    Some(all.join(name))
 }
 
 #[cfg(test)]

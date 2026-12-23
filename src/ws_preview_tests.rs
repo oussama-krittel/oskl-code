@@ -53,9 +53,9 @@ fn a_diagram_opens_in_its_own_tab_to_zoom_and_move_around(cx: &mut TestAppContex
     cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.run_until_parked();
     assert!((cx.debug_bounds("picture").unwrap().origin.y - big.origin.y - gpui::px(40.)).abs() < gpui::px(1.), "it followed the pointer");
-    cx.simulate_keystrokes("0");
+    crate::keybindings::press(cx, "0");
     assert_eq!(cx.debug_bounds("picture").unwrap(), fitted, "0 fits it again");
-    cx.simulate_keystrokes("+ +");
+    crate::keybindings::press(cx, "+ +");
     assert!(tab.read_with(cx, |v, _| v.page_zoom()) > 1.5);
 
     // Asked for again: the tab it has. The page closes without taking the tab's drawing with it.
@@ -77,7 +77,7 @@ fn a_page_numbers_its_text_as_it_draws_it(cx: &mut TestAppContext) {
     std::fs::write(root.join("all.md"), md).unwrap();
     ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("all.md"), None, false, window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-shift-v");
+    crate::keybindings::press(cx, "cmd-shift-v");
     cx.run_until_parked();
     let preview = ws.read_with(cx, |ws, _| ws.tabs.iter().find_map(|t| match &t.kind {
         TabKind::Preview(v) => Some(v.clone()),
@@ -101,7 +101,7 @@ fn a_very_long_page_draws_what_is_near_and_still_copies_searches_and_jumps(cx: &
     ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("long.md"), None, false, window, cx));
     cx.run_until_parked();
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
-    cx.simulate_keystrokes("cmd-shift-v");
+    crate::keybindings::press(cx, "cmd-shift-v");
     let preview = ws.read_with(cx, |ws, _| ws.tabs.iter().find_map(|t| match &t.kind {
         TabKind::Preview(v) => Some(v.clone()),
         _ => None,
@@ -128,12 +128,12 @@ fn a_very_long_page_draws_what_is_near_and_still_copies_searches_and_jumps(cx: &
     // ⌘A copies all of it, drawn or not.
     let page = cx.debug_bounds("preview-markdown").unwrap();
     cx.simulate_click(page.center(), gpui::Modifiers::none());
-    cx.simulate_keystrokes("cmd-a cmd-c");
+    crate::keybindings::press(cx, "cmd-a cmd-c");
     let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
     assert!(text.starts_with("Part 0\nSome words of part 0 to read.\nlet part = 0;\nPart 1\n") && text.ends_with("let part = 399;"), "{}", text.len());
 
     // ⌘F: goes to a match far up the page, counts them all, steps on and around.
-    cx.simulate_keystrokes("cmd-f");
+    crate::keybindings::press(cx, "cmd-f");
     cx.run_until_parked();
     cx.simulate_input("part = 20");
     settle(cx);
@@ -143,11 +143,11 @@ fn a_very_long_page_draws_what_is_near_and_still_copies_searches_and_jumps(cx: &
     };
     assert_eq!(ws.read_with(cx, |ws, cx| ws.find.read(cx).match_count()), (11, Some(0)), "20 and 200 to 209");
     assert!(on_screen(cx, 21), "the first match is shown");
-    cx.simulate_keystrokes("enter enter");
+    crate::keybindings::press(cx, "enter enter");
     settle(cx);
     assert_eq!(ws.read_with(cx, |ws, cx| ws.find.read(cx).match_count()).1, Some(2));
     assert!(on_screen(cx, 202), "the third one too");
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     cx.run_until_parked();
     assert!(ws.read_with(cx, |ws, _| ws.find_on.is_none()));
 
@@ -175,7 +175,7 @@ fn a_page_follows_the_code_text_size_and_uses_the_width(cx: &mut TestAppContext)
     cx.simulate_resize(gpui::size(gpui::px(2400.), gpui::px(1000.)));
     ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("p.md"), None, false, window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-shift-v");
+    crate::keybindings::press(cx, "cmd-shift-v");
     let settle = |cx: &mut VisualTestContext| {
         for _ in 0..6 {
             cx.run_until_parked();
@@ -218,7 +218,7 @@ fn a_section_link_in_the_preview_scrolls_to_its_heading(cx: &mut TestAppContext)
     std::fs::write(root.join("toc.md"), md).unwrap();
     ws.update_in(cx, |ws, window, cx| ws.open_file(root.join("toc.md"), None, false, window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-shift-v");
+    crate::keybindings::press(cx, "cmd-shift-v");
     for _ in 0..3 {
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());

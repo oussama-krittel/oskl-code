@@ -13,7 +13,14 @@ use std::time::Duration;
 gpui::actions!(update, [CheckForUpdates]);
 
 const REPO: &str = "oussama-krittel/oskl-code";
-const ZIP: &str = "OSKL-Code-macOS.zip";
+/// The release's file for this system.
+const ZIP: &str = if cfg!(target_os = "macos") {
+    "OSKL-Code-macOS.zip"
+} else if cfg!(target_arch = "aarch64") {
+    "OSKL-Code-Linux-arm64.tar.gz"
+} else {
+    "OSKL-Code-Linux-x64.tar.gz"
+};
 
 /// A release newer than this app.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,7 +173,24 @@ pub fn fetch(rel: &Release, progress: impl Fn(u8)) -> Result<PathBuf, String> {
     unpack(&zip, &dir, &rel.version)
 }
 
+/// The app's folder in the archive, unpacked into `dir`, if it's version `version`.
+#[cfg(not(target_os = "macos"))]
+fn unpack(archive: &Path, dir: &Path, version: &str) -> Result<PathBuf, String> {
+    let out = dir.join("unpacked");
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let ok = Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(&out).status().is_ok_and(|s| s.success());
+    let app = out.join(FOLDER);
+    if !ok || !app.join(PROGRAM).is_file() {
+        return Err("The download couldn't be unpacked".into());
+    }
+    if std::fs::read_to_string(app.join("VERSION")).unwrap_or_default().trim() != version {
+        return Err(format!("The download isn't version {version}"));
+    }
+    Ok(app)
+}
+
 /// The app in `zip`, unpacked into `dir`, if it's version `version`.
+#[cfg(target_os = "macos")]
 fn unpack(zip: &Path, dir: &Path, version: &str) -> Result<PathBuf, String> {
     let out = dir.join("unpacked");
     let ok = Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(&out).status().is_ok_and(|s| s.success());
@@ -181,6 +205,21 @@ fn unpack(zip: &Path, dir: &Path, version: &str) -> Result<PathBuf, String> {
     Ok(app)
 }
 
+/// The folder a Linux download holds, and the program in it (`packaging/linux/build.sh`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const FOLDER: &str = "oskl-code";
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const PROGRAM: &str = "bin/oskl-code";
+
+/// Copies an app whole, links and permissions included.
+fn copy(from: &Path, to: &Path) -> bool {
+    let mut c = if cfg!(target_os = "macos") { Command::new("/usr/bin/ditto") } else { Command::new("cp") };
+    if !cfg!(target_os = "macos") {
+        c.arg("-a");
+    }
+    c.arg(from).arg(to).status().is_ok_and(|s| s.success())
+}
+
 /// The app bundle this runs from (None when run outside one, as in development).
 pub fn running_app() -> Option<PathBuf> {
     #[cfg(test)]
@@ -192,7 +231,10 @@ pub fn running_app() -> Option<PathBuf> {
 #[cfg(not(test))]
 fn app_around_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
+    // Outside macOS: the folder the download holds, wherever it was put. (Installed by the
+    // system's own packages there's none: they bring the updates.)
+    let is_app = |p: &Path| if cfg!(target_os = "macos") { p.extension().is_some_and(|e| e == "app") } else { p.file_name().is_some_and(|n| n == FOLDER) && p.join("VERSION").is_file() };
+    exe.ancestors().find(|p| is_app(p)).map(Path::to_path_buf)
 }
 
 /// Puts `new` where `app` is: copied beside it first, then swapped in by renaming, so a failure
@@ -203,7 +245,7 @@ pub fn replace(app: &Path, new: &Path) -> Result<(), String> {
     let (staged, old) = (parent.join(format!(".{name}.new")), parent.join(format!(".{name}.old")));
     std::fs::remove_dir_all(&staged).ok();
     std::fs::remove_dir_all(&old).ok();
-    let copied = Command::new("/usr/bin/ditto").arg(new).arg(&staged).status().is_ok_and(|s| s.success());
+    let copied = copy(new, &staged);
     if !copied {
         std::fs::remove_dir_all(&staged).ok();
         return Err(format!("Couldn't write in {}: install the update from its page instead", parent.display()));
@@ -222,7 +264,8 @@ pub fn replace(app: &Path, new: &Path) -> Result<(), String> {
 
 /// Opens `app` again once this process has quit.
 pub fn reopen_after_quit(app: &Path) {
-    let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"", std::process::id());
+    let start = if cfg!(target_os = "macos") { "/usr/bin/open \"$0\"".to_string() } else { format!("exec \"$0/{PROGRAM}\"") };
+    let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; {start}", std::process::id());
     Command::new("/bin/sh").args(["-c", &script]).arg(app).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
 }
 
@@ -258,9 +301,9 @@ mod tests {
 
     #[test]
     fn the_checksum_is_found_by_file_name() {
-        let sums = "7fe2  OSKL-Code-macOS.dmg\nF034  OSKL-Code-macOS.zip\n";
-        assert_eq!(sum_for(sums, ZIP).as_deref(), Some("f034"));
-        assert_eq!(sum_for(sums, "other.zip"), None);
+        let sums = format!("7fe2  OSKL-Code-macOS.dmg\nF034  {ZIP}\n");
+        assert_eq!(sum_for(&sums, ZIP).as_deref(), Some("f034"));
+        assert_eq!(sum_for(&sums, "other.zip"), None);
     }
 
     #[test]
@@ -287,6 +330,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_download_of_another_version_is_refused() {
+        let dir = std::env::temp_dir().join(format!("oskl-untar-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let app = dir.join("src/oskl-code");
+        std::fs::create_dir_all(app.join("bin")).unwrap();
+        std::fs::write(app.join(PROGRAM), "").unwrap();
+        std::fs::write(app.join("VERSION"), "1.0.1\n").unwrap();
+        let tar = dir.join("a.tar.gz");
+        assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(dir.join("src")).arg("oskl-code").status().unwrap().success());
+        assert!(unpack(&tar, &dir.join("one"), "1.0.1").is_ok());
+        assert!(unpack(&tar, &dir.join("two"), "1.0.2").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_unpacked_app_of_another_version_is_refused() {
         let dir = std::env::temp_dir().join(format!("oskl-unpack-{}", std::process::id()));

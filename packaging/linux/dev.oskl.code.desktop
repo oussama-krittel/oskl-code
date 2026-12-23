@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OSKL Code
+GenericName=Code Editor
+Comment=A fast, lightweight code editor
+Exec=oskl-code %F
+Icon=dev.oskl.code
+Terminal=false
+Categories=Development;IDE;TextEditor;
+MimeType=inode/directory;text/plain;text/markdown;application/json;
+StartupWMClass=dev.oskl.code

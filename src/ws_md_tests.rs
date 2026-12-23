@@ -16,7 +16,7 @@ fn open(ws: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str) -> Entit
 fn ticking_a_task_on_the_page_changes_the_page_at_once(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |p| std::fs::write(p.join("todo.md"), "# Todo\n\n- [ ] one\n- [x] two\n").unwrap());
     open(&ws, cx, "todo.md");
-    cx.simulate_keystrokes("cmd-k v");
+    crate::keybindings::press(cx, "cmd-k v");
     cx.run_until_parked();
     let tasks = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.tabs.iter().find_map(|t| if let TabKind::Preview(v) = &t.kind { Some(v.read(cx).tasks()) } else { None }).expect("the page"));
     assert_eq!(tasks(cx), [false, true]);
@@ -37,15 +37,15 @@ fn bold_and_italic_keys_only_in_markdown_files(cx: &mut TestAppContext) {
     });
     let ed = open(&ws, cx, "a.md");
     ed.update(cx, |e, cx| e.select_range(0..3, cx));
-    cx.simulate_keystrokes("cmd-b");
+    crate::keybindings::press(cx, "cmd-b");
     assert_eq!(ed.read_with(cx, |e, _| e.text()), "**one** two\n");
-    cx.simulate_keystrokes("cmd-i");
+    crate::keybindings::press(cx, "cmd-i");
     assert_eq!(ed.read_with(cx, |e, _| e.text()), "**_one_** two\n");
     // In a text file ⌘B is still the sidebar's.
     let side = ws.read_with(cx, |ws, _| ws.side_visible);
     let txt = open(&ws, cx, "a.txt");
     txt.update(cx, |e, cx| e.select_range(0..3, cx));
-    cx.simulate_keystrokes("cmd-b");
+    crate::keybindings::press(cx, "cmd-b");
     assert_eq!(txt.read_with(cx, |e, _| e.text()), "one two\n");
     assert_ne!(ws.read_with(cx, |ws, _| ws.side_visible), side, "the sidebar toggled");
 }
@@ -55,16 +55,16 @@ fn tab_moves_between_table_cells_in_markdown(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |p| std::fs::write(p.join("t.md"), "| a | b |\n|---|---|\n| 1 | 2 |\n").unwrap());
     let ed = open(&ws, cx, "t.md");
     ed.update(cx, |e, cx| e.go_to(0, 2, cx));
-    cx.simulate_keystrokes("tab");
+    crate::keybindings::press(cx, "tab");
     assert_eq!(ed.read_with(cx, |e, _| e.cursor_rc()), (0, 9), "the next cell, the pipes lined up");
-    cx.simulate_keystrokes("shift-tab");
+    crate::keybindings::press(cx, "shift-tab");
     assert_eq!(ed.read_with(cx, |e, _| e.cursor_rc()), (0, 3), "back to the end of the first cell's text");
     // Enter in a quote continues it.
     ed.update(cx, |e, cx| {
         e.buf.set_text("> quoted", true);
         e.go_to(0, 8, cx)
     });
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     assert_eq!(ed.read_with(cx, |e, _| e.text()), "> quoted\n> ");
 }
 
@@ -79,7 +79,7 @@ fn a_pasted_picture_goes_into_assets_and_the_text(cx: &mut TestAppContext) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_image(&png));
     let ed = open(&ws, cx, "a.md");
     ed.update(cx, |e, cx| e.go_to(0, 1, cx));
-    cx.simulate_keystrokes("cmd-v");
+    crate::keybindings::press(cx, "cmd-v");
     let text = ed.read_with(cx, |e, _| e.text());
     assert!(text.starts_with("x![](assets/20") && text.contains(".png)"), "{text}");
     let saved: Vec<_> = std::fs::read_dir(root.join("assets")).unwrap().flatten().collect();
@@ -87,7 +87,7 @@ fn a_pasted_picture_goes_into_assets_and_the_text(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(saved[0].path()).unwrap(), png.bytes);
     // Other files paste as before: nothing (a picture has no text).
     let txt = open(&ws, cx, "a.txt");
-    cx.simulate_keystrokes("cmd-v");
+    crate::keybindings::press(cx, "cmd-v");
     assert_eq!(txt.read_with(cx, |e, _| e.text()), "x\n");
     assert_eq!(std::fs::read_dir(root.join("assets")).unwrap().count(), 1);
     // Dropped files keep their names.

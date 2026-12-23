@@ -10,8 +10,7 @@ pub(super) static REMOTE_FAILED: std::sync::LazyLock<std::sync::Mutex<std::colle
 
 /// Where a web picture is kept once downloaded.
 pub(super) fn remote_image_file(url: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Caches/oskl/images").join(format!("{:016x}", hash(url)))
+    crate::system::caches("oskl/images").unwrap_or_default().join(format!("{:016x}", hash(url)))
 }
 
 /// Downloads a picture (at most 5 MB, 15 s) to `file`; whether it worked.

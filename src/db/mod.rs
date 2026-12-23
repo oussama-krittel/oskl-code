@@ -320,7 +320,7 @@ pub fn connection_for_sqlite_file(path: &std::path::Path, project: Option<PathBu
 #[cfg(not(test))]
 const KEYCHAIN_SERVICE: &str = "OSKL Code connections";
 /// Where earlier builds kept them (moved over when first read).
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "macos"))]
 const OLD_KEYCHAIN_SERVICE: &str = "OSKL Code database";
 
 #[cfg(test)]
@@ -336,7 +336,8 @@ pub fn secret(id: &str) -> String {
             return s;
         }
         // Saved by an earlier build: read it the old way (macOS may ask this once), move it.
-        match security_framework::passwords::get_generic_password(OLD_KEYCHAIN_SERVICE, id).ok().and_then(|b| String::from_utf8(b).ok()) {
+        #[cfg(target_os = "macos")]
+        return match security_framework::passwords::get_generic_password(OLD_KEYCHAIN_SERVICE, id).ok().and_then(|b| String::from_utf8(b).ok()) {
             Some(old) => {
                 if keychain::write(KEYCHAIN_SERVICE, id, &old).is_ok() {
                     security_framework::passwords::delete_generic_password(OLD_KEYCHAIN_SERVICE, id).ok();
@@ -344,7 +345,9 @@ pub fn secret(id: &str) -> String {
                 old
             }
             None => String::new(),
-        }
+        };
+        #[cfg(not(target_os = "macos"))]
+        String::new()
     }
 }
 
@@ -361,6 +364,7 @@ fn set_secret(id: &str, secret: &str) -> Result<(), String> {
     }
     #[cfg(not(test))]
     {
+        #[cfg(target_os = "macos")]
         security_framework::passwords::delete_generic_password(OLD_KEYCHAIN_SERVICE, id).ok();
         if secret.is_empty() {
             keychain::delete(KEYCHAIN_SERVICE, id);
@@ -371,8 +375,15 @@ fn set_secret(id: &str, secret: &str) -> Result<(), String> {
     }
 }
 
+/// The desktop's password store (GNOME Keyring, KWallet, KeePassXC…), through the Secret
+/// Service they all speak: passwords are encrypted on their way to it.
+#[cfg(not(target_os = "macos"))]
+#[path = "keychain_other.rs"]
+pub(crate) mod keychain;
+
 /// The `security` tool. Secrets are stored hex-encoded (always plain ASCII, nothing to
 /// quote) and are passed on its standard input, never on a command line others can see.
+#[cfg(target_os = "macos")]
 pub(crate) mod keychain {
     use std::io::Write;
     use std::process::{Command, Stdio};

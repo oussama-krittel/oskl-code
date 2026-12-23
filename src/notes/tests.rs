@@ -54,19 +54,19 @@ fn a_page_is_written_as_it_reads(cx: &mut TestAppContext) {
     let p = note(&ws, cx);
     assert_eq!(p.read_with(cx, |p, _| day_of(&p.path)), Some(today()));
     typed(cx, "# Plan");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     typed(cx, "[] buy **oak** boards");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     typed(cx, "paint");
-    cx.simulate_keystrokes("tab enter enter enter");
+    crate::keybindings::press(cx, "tab enter enter enter");
     typed(cx, "1. first");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     typed(cx, "second");
     assert_eq!(md(&p, cx), "# Plan\n\n- [ ] buy **oak** boards\n    - [ ] paint\n\n1. first\n2. second\n");
     // Its order is its priority: up it goes.
-    cx.simulate_keystrokes("alt-up");
+    crate::keybindings::press(cx, "alt-up");
     assert!(md(&p, cx).ends_with("1. second\n2. first\n"));
-    cx.simulate_keystrokes("cmd-z");
+    crate::keybindings::press(cx, "cmd-z");
     assert!(md(&p, cx).ends_with("1. first\n2. second\n"));
     // A tick, with the mouse; it's saved by itself.
     click(cx, "note-check-1");
@@ -75,9 +75,9 @@ fn a_page_is_written_as_it_reads(cx: &mut TestAppContext) {
     let path = p.read_with(cx, |p, _| p.path.clone());
     assert!(std::fs::read_to_string(&path).unwrap().contains("- [x] buy **oak** boards"));
     // Bold over a selection, and off again.
-    cx.simulate_keystrokes("cmd-shift-left cmd-b");
+    crate::keybindings::press(cx, "cmd-shift-left cmd-b");
     assert!(md(&p, cx).ends_with("2. **second**\n"));
-    cx.simulate_keystrokes("cmd-b");
+    crate::keybindings::press(cx, "cmd-b");
     assert!(md(&p, cx).ends_with("2. second\n"));
     std::fs::remove_dir_all(base()).ok();
 }
@@ -90,7 +90,7 @@ fn a_diagram_is_drawn_with_the_mouse(cx: &mut TestAppContext) {
     let p = note(&ws, cx);
     typed(cx, "/dia");
     at(cx, "note-choice-Diagram");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     draw(cx);
     let board = |p: &Entity<NotePage>, cx: &mut VisualTestContext| {
         p.read_with(cx, |p, _| match &p.doc.blocks[0].kind {
@@ -101,9 +101,9 @@ fn a_diagram_is_drawn_with_the_mouse(cx: &mut TestAppContext) {
     click(cx, "board-shape-box");
     typed(cx, "Orders");
     // Tab: the next one, joined.
-    cx.simulate_keystrokes("tab");
+    crate::keybindings::press(cx, "tab");
     typed(cx, "Shelf");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     let b = board(&p, cx);
     assert_eq!(b.shapes.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Orders", "Shelf"]);
     assert_eq!((b.arrows.len(), b.arrows[0].from, b.arrows[0].to), (1, End::On(b.shapes[0].id), End::On(b.shapes[1].id)));
@@ -120,14 +120,14 @@ fn a_diagram_is_drawn_with_the_mouse(cx: &mut TestAppContext) {
     let b = board(&p, cx);
     assert_eq!((b.shapes.len(), b.arrows.len(), b.shapes[2].text.as_str()), (3, 2, "Label"));
     // Copied and pasted as shapes.
-    cx.simulate_keystrokes("escape cmd-a cmd-c");
+    crate::keybindings::press(cx, "escape cmd-a cmd-c");
     assert!(cx.read_from_clipboard().is_some_and(|c| matches!(c.entries().first(), Some(ClipboardEntry::Image(_)))), "a picture for elsewhere");
-    cx.simulate_keystrokes("cmd-v");
+    crate::keybindings::press(cx, "cmd-v");
     let two = board(&p, cx);
     assert_eq!((two.shapes.len(), two.arrows.len()), (6, 4));
-    cx.simulate_keystrokes("backspace");
+    crate::keybindings::press(cx, "backspace");
     assert_eq!(board(&p, cx).shapes.len(), 3);
-    cx.simulate_keystrokes("cmd-z");
+    crate::keybindings::press(cx, "cmd-z");
     assert_eq!(board(&p, cx).shapes.len(), 6);
     assert_eq!(Doc::from_md(&md(&p, cx)).blocks[0].kind, Kind::Board(board(&p, cx)));
     assert!(board(&p, cx).shapes.iter().all(|s| s.form == Form::Box));
@@ -150,15 +150,15 @@ fn notes_link_move_and_are_kept_apart(cx: &mut TestAppContext) {
     draw(cx);
     // A new note: its title first.
     typed(cx, "Plan");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     draw(cx);
     assert!(home.join("Plan.md").exists() && !home.join("Untitled.md").exists());
     let p = note(&ws, cx);
     typed(cx, "see [[ide");
     at(cx, "note-choice-Ideas");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     typed(cx, "and [[orders");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     draw(cx);
     assert_eq!(md(&p, cx).trim_end(), "see [[Ideas]] and [orders.ts](orders.ts)");
     // The other's new name is in the link.
@@ -241,7 +241,7 @@ fn pasted_lists_and_looks_come_as_they_were(cx: &mut TestAppContext) {
     let paste = |cx: &mut VisualTestContext, t: &str, html: Option<&str>| {
         super::super::clip::HTML.with(|h| *h.borrow_mut() = html.map(String::from));
         cx.write_to_clipboard(ClipboardItem::new_string(t.into()));
-        cx.simulate_keystrokes("cmd-v");
+        crate::keybindings::press(cx, "cmd-v");
         draw(cx);
     };
     // Into a new note, still on its title: the list goes under it, all of it.
@@ -250,7 +250,7 @@ fn pasted_lists_and_looks_come_as_they_were(cx: &mut TestAppContext) {
     let p = note(&ws, cx);
     paste(cx, "1. Sync\n2. Docker\n3. Linux", None);
     assert_eq!(md(&p, cx), "1. Sync\n2. Docker\n3. Linux\n");
-    cx.simulate_keystrokes("cmd-z");
+    crate::keybindings::press(cx, "cmd-z");
     assert_eq!(md(&p, cx).trim(), "");
     // With a first line, that's the name.
     ws.update_in(cx, |ws, w, cx| ws.command("note", w, cx));
@@ -260,11 +260,11 @@ fn pasted_lists_and_looks_come_as_they_were(cx: &mut TestAppContext) {
     assert_eq!(p.read_with(cx, |p, _| p.doc.blocks[0].text.text.clone()), "What is left");
     assert_eq!(md(&p, cx), "- Sync\n- Docker\n");
     // Under the last item: more items, with their looks.
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     paste(cx, "Linux\nWindows", Some("<ul><li><b>Linux</b></li><li><i>Windows</i></li></ul>"));
     assert_eq!(md(&p, cx), "- Sync\n- Docker\n- **Linux**\n- *Windows*\n");
     // Plain lines in a list are items; one word goes in the line.
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     paste(cx, "Mac\nBrowser", None);
     paste(cx, " view", None);
     assert_eq!(md(&p, cx), "- Sync\n- Docker\n- **Linux**\n- *Windows*\n- Mac\n- Browser view\n");
@@ -288,7 +288,7 @@ fn what_is_new_goes_in_the_selected_folder(cx: &mut TestAppContext) {
     click(cx, "note-row-Colors");
     click(cx, "notes-new-folder");
     typed(cx, "Icons");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     draw(cx);
     assert!(home.join("Design/Icons").is_dir());
     // The new folder is the one selected.

@@ -1066,8 +1066,8 @@ impl FileTree {
                     .rounded(px(3.))
                     .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::selected_focused())).on_click(cx.listener(move |t, _, w, cx| act(t, w, cx))))
                     .when(!enabled, |d| d.text_color(theme::fg_muted()))
-                    .child(div().flex_1().child(label))
-                    .child(div().text_color(theme::fg_muted()).child(keys))
+                    .child(div().flex_1().child(crate::keybindings::shown(label)))
+                    .child(div().text_color(theme::fg_muted()).child(crate::keybindings::shown(keys)))
                     .into_any_element(),
             }));
         Some(deferred(anchored().position(at).snap_to_window().child(list)).with_priority(1).into_any_element())
@@ -1124,8 +1124,8 @@ impl FileTree {
                 window.focus(&tree.focus, cx);
                 let keys = ev.modifiers();
                 if keys.shift {
-                    tree.pick_to(ix, keys.platform, cx);
-                } else if keys.platform {
+                    tree.pick_to(ix, crate::keybindings::cmd(&keys), cx);
+                } else if crate::keybindings::cmd(&keys) {
                     tree.toggle_pick(ix, cx);
                 } else {
                     tree.activate(ix, ev.click_count() < 2, cx);

@@ -159,7 +159,7 @@ fn branches_are_renamed_pushed_merged_tracked_and_deleted(cx: &mut gpui::TestApp
     // Rename: the menu prefills the command line, the new name finishes it.
     menu(cx, "ref-local-feature", "Rename…");
     cx.simulate_input("renamed");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     settle(&ws, cx);
     assert_eq!(git_out(&dir, &["branch", "--list", "renamed"]), "renamed");
 
@@ -262,7 +262,7 @@ fn reset_and_interactive_rebase_from_the_graph(cx: &mut gpui::TestAppContext) {
     // Interactive: c3 kept but reworded, c4 squashed into it, c5 dropped.
     menu(cx, &row(&dir, "HEAD~2"), "Interactive rebase from here…");
     click(cx, "rebase-message-0");
-    cx.simulate_keystrokes("cmd-a");
+    crate::keybindings::press(cx, "cmd-a");
     cx.simulate_input("c3 and c4");
     for _ in 0..2 {
         click(cx, "rebase-action-1");
@@ -301,15 +301,15 @@ fn the_graph_is_searched_and_shows_a_files_history(cx: &mut gpui::TestAppContext
     cx.simulate_input("LOGIN");
     settle(&ws, cx);
     assert_eq!(subjects(&ws, cx), ["fix login"], "message, any case");
-    cx.simulate_keystrokes("cmd-a");
+    crate::keybindings::press(cx, "cmd-a");
     cx.simulate_input("bob");
     settle(&ws, cx);
     assert_eq!(subjects(&ws, cx), ["unrelated"], "author");
-    cx.simulate_keystrokes("cmd-a");
+    crate::keybindings::press(cx, "cmd-a");
     cx.simulate_input(&short(&dir, "HEAD~1"));
     settle(&ws, cx);
     assert_eq!(subjects(&ws, cx), ["rename"], "hash");
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     settle(&ws, cx);
     assert_eq!(subjects(&ws, cx).len(), 5, "everything again");
 
@@ -410,7 +410,7 @@ fn worktrees_submodules_flow_lfs_templates_and_signatures(cx: &mut gpui::TestApp
     // LFS: the group shows for a repository that tracks files with it.
     right_click(cx, "refs-group-lfs");
     assert!(cx.debug_bounds("menu-Pull LFS files").is_some());
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
 
     // git-flow, without the extension.
     command(&ws, cx, "flow init");
@@ -494,7 +494,7 @@ fn the_git_tab_shows_history_details_diffs_and_asks_in_place(cx: &mut gpui::Test
     // A new branch, named right in the tree.
     click(cx, "git-branch");
     cx.simulate_input("topic");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     settle(&ws, cx);
     assert_eq!(git_out(&dir, &["branch", "--show-current"]), "topic");
 
@@ -531,7 +531,7 @@ fn the_git_tab_shows_history_details_diffs_and_asks_in_place(cx: &mut gpui::Test
     std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
     click(cx, "git-stash");
     cx.simulate_input("half done");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     settle(&ws, cx);
     assert!(git_out(&dir, &["stash", "list"]).contains("half done"));
 
@@ -618,10 +618,10 @@ fn the_git_tab_stages_commits_amends_and_moves_by_keyboard(cx: &mut gpui::TestAp
     let first = git_out(&dir, &["rev-parse", "HEAD"]);
     let second = git_out(&dir, &["rev-parse", "HEAD~1"]);
     click(cx, &format!("git-row-{}", short(&dir, "HEAD")));
-    cx.simulate_keystrokes("down");
+    crate::keybindings::press(cx, "down");
     let shown = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.details.as_ref().map(|d| d.read(cx).sha.clone()));
     assert_eq!(shown(cx), Some(second));
-    cx.simulate_keystrokes("up");
+    crate::keybindings::press(cx, "up");
     assert_eq!(shown(cx), Some(first));
 }
 
@@ -1104,7 +1104,7 @@ fn pull_requests_have_their_own_sidebar_and_are_reviewed_in_a_tab(cx: &mut gpui:
     cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(pr.read_with(cx, |p, _| p.sel.text()).contains("Adds the login page"), "{:?}", pr.read_with(cx, |p, _| p.sel.text()));
-    cx.simulate_keystrokes("cmd-c");
+    crate::keybindings::press(cx, "cmd-c");
     assert!(cx.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| t.contains("Adds the login page")), "⌘C copied it");
     // The conversation: its checks (each a link to its run), whether it merges, a comment box
     // with its preview.
@@ -1538,7 +1538,7 @@ fn a_commit_is_fixed_up_with_the_staged_changes_and_undone(cx: &mut gpui::TestAp
     };
 
     assert!(!on_menu(cx, "HEAD"), "not for a merge commit");
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
     assert!(on_menu(cx, "HEAD^1"));
     click(cx, item);
     assert!(flashed(&ws, cx).starts_with("Stage the changes"), "{}", flashed(&ws, cx));
@@ -1871,18 +1871,18 @@ fn my_changes_are_compared_with_a_branch_up_to_the_commit_ticked(cx: &mut gpui::
     page.update(cx, |p, cx| p.close_menus(cx));
     click(cx, "compare-base");
     cx.simulate_input("dev");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     settle(&ws, cx);
     assert_eq!(page.read_with(cx, |p, _| p.compare.clone().unwrap().0), "dev");
     assert_eq!(crate::commit_view::base_for_work(&root), "dev");
 
     // The search looks in names and in changed lines; what's found stays.
-    cx.simulate_keystrokes("cmd-f");
+    crate::keybindings::press(cx, "cmd-f");
     cx.simulate_input("new");
     settle(&ws, cx);
     let _ = at(cx, "commit-file-new.txt");
     assert!(cx.debug_bounds("commit-file-one.txt").is_none(), "not in it");
-    cx.simulate_keystrokes("escape");
+    crate::keybindings::press(cx, "escape");
 
     // An edit on disk shows by itself, the file in front stays.
     click(cx, "commit-file-two.txt");
@@ -1946,7 +1946,7 @@ fn pull_requests_are_searched_and_filtered_by_whose_they_are(cx: &mut gpui::Test
     settle(&ws, cx);
     click(cx, "pr-search");
     cx.simulate_input("sign in form");
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     settle(&ws, cx);
     let calls = std::fs::read_to_string(log).unwrap();
     assert!(calls.contains("--search author:@me sign in form"), "{calls}");
@@ -2183,7 +2183,7 @@ fn committing_on_the_default_branch_warns_when_there_is_a_remote_and_skip_hooks_
     show_git(&ws, cx);
     click(cx, "commit-text");
     cx.simulate_input("add b");
-    cx.simulate_keystrokes("cmd-enter");
+    crate::keybindings::press(cx, "cmd-enter");
     settle(&ws, cx);
     assert_eq!(git_out(&dir, &["rev-list", "--count", "HEAD"]), "1", "asked first");
     click(cx, "dialog-button-Commit Anyway");
@@ -2194,7 +2194,7 @@ fn committing_on_the_default_branch_warns_when_there_is_a_remote_and_skip_hooks_
     click(cx, "commit-menu");
     click(cx, "commit-menu-skip-hooks");
     click(cx, "commit-text");
-    cx.simulate_keystrokes("cmd-enter");
+    crate::keybindings::press(cx, "cmd-enter");
     settle(&ws, cx);
     click(cx, "dialog-button-Commit Anyway");
     settle(&ws, cx);
@@ -2235,7 +2235,7 @@ fn checked_files_are_staged_or_stashed_together(cx: &mut gpui::TestAppContext) {
     click(cx, "change-row-a.txt");
     assert!(cx.debug_bounds("bulk-bar").is_none(), "one file: no bar");
     let p = at(cx, "change-row-b.txt");
-    cx.simulate_click(p, Modifiers::command());
+    cx.simulate_click(p, crate::keybindings::held());
     cx.run_until_parked();
     assert!(cx.debug_bounds("bulk-bar").is_some());
     click(cx, "bulk-stage");
@@ -2318,20 +2318,20 @@ fn views_come_back_to_the_tab_they_had(cx: &mut gpui::TestAppContext) {
     for f in ["a.txt", "b.txt"] {
         ws.update_in(cx, |ws, w, cx| ws.open_file(dir.join(f), None, false, w, cx));
     }
-    cx.simulate_keystrokes("alt-cmd-5");
+    crate::keybindings::press(cx, "alt-cmd-5");
     ws.update_in(cx, |ws, w, cx| ws.open_api(crate::api_view::ApiOpen::New { coll: None, folder: None, req: None }, w, cx));
     let api = front(cx);
     assert_eq!(api.0, Side::Api);
-    cx.simulate_keystrokes("alt-cmd-1");
+    crate::keybindings::press(cx, "alt-cmd-1");
     assert_eq!(front(cx), (Side::Files, "b.txt".to_string()));
-    cx.simulate_keystrokes("alt-cmd-3");
+    crate::keybindings::press(cx, "alt-cmd-3");
     let history = front(cx);
     assert!(history.0 == Side::Git && history.1.starts_with("Git"), "{history:?}");
-    cx.simulate_keystrokes("alt-cmd-5");
+    crate::keybindings::press(cx, "alt-cmd-5");
     assert_eq!(front(cx), api);
-    cx.simulate_keystrokes("alt-cmd-1");
+    crate::keybindings::press(cx, "alt-cmd-1");
     assert_eq!(front(cx).1, "b.txt");
-    cx.simulate_keystrokes("alt-cmd-4");
+    crate::keybindings::press(cx, "alt-cmd-4");
     assert_eq!(front(cx).0, Side::Databases);
 }
 
@@ -2366,7 +2366,7 @@ fn my_changes_are_edited_in_the_comparison_while_uncommitted_ones_are_in(cx: &mu
 
     // Enter in the list, or a double click, opens nothing.
     let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
-    cx.simulate_keystrokes("enter o");
+    crate::keybindings::press(cx, "enter o");
     settle(&ws, cx);
     assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), tabs);
     assert_eq!(disk("a.txt"), "base\ncommitted\nedited\n");
@@ -2386,7 +2386,7 @@ fn my_changes_are_edited_in_the_comparison_while_uncommitted_ones_are_in(cx: &mu
     click(cx, "commit-file-a.txt");
     settle(&ws, cx);
     assert_eq!(edit(cx), Some(d.clone()));
-    cx.simulate_keystrokes("cmd-s");
+    crate::keybindings::press(cx, "cmd-s");
     settle(&ws, cx);
     assert_eq!(disk("a.txt"), "base\nvoyo committed\nedited\n");
     assert!(!ws.read_with(cx, |ws, cx| ws.tab_dirty(ws.active.unwrap(), cx)));
@@ -2396,7 +2396,7 @@ fn my_changes_are_edited_in_the_comparison_while_uncommitted_ones_are_in(cx: &mu
     cx.update(|w, cx| w.focus(&right.read(cx).focus_target(cx), cx));
     settle(&ws, cx);
     cx.simulate_input("x");
-    cx.simulate_keystrokes("cmd-s");
+    crate::keybindings::press(cx, "cmd-s");
     settle(&ws, cx);
     assert_eq!(crate::git::run(&root, &["status", "--porcelain", "a.txt"]).unwrap(), "MM a.txt\n");
     ws.update(cx, |ws, cx| ws.on_fs_change([root.join("a.txt")].into_iter().collect(), cx));
@@ -2424,7 +2424,7 @@ fn my_changes_are_edited_in_the_comparison_while_uncommitted_ones_are_in(cx: &mu
 #[gpui::test]
 fn a_comparisons_search_marks_the_editable_diff_and_leaves_the_cursor_on_a_reload(cx: &mut gpui::TestAppContext) {
     let (ws, page, cx) = my_changes(cx);
-    cx.simulate_keystrokes("cmd-f");
+    crate::keybindings::press(cx, "cmd-f");
     cx.simulate_input("edited");
     settle(&ws, cx);
     let right = page.read_with(cx, |p, cx| p.side.edit.as_ref().unwrap().read(cx).right.clone());
@@ -2449,7 +2449,7 @@ fn arrows_go_through_files_and_closed_folders_and_fold_them(cx: &mut gpui::TestA
         page.read_with(cx, |p, cx| p.place(cx))
     };
     let press = |cx: &mut VisualTestContext, keys: &str| {
-        cx.simulate_keystrokes(keys);
+        crate::keybindings::press(cx, keys);
         at(cx)
     };
     let s = |a: &str, b: &str| (a.to_string(), b.to_string());
@@ -2492,7 +2492,7 @@ fn a_commits_file_shows_beside_its_files_in_the_same_tab(cx: &mut gpui::TestAppC
     assert_eq!(shown(cx), "b.txt");
     let _ = (at(cx, "compare-files"), at(cx, "open-file"));
     assert!(cx.debug_bounds("pr-mark-reviewed").is_none() && cx.debug_bounds("compare-progress").is_none(), "reviewing is for comparisons");
-    cx.simulate_keystrokes("up");
+    crate::keybindings::press(cx, "up");
     assert_eq!(shown(cx), "a.txt");
     // Clicked under the commit in the graph: here too.
     let spec = DiffSpec { path: "b.txt".into(), old_path: None, left: Rev::Commit(format!("{sha}^")), right: Rev::Commit(sha.clone()), back: Some(crate::request::Back::Commit(sha.clone())) };
@@ -2502,6 +2502,6 @@ fn a_commits_file_shows_beside_its_files_in_the_same_tab(cx: &mut gpui::TestAppC
     click(cx, "commit-details");
     assert_eq!(shown(cx), "");
     assert!(cx.debug_bounds("compare-files").is_none());
-    cx.simulate_keystrokes("enter");
+    crate::keybindings::press(cx, "enter");
     assert_eq!(shown(cx), "b.txt");
 }

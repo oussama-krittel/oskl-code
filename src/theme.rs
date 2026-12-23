@@ -25,8 +25,16 @@ pub fn ca(hex_rgba: u32) -> Hsla {
 }
 
 /// The system sans-serif; code, hashes, refs, paths and commands use `MONO_FONT`.
+#[cfg(target_os = "macos")]
 pub const UI_FONT: &str = ".SystemUIFont";
+/// (In the app, as desktops have no name for their own font that GPUI knows.)
+#[cfg(not(target_os = "macos"))]
+pub const UI_FONT: &str = "DejaVu Sans";
+#[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
+/// (The font Menlo was made from.)
+#[cfg(not(target_os = "macos"))]
+pub const MONO_FONT: &str = "DejaVu Sans Mono";
 
 /// Calm Night or Calm Day, made for long reading.
 fn is_calm() -> bool {
@@ -75,11 +83,35 @@ pub fn is_installed(name: &str) -> bool {
 /// they show with nothing installed.
 pub const ICON_FONT: &str = "Symbols Nerd Font Mono";
 
+static ICONS: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
+
 /// Registers it with macOS for this process, so it's found as a fallback like an installed font.
 /// (GPUI's `add_fonts` turns away fonts without an "m", which an icon font doesn't have.)
-pub fn load_icon_font() -> bool {
+#[cfg(target_os = "macos")]
+pub fn load_icon_font(_: &gpui::App) -> bool {
+    register_icon_font()
+}
+
+/// Elsewhere it joins GPUI's own fonts, where a missing letter is looked for.
+#[cfg(not(target_os = "macos"))]
+pub fn load_icon_font(cx: &gpui::App) -> bool {
+    cx.text_system().add_fonts(own_fonts()).is_ok()
+}
+
+/// The fonts the app brings along outside macOS: not every system has the same ones.
+#[cfg(not(target_os = "macos"))]
+pub fn own_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
+    macro_rules! font {
+        ($name:literal) => {
+            include_bytes!(concat!("../assets/fonts/linux/", $name, ".ttf")).as_slice().into()
+        };
+    }
+    vec![ICONS.into(), font!("DejaVuSans"), font!("DejaVuSans-Bold"), font!("DejaVuSansMono"), font!("DejaVuSansMono-Bold"), font!("DejaVuSansMono-Oblique"), font!("DejaVuSansMono-BoldOblique")]
+}
+
+#[cfg(target_os = "macos")]
+fn register_icon_font() -> bool {
     use std::ffi::c_void;
-    static FONT: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: *const c_void) -> *mut c_void;
@@ -93,7 +125,7 @@ pub fn load_icon_font() -> bool {
     }
     // The bytes are static, so the provider needs no release callback; a null error isn't filled.
     unsafe {
-        let provider = CGDataProviderCreateWithData(std::ptr::null_mut(), FONT.as_ptr().cast(), FONT.len(), std::ptr::null());
+        let provider = CGDataProviderCreateWithData(std::ptr::null_mut(), ICONS.as_ptr().cast(), ICONS.len(), std::ptr::null());
         if provider.is_null() {
             return false;
         }
@@ -120,7 +152,7 @@ pub fn has_font(name: &str) -> bool {
 /// `want` if this Mac has it, else Menlo (GPUI's own fallback isn't monospaced).
 fn installed(want: &'static str) -> &'static str {
     match INSTALLED.get() {
-        Some(set) if !want.starts_with('.') && !set.contains(want) => MONO_FONT,
+        Some(set) if want != UI_FONT && !set.contains(want) => MONO_FONT,
         _ => want,
     }
 }
@@ -943,8 +975,9 @@ fn c_white() -> Hsla {
 
 #[cfg(test)]
 mod icon_font {
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_icon_font_registers_with_macos() {
-        assert!(super::load_icon_font());
+        assert!(super::register_icon_font());
     }
 }

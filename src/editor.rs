@@ -1387,7 +1387,7 @@ impl Editor {
     }
 
     fn modifiers_changed(&mut self, ev: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.cmd_held = ev.modifiers.platform;
+        self.cmd_held = crate::keybindings::cmd(&ev.modifiers);
         self.update_link(cx);
     }
 
@@ -2215,7 +2215,7 @@ impl Editor {
         let in_numbers = self.mode == EditorMode::Full && x < text_left;
         let pos = self.pos_for_point(ev.position);
         self.buf.goal_col = None;
-        if !in_numbers && ev.modifiers.platform && ev.click_count <= 1 && self.mode == EditorMode::Full {
+        if !in_numbers && crate::keybindings::cmd(&ev.modifiers) && ev.click_count <= 1 && self.mode == EditorMode::Full {
             self.link = None;
             return self.go_to_definition(pos, cx);
         }
@@ -2323,7 +2323,7 @@ impl Editor {
 
     fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.last_mouse = ev.position;
-        self.cmd_held = ev.modifiers.platform && !ev.dragging();
+        self.cmd_held = crate::keybindings::cmd(&ev.modifiers) && !ev.dragging();
         self.update_link(cx);
         if !ev.dragging() {
             self.drag = None;

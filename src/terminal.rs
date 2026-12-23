@@ -227,7 +227,7 @@ impl TerminalView {
                 }
             }
         });
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "zsh".into());
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| if cfg!(target_os = "macos") { "zsh" } else { crate::system::SHELL }.into());
         let title = shell.rsplit('/').next().unwrap_or("shell").to_string();
         Self {
             focus: cx.focus_handle(),
@@ -437,10 +437,11 @@ impl TerminalView {
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
+        let ours = ours(m);
         // Keyboard scrollback (like iTerm): ⇧PgUp/⇧PgDn a page, ⇧⌘↑/⇧⌘↓ top/bottom.
         // Full-screen apps (vim, less, htop) get these keys themselves.
         if m.shift && !self.term.lock().mode().contains(TermMode::ALT_SCREEN) {
-            let scroll = match (ks.key.as_str(), m.platform) {
+            let scroll = match (ks.key.as_str(), ours) {
                 ("pageup", _) => Some(Scroll::PageUp),
                 ("pagedown", _) => Some(Scroll::PageDown),
                 ("up", true) | ("home", _) => Some(Scroll::Top),
@@ -454,7 +455,7 @@ impl TerminalView {
                 return;
             }
         }
-        if m.platform {
+        if ours {
             match ks.key.as_str() {
                 "c" => {
                     // Without the cells that hold pictures.
@@ -474,7 +475,7 @@ impl TerminalView {
                         }
                     }
                 }
-                "a" if !m.shift && !m.alt && !m.control => {
+                "a" if !m.alt && (!cfg!(target_os = "macos") || !m.shift && !m.control) => {
                     self.select_all();
                     cx.stop_propagation();
                     cx.notify();
@@ -483,7 +484,7 @@ impl TerminalView {
                     self.paste(cx);
                     cx.stop_propagation();
                 }
-                "k" if !m.shift => {
+                "k" if !cfg!(target_os = "macos") || !m.shift => {
                     let mut term = self.term.lock();
                     term.grid_mut().clear_history();
                     drop(term);
@@ -592,7 +593,7 @@ impl TerminalView {
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let Some((col, row)) = self.grid_point(ev.position) else { return };
-        if ev.modifiers.platform {
+        if crate::keybindings::cmd(&ev.modifiers) {
             // ⌘-click opens web addresses and file:line references printed in the terminal.
             match self.link_at(col, row).map(|(l, _)| l) {
                 Some(Link::Url(url)) => cx.open_url(&url),
@@ -638,13 +639,13 @@ impl TerminalView {
     }
 
     fn modifiers_changed(&mut self, ev: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.cmd_held = ev.modifiers.platform;
+        self.cmd_held = crate::keybindings::cmd(&ev.modifiers);
         self.update_link(cx);
     }
 
     fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.mouse = Some(ev.position);
-        self.cmd_held = ev.modifiers.platform;
+        self.cmd_held = crate::keybindings::cmd(&ev.modifiers);
         self.update_link(cx);
         if !ev.dragging() {
             self.selecting = false;
@@ -794,6 +795,12 @@ enum KeyEvent {
     Release,
 }
 
+/// Keys that are the app's in a terminal: ⌘ ones; elsewhere Ctrl+Shift, as in every terminal there
+/// (Ctrl alone is the shell's: Ctrl+C stops a program).
+fn ours(m: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") { m.platform } else { m.platform || m.control && m.shift }
+}
+
 /// Whether the program in the terminal gets this key before the app's shortcuts. ⌘ keys stay the
 /// app's (no terminal sends them). ⌃ and ⌥ keys go to the program when it can receive them: a
 /// full-screen program (zellij, tmux, vim, htop…) or one that turned on the Kitty keyboard
@@ -802,7 +809,11 @@ enum KeyEvent {
 /// stays the app's unless the program asked for every key.
 fn takes_first(ks: &Keystroke, mode: TermMode) -> bool {
     let m = &ks.modifiers;
-    if m.platform || !(m.control || m.alt) {
+    if ours(m) || !(m.control || m.alt) {
+        return false;
+    }
+    // Alt+1–9 go to the spaces, Alt+← → back and forward (⌃ keys on a Mac, which terminals don't send).
+    if !cfg!(target_os = "macos") && m.alt && !m.control && (ks.key.chars().all(|c| c.is_ascii_digit()) || matches!(ks.key.as_str(), "left" | "right")) {
         return false;
     }
     let every_key = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);

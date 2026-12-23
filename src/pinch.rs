@@ -1,7 +1,7 @@
 //! Trackpad pinch (macOS "magnify" gestures), which GPUI doesn't deliver: a native event
 //! monitor passes each one on, with where it happened, to whoever listens.
 
-use gpui::{Pixels, Point, point, px};
+use gpui::{Pixels, Point};
 
 /// One step of a pinch: how much bigger (0.05 = 5% more, negative = smaller), and where the
 /// fingers are in the window (top-left origin, like GPUI's).
@@ -15,6 +15,7 @@ pub struct Pinch {
 #[cfg(target_os = "macos")]
 pub fn listen(tx: futures::channel::mpsc::UnboundedSender<Pinch>) {
     use block2::RcBlock;
+    use gpui::{point, px};
     use std::ffi::c_void;
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};

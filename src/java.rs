@@ -431,18 +431,55 @@ fn java_home() -> Option<&'static PathBuf> {
         if let Some(h) = std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| h.join("bin").is_dir()) {
             return Some(h);
         }
-        let out = Command::new("/usr/libexec/java_home").output().ok()?;
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (out.status.success() && !s.is_empty()).then(|| PathBuf::from(s))
+        installed_jdk(None)
     })
     .as_ref()
 }
 
 /// The newest JDK that's 21 or later, if any.
 fn modern_java_home() -> Option<PathBuf> {
-    let out = Command::new("/usr/libexec/java_home").args(["-v", "21+"]).output().ok()?;
+    installed_jdk(Some(21))
+}
+
+/// The JDK macOS picks: of any version, or of `least` and later.
+#[cfg(target_os = "macos")]
+fn installed_jdk(least: Option<u32>) -> Option<PathBuf> {
+    let mut c = Command::new("/usr/libexec/java_home");
+    if let Some(v) = least {
+        c.args(["-v", &format!("{v}+")]);
+    }
+    let out = c.output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// The JDK whose `javac` the shell finds, else the newest where distributions, SDKMAN and
+/// IntelliJ put them: of any version, or of `least` and later.
+#[cfg(not(target_os = "macos"))]
+fn installed_jdk(least: Option<u32>) -> Option<PathBuf> {
+    let jdk = |h: PathBuf| h.join("bin/javac").is_file().then(|| h.canonicalize().unwrap_or(h));
+    // "21.0.2", or "1.8.0_392" for Java 8.
+    let version = |h: &Path| -> Option<u32> {
+        let release = std::fs::read_to_string(h.join("release")).ok()?;
+        let v = release.lines().find_map(|l| l.strip_prefix("JAVA_VERSION="))?.trim_matches('"');
+        let mut parts = v.split(['.', '_', '-', '+']).map(|p| p.parse::<u32>().ok());
+        match parts.next()?? {
+            1 => parts.next()?,
+            n => Some(n),
+        }
+    };
+    let fits = |h: &PathBuf| least.is_none_or(|v| version(h).is_some_and(|n| n >= v));
+    let on_path = crate::tools::search_path().into_iter().map(|d| d.join("javac")).find(|p| p.is_file()).and_then(|p| p.canonicalize().ok());
+    if let Some(h) = on_path.and_then(|p| jdk(p.parent()?.parent()?.to_path_buf())).filter(fits) {
+        return Some(h);
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    [PathBuf::from("/usr/lib/jvm"), home.join(".sdkman/candidates/java"), home.join(".jdks")]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|d| d.flatten().filter_map(|e| jdk(e.path())).collect::<Vec<_>>())
+        .filter(fits)
+        .max_by_key(|h| version(h))
 }
 
 /// Formats with google-java-format, else clang-format (which knows Java).
@@ -706,8 +743,7 @@ fn library_source(rel: &str) -> Option<PathBuf> {
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    Some(home.join("Library/Caches/oskl-code"))
+    crate::system::caches("oskl-code")
 }
 
 fn short_hash(s: &str) -> String {
@@ -717,6 +753,9 @@ fn short_hash(s: &str) -> String {
     format!("{:x}", h.finish())
 }
 
+/// (Every Mac has it there; elsewhere it's where the system put it.)
+const UNZIP: &str = if cfg!(target_os = "macos") { "/usr/bin/unzip" } else { "unzip" };
+
 /// Unpacks `entry` of `archive` into `dir` (if not there yet) and returns it.
 fn unpack(archive: &Path, entry: &str, dir: &Path) -> Option<PathBuf> {
     let out = dir.join(entry);
@@ -724,7 +763,7 @@ fn unpack(archive: &Path, entry: &str, dir: &Path) -> Option<PathBuf> {
         return Some(out);
     }
     std::fs::create_dir_all(dir).ok()?;
-    let ok = Command::new("/usr/bin/unzip").arg("-o").arg("-q").arg(archive).arg(entry).arg("-d").arg(dir).status().ok()?.success();
+    let ok = Command::new(UNZIP).arg("-o").arg("-q").arg(archive).arg(entry).arg("-d").arg(dir).status().ok()?.success();
     (ok && out.is_file()).then_some(out)
 }
 
@@ -734,7 +773,7 @@ fn listing(archive: &Path, dir: &Path) -> Option<String> {
     if let Ok(s) = std::fs::read_to_string(&file) {
         return Some(s);
     }
-    let out = Command::new("/usr/bin/unzip").arg("-Z1").arg(archive).output().ok()?;
+    let out = Command::new(UNZIP).arg("-Z1").arg(archive).output().ok()?;
     if !out.status.success() {
         return None;
     }

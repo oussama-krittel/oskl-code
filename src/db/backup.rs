@@ -32,6 +32,9 @@ const MORE_DIRS: [&str; 5] = ["/opt/homebrew/bin", "/opt/homebrew/opt/libpq/bin"
 /// What to install when `tool` is missing.
 fn install_hint(tool: &str) -> &'static str {
     match tool {
+        "pg_dump" | "pg_restore" | "psql" if !cfg!(target_os = "macos") => "Install PostgreSQL's client tools (postgresql-client, or postgresql).",
+        "mysqldump" | "mysql" if !cfg!(target_os = "macos") => "Install MySQL's or MariaDB's client tools (mysql-client, or mariadb-client).",
+        _ if !cfg!(target_os = "macos") => "Install MongoDB's database tools (mongodb-database-tools).",
         "pg_dump" | "pg_restore" | "psql" => "Install PostgreSQL's client tools (brew install libpq).",
         "mysqldump" | "mysql" => "Install MySQL's client tools (brew install mysql-client).",
         _ => "Install MongoDB's database tools (brew install mongodb-database-tools).",

@@ -237,7 +237,16 @@ impl Editor {
     }
 }
 
+/// TIFF bytes as PNG.
+#[cfg(not(target_os = "macos"))]
+fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::load_from_memory_with_format(tiff, image::ImageFormat::Tiff).ok()?.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
 /// TIFF bytes as PNG, through macOS's own `sips`.
+#[cfg(target_os = "macos")]
 fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
     let dir = std::env::temp_dir().join(format!("oskl-paste-{}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;

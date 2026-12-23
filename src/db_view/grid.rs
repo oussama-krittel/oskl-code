@@ -299,7 +299,7 @@ impl DbView {
                         }
                         // ⌘-click picks a row (or lets it go), ⇧-click picks the rows from the last one clicked.
                         let keys = ev.modifiers();
-                        if sql_menu && (keys.platform || keys.shift) {
+                        if sql_menu && (crate::keybindings::cmd(&keys) || keys.shift) {
                             return v.pick_rows(which, r, keys.shift, cx);
                         }
                         if sql_edit && ev.click_count() == 2 {

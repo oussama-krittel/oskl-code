@@ -229,7 +229,7 @@ pub fn as_text() -> String {
             out.push_str(&format!("\n{}\n", s.to_uppercase()));
             section = s;
         }
-        out.push_str(&format!("  {k:<34} {d}\n"));
+        out.push_str(&format!("  {:<34} {}\n", kb::text(k), kb::text(d)));
     }
     out
 }
@@ -660,6 +660,7 @@ impl Render for KeysPanel {
         }
         let mut ref_section = "";
         for (s, k, d) in KEYS.iter().filter(|(s, _, _)| REFERENCE.contains(s)) {
+            let (k, d) = (kb::shown(*k), kb::shown(*d));
             if !matches(&format!("{s} {k} {d}")) {
                 continue;
             }
@@ -673,8 +674,8 @@ impl Render for KeysPanel {
                     .py(px(4.))
                     .flex()
                     .flex_col()
-                    .child(div().font_family(theme::MONO_FONT).text_color(theme::fg_dim()).child(*k))
-                    .child(div().text_color(theme::fg_muted()).child(*d)),
+                    .child(div().font_family(theme::MONO_FONT).text_color(theme::fg_dim()).child(k))
+                    .child(div().text_color(theme::fg_muted()).child(d)),
             );
         }
 

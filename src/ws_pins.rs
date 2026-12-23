@@ -481,7 +481,7 @@ mod tests {
         };
         // Two splits: a file and a terminal in front of it; another file.
         open(cx, "a.txt");
-        cx.simulate_keystrokes("cmd-t");
+        crate::keybindings::press(cx, "cmd-t");
         draw(cx);
         ws.update_in(cx, |ws, w, cx| {
             let left = ws.focused_pane;
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(splits(cx).1.iter().map(|s| s.0).sum::<usize>(), 2, "its files stay");
 
         // Nothing but the view open: nothing is left, no file selected. Code has no pin.
-        cx.simulate_keystrokes("ctrl-cmd-p");
+        crate::keybindings::press(cx, "ctrl-cmd-p");
         draw(cx);
         assert_eq!(ws.read_with(cx, |ws, _| (ws.space, ws.spaces.len())), (0, 3), "the explorer isn't pinned");
         // A file open in the other space comes to a pinned one: the pin doesn't send you away.
@@ -529,17 +529,17 @@ mod tests {
     #[gpui::test]
     fn pinned_terminals_have_their_tabs_and_the_window(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |_| {});
-        cx.simulate_keystrokes("cmd-t");
+        crate::keybindings::press(cx, "cmd-t");
         draw(cx);
         let id = ws.read_with(cx, |ws, _| ws.tabs[ws.active.unwrap()].id);
-        cx.simulate_keystrokes("ctrl-cmd-p");
+        crate::keybindings::press(cx, "ctrl-cmd-p");
         draw(cx);
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs[ws.active.unwrap()].id), id, "the same terminal");
         for gone in ["side-panel", "title-bar", "status-branch", "act-git"] {
             assert!(cx.debug_bounds(gone).is_none(), "no {gone}");
         }
         // ⌘T: another one, a tab beside it; ⌘B has no sidebar to show.
-        cx.simulate_keystrokes("cmd-t cmd-b");
+        crate::keybindings::press(cx, "cmd-t cmd-b");
         draw(cx);
         let here = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.panes.iter().map(|p| p.items.len()).collect::<Vec<_>>());
         assert_eq!(here(cx), vec![2]);
@@ -597,7 +597,7 @@ mod tests {
             });
             draw(cx);
             for (keys, to) in [("ctrl-2", 1), ("ctrl-1", 0), ("ctrl-2", 1), ("ctrl-cmd-up", 0), ("ctrl-cmd-down", 1), ("ctrl-1", 0)] {
-                cx.simulate_keystrokes(keys);
+                crate::keybindings::press(cx, keys);
                 draw(cx);
                 if space(cx) != to {
                     stuck.push(format!("{what}: {keys}"));
@@ -613,7 +613,7 @@ mod tests {
             w.focus(&gone, cx);
         });
         draw(cx);
-        cx.simulate_keystrokes("ctrl-2");
+        crate::keybindings::press(cx, "ctrl-2");
         draw(cx);
         assert_eq!(space(cx), 1);
     }

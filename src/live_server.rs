@@ -30,7 +30,7 @@ pub struct LiveServer {
     pub entry: String,
     stop: Arc<AtomicBool>,
     clients: Arc<Mutex<Vec<TcpStream>>>,
-    _watcher: Option<notify::RecommendedWatcher>,
+    _watcher: Option<crate::watch::Watch>,
 }
 
 impl LiveServer {
@@ -300,20 +300,17 @@ fn matters(root: &Path, path: &Path) -> bool {
 
 /// Watches the root (file system events, no polling): changes that matter reload the browsers,
 /// a burst of them (a save, a build) once.
-fn watch(root: &Path, clients: Arc<Mutex<Vec<TcpStream>>>) -> Option<notify::RecommendedWatcher> {
-    use notify::Watcher;
+fn watch(root: &Path, clients: Arc<Mutex<Vec<TcpStream>>>) -> Option<crate::watch::Watch> {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let base = root.to_path_buf();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res
-            && !matches!(ev.kind, notify::EventKind::Access(_))
-            && ev.paths.iter().any(|p| matters(&base, p))
-        {
+    let mut watcher = crate::watch::Watch::new(Box::new(move |paths| {
+        if paths.iter().any(|p| matters(&base, p)) {
             let _ = tx.send(());
         }
-    })
-    .ok()?;
-    watcher.watch(root, notify::RecursiveMode::Recursive).ok()?;
+    }))?;
+    if !watcher.add(root) {
+        return None;
+    }
     // Ends when the watcher (and so the sender) goes.
     let _ = std::thread::Builder::new().name("live-server-reload".into()).spawn(move || {
         while rx.recv().is_ok() {

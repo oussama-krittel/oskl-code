@@ -243,7 +243,7 @@ impl ApiView {
                     };
                     body = body.child(div().pl(px(160.)).text_size(theme::text_md()).text_color(if ok { theme::success() } else { theme::danger() }).child(text));
                 }
-                body = body.child(div().pl(px(160.)).text_size(theme::text_sm()).text_color(theme::fg_muted()).child("Tokens are kept in your Keychain and refreshed when they expire."));
+                body = body.child(div().pl(px(160.)).text_size(theme::text_sm()).text_color(theme::fg_muted()).child(crate::keybindings::shown("Tokens are kept in your Keychain and refreshed when they expire.")));
             }
             _ => {}
         }
@@ -381,7 +381,7 @@ impl ApiView {
             .gap(px(6.))
             .child(opens(dropdown("api-method", method.clone(), Some(method_color(&method))).h(theme::h_lg()).w(px(96.)).justify_between(), method_menu, cx))
             .child(div().flex_1().min_w(px(200.)).child(ui::field(t.url.clone(), url_focused).h(theme::h_lg())))
-            .child(button("api-send", send_label, Some(send_icon), send_label == "Send" || send_label == "Connect").h(theme::h_lg()).child(div().text_size(theme::text_sm()).opacity(0.7).child("⌘⏎")).on_click(cx.listener(move |v, _, _, cx| {
+            .child(button("api-send", send_label, Some(send_icon), send_label == "Send" || send_label == "Connect").h(theme::h_lg()).child(div().text_size(theme::text_sm()).opacity(0.7).child(crate::keybindings::shown("⌘⏎"))).on_click(cx.listener(move |v, _, _, cx| {
                 let busy = matches!(&v.body, Body_::Req(t) if t.sending.is_some() || t.live.as_ref().is_some_and(|l| l.connected));
                 if busy { v.cancel(cx) } else { v.send(cx) }
             })))

@@ -114,7 +114,7 @@ impl ApiView {
                     .child(self.render_kv(&t.remote_headers, cx))
                     .child(label("Cookies"))
                     .child(field(&t.remote_cookies))
-                    .child(hint("Kept in the Keychain, not in the collection's folder: they're often tokens."))
+                    .child(hint(&crate::keybindings::text("Kept in the Keychain, not in the collection's folder: they're often tokens.")))
                     .child(
                         div()
                             .flex()

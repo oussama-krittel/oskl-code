@@ -11,7 +11,7 @@ fn draw_previews_to_pictures() {
     let home = std::env::temp_dir().join(format!("oskl-shots-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     unsafe { std::env::set_var("HOME", &home) };
-    let text = std::sync::Arc::new(gpui_apple::AppleTextSystem::new());
+    let text = crate::pages::platform_text();
     let mut cx = gpui::HeadlessAppContext::with_platform(text, std::sync::Arc::new(crate::assets::Assets), gpui_platform::current_headless_renderer);
     cx.allow_parking();
     cx.update(|cx| {

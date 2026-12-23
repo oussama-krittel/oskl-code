@@ -1033,7 +1033,7 @@ impl GitPanel {
             Some(Item::File { staged, path }) => Some((*staged, path.clone())),
             _ => None,
         };
-        if m.platform {
+        if crate::keybindings::cmd(&m) {
             // The file already selected counts as the first of them.
             if self.checked.is_empty() {
                 self.checked.extend(last.filter(|l| *l != item));

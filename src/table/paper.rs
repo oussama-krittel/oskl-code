@@ -475,7 +475,7 @@ impl TableView {
 
     /// The whole sheet: letters, numbers, and its parts (the frozen ones over the one that scrolls).
     pub(super) fn render_paper(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let pane = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(theme::c(PAPER)).font_family(".SystemUIFont");
+        let pane = div().absolute().top_0().left_0().size_full().overflow_hidden().bg(theme::c(PAPER)).font_family(theme::UI_FONT);
         let Some(at) = self.place().filter(|p| p.pane.0 > 1.) else { return pane.into_any_element() };
         if let Some(p) = self.sheets.get_mut(self.current).and_then(Sheet::paper_mut) {
             p.at = at.at;
@@ -595,7 +595,7 @@ fn cell_text(look: &Look, text: &str, number: bool, z: f32, x: f32, y: f32, span
     };
     let mut shown = if look.wrap { text.chars().take(4000).collect() } else { cut(text) };
     if number && !look.wrap && about(&shown, size) > own * 0.75 {
-        let font = gpui::Font { weight: if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL }, ..gpui::font(".SystemUIFont") };
+        let font = gpui::Font { weight: if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL }, ..gpui::font(theme::UI_FONT) };
         let run = gpui::TextRun { len: shown.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let w = window.text_system().layout_line(&shown, gpui::px(size), &[run], None).width / gpui::px(1.);
         if w > own + 1. {

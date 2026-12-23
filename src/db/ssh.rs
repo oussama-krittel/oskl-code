@@ -216,7 +216,7 @@ pub fn through(kind: Kind, url: &str, local: u16) -> Result<String> {
 pub async fn open(conn: &Conn, host: &str, port: u16) -> Result<Tunnel> {
     // A free port: bound, read, let go (ssh takes it a moment later).
     let local = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-    let mut child = Command::new("/usr/bin/ssh").args(args(conn, local, host, port)?).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| anyhow!("ssh: {e}"))?;
+    let mut child = Command::new(if cfg!(target_os = "macos") { "/usr/bin/ssh" } else { "ssh" }).args(args(conn, local, host, port)?).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| anyhow!("ssh: {e}"))?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {

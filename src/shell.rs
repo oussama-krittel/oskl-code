@@ -150,7 +150,7 @@ impl Workspace {
                         .shadow_lg()
                         .text_size(px(12.))
                         .text_color(theme::fg_bright())
-                        .child("Zen mode. ⌘K Z or Esc brings everything back."),
+                        .child(crate::keybindings::shown("Zen mode. ⌘K Z or Esc brings everything back.")),
                 )
                 .into_any_element(),
         )
@@ -162,7 +162,7 @@ impl Workspace {
     /// when the chord is done or cancelled they go.
     pub(super) fn chord_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let after_cmd_k = window.pending_input_keystrokes().is_some_and(|keys| {
-            matches!(keys, [k] if k.key == "k" && k.modifiers.platform && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift)
+            matches!(keys, [k] if k.key == "k" && crate::keybindings::cmd(&k.modifiers) && k.modifiers.number_of_modifiers() == 1)
         });
         if !after_cmd_k {
             self.shell.chord_task = None;
@@ -242,7 +242,10 @@ impl Workspace {
             ws.shell.bar_pressed = ev.click_count == 1 && !window.is_fullscreen();
             ws.shell.bar_doubled = ev.click_count == 2;
             if ev.click_count == 2 && !window.is_fullscreen() {
+                #[cfg(target_os = "macos")]
                 window.titlebar_double_click();
+                #[cfg(not(target_os = "macos"))]
+                window.zoom_window();
             }
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(|ws, _, _, _| ws.shell.bar_pressed = false))

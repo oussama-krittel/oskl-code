@@ -27,7 +27,7 @@ pub fn program() -> &'static Path {
     FOUND[shell.is_some() as usize].get_or_init(|| {
         let path = shell.cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
         let found = std::env::split_paths(&path).map(|d| d.join("git")).find(|p| p.is_file()).unwrap_or("git".into());
-        if found != Path::new("/usr/bin/git") {
+        if !cfg!(target_os = "macos") || found != Path::new("/usr/bin/git") {
             return found;
         }
         let real = Command::new("/usr/bin/xcrun").args(["-f", "git"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok();

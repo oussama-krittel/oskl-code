@@ -1,0 +1,188 @@
+//! Changes in a folder and everything under it, told as they happen (the system's own events, no
+//! polling). macOS watches a whole tree at once. Linux watches each folder by itself, so there
+//! the ones whose changes the app passes over anyway (`node_modules`, build output, Git's own
+//! objects) are left out, and new folders are added as they come.
+
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::path::{Path, PathBuf};
+
+/// What to do with the paths of a change.
+type Heard = Box<dyn Fn(Vec<PathBuf>) + Send + Sync>;
+
+fn paths(res: notify::Result<notify::Event>) -> Option<Vec<PathBuf>> {
+    res.ok().filter(|ev| !matches!(ev.kind, notify::EventKind::Access(_))).map(|ev| ev.paths)
+}
+
+#[cfg(target_os = "macos")]
+pub struct Watch(RecommendedWatcher);
+
+#[cfg(target_os = "macos")]
+impl Watch {
+    pub fn new(heard: Heard) -> Option<Watch> {
+        notify::recommended_watcher(move |res| {
+            if let Some(p) = paths(res) {
+                heard(p);
+            }
+        })
+        .ok()
+        .map(Watch)
+    }
+
+    pub fn add(&mut self, dir: &Path) -> bool {
+        self.0.watch(dir, RecursiveMode::Recursive).is_ok()
+    }
+
+    pub fn remove(&mut self, dir: &Path) {
+        self.0.unwatch(dir).ok();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub use each::Watch;
+
+#[cfg(not(target_os = "macos"))]
+mod each {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::sync::mpsc::{Sender, channel};
+
+    enum Do {
+        Add(PathBuf),
+        Remove(PathBuf),
+        End,
+        /// Made just now: watched too, and told again, for what was put in it before it was.
+        New(Vec<PathBuf>),
+    }
+
+    /// Ends its thread when dropped.
+    pub struct Watch(Sender<Do>);
+
+    impl Watch {
+        pub fn new(heard: Heard) -> Option<Watch> {
+            let heard: Arc<Heard> = Arc::new(heard);
+            let (tx, rx) = channel::<Do>();
+            // The watcher's own thread can't add to it: it hands new folders to the one below.
+            let (made_tx, tell) = (tx.clone(), heard.clone());
+            let mut watcher: RecommendedWatcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                let made = matches!(&res, Ok(ev) if matches!(ev.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))));
+                let Some(p) = paths(res) else { return };
+                if made {
+                    let dirs: Vec<PathBuf> = p.iter().filter(|p| is_dir(p)).cloned().collect();
+                    if !dirs.is_empty() {
+                        made_tx.send(Do::New(dirs)).ok();
+                    }
+                }
+                tell(p);
+            })
+            .ok()?;
+            std::thread::Builder::new()
+                .name("watch-folders".into())
+                .spawn(move || {
+                    let mut on: HashSet<PathBuf> = HashSet::new();
+                    while let Ok(what) = rx.recv() {
+                        match what {
+                            Do::End => break,
+                            Do::Add(dir) => add(&mut watcher, &mut on, &dir),
+                            Do::Remove(dir) => on.retain(|d| {
+                                let keep = !d.starts_with(&dir);
+                                if !keep {
+                                    watcher.unwatch(d).ok();
+                                }
+                                keep
+                            }),
+                            Do::New(dirs) => {
+                                for d in &dirs {
+                                    // One of the same name that was deleted isn't watched any more.
+                                    on.retain(|o| !o.starts_with(d));
+                                    add(&mut watcher, &mut on, d);
+                                }
+                                heard(dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).collect());
+                            }
+                        }
+                    }
+                })
+                .ok()?;
+            Some(Watch(tx))
+        }
+
+        pub fn add(&mut self, dir: &Path) -> bool {
+            self.0.send(Do::Add(dir.to_path_buf())).is_ok()
+        }
+
+        pub fn remove(&mut self, dir: &Path) {
+            self.0.send(Do::Remove(dir.to_path_buf())).ok();
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            self.0.send(Do::End).ok();
+        }
+    }
+
+    fn is_dir(p: &Path) -> bool {
+        p.symlink_metadata().is_ok_and(|m| m.is_dir())
+    }
+
+    /// Folders whose changes are passed over (`Workspace::on_fs_change`).
+    pub(super) fn left_out(dir: &Path) -> bool {
+        let name = dir.file_name().unwrap_or_default();
+        name == "node_modules" || name == "target" || ((name == "objects" || name == "logs") && dir.parent().is_some_and(|p| p.ends_with(".git")))
+    }
+
+    fn add(watcher: &mut RecommendedWatcher, on: &mut HashSet<PathBuf>, dir: &Path) {
+        let mut next = vec![dir.to_path_buf()];
+        while let Some(d) = next.pop() {
+            if on.contains(&d) || (d != dir && left_out(&d)) || watcher.watch(&d, RecursiveMode::NonRecursive).is_err() {
+                continue;
+            }
+            next.extend(std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+            on.insert(d);
+        }
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    #[test]
+    fn folders_made_later_are_heard_and_passed_over_ones_are_not() {
+        let dir = std::env::temp_dir().join(format!("oskl-watch-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let (tx, rx) = channel();
+        let mut w = each::Watch::new(Box::new(move |p| {
+            tx.send(p).ok();
+        }))
+        .unwrap();
+        assert!(w.add(&dir));
+        std::thread::sleep(Duration::from_millis(400));
+        let heard = |file: &Path| {
+            std::fs::write(file, "x").unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(3);
+            while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+                match rx.recv_timeout(left) {
+                    Ok(p) if p.iter().any(|p| p == file) => return true,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            false
+        };
+        assert!(heard(&dir.join("src/deep/a.txt")));
+        std::fs::create_dir_all(dir.join("later/on")).unwrap();
+        assert!(heard(&dir.join("later/on/b.txt")), "in a folder made after");
+        w.remove(&dir);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!heard(&dir.join("src/deep/c.txt")), "no longer watched");
+        assert!(each::left_out(&dir.join("node_modules")) && each::left_out(&dir.join(".git/objects")) && !each::left_out(&dir.join("src/objects")));
+        drop(w);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
