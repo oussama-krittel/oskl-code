@@ -1,7 +1,8 @@
 # Builds "OSKL Code.app" for Apple Silicon and Intel and attaches a .dmg and a .zip to a
 # draft GitHub release. Runs when a version tag is pushed:
 #   git tag v0.1.0 && git push origin v0.1.0
-# (the tag must match `version` in Cargo.toml). Publish the draft on GitHub when it looks right.
+# (the tag must match `version` in Cargo.toml, and its commit must be titled "OSKL Code 0.1.0",
+# the name the build has on GitHub; what changed goes in the commit's description). Publish the draft on GitHub when it looks right.
 # Run it by hand from the Actions tab to only build and download the files.
 name: Release
 
@@ -31,6 +32,11 @@ jobs:
           version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          title=$(git log -1 --format=%s)
+          if [[ "$title" != "OSKL Code $version" ]]; then
+            echo "::error::The commit of a release must be titled OSKL Code $version"
             exit 1
           fi
 
