@@ -171,7 +171,7 @@ pub fn reveal(paths: &[PathBuf]) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use windows::{folder_of, has_children, reveal};
+pub use windows::{folder_of, has_children, reveal, running};
 
 /// `file://` and the path, with everything but plain letters escaped.
 pub fn file_url(p: &Path) -> String {

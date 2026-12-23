@@ -419,7 +419,7 @@ mod tests {
         std::fs::write(app.join(PROGRAM), "").unwrap();
         std::fs::write(app.join("VERSION"), "1.0.1\n").unwrap();
         let tar = dir.join("a.tar.gz");
-        assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(dir.join("src")).arg("oskl-code").status().unwrap().success());
+        assert!(crate::system::command(crate::system::TAR).arg("-czf").arg(&tar).arg("-C").arg(dir.join("src")).arg("oskl-code").status().unwrap().success());
         assert!(unpack(&tar, &dir.join("one"), "1.0.1").is_ok());
         assert!(unpack(&tar, &dir.join("two"), "1.0.2").is_err());
         std::fs::remove_dir_all(&dir).ok();
