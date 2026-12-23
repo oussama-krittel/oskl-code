@@ -132,7 +132,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if let Some(hex) = path.strip_prefix("vtext/").and_then(|p| p.strip_suffix(".svg")) {
-            return Ok(vtext_svg(hex).map(|s| Cow::Owned(s.into_bytes())));
+            return Ok(vtext_svg(hex).map(drawable).map(|s| Cow::Owned(s.into_bytes())));
         }
         let name = path
             .strip_prefix("icons/")
@@ -167,9 +167,16 @@ fn vtext_svg(hex: &str) -> Option<String> {
     let (w, h) = vtext_size(&text);
     let esc = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     Some(format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><text transform="translate({x} 1) rotate(90)" font-family="Menlo" font-size="{VTEXT_PX}" fill="black" xml:space="preserve">{esc}</text></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><text transform="translate({x} 1) rotate(90)" font-family="{}" font-size="{VTEXT_PX}" fill="black" xml:space="preserve">{esc}</text></svg>"#,
+        crate::theme::MONO_FONT,
         x = VTEXT_PX * 0.3
     ))
+}
+
+/// A drawing with text in it, for GPUI: outside macOS the letters become shapes, as the fonts it
+/// looks for may not be there.
+pub fn drawable(svg: String) -> String {
+    if cfg!(target_os = "macos") { svg } else { crate::preview::outline_text(&svg).unwrap_or(svg) }
 }
 
 pub fn icon_path(name: &str) -> SharedString {

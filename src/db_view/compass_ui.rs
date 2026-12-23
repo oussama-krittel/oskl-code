@@ -814,7 +814,7 @@ impl DbView {
                     (Some(t), _, _) => format!("Running… {:.1}s", t.elapsed().as_secs_f32()),
                     (_, Some(_), _) => "Failed".into(),
                     (_, _, Some(g)) => format!("{}{} document{}{}", g.grid.rows.len(), if g.grid.more { "+" } else { "" }, if g.grid.rows.len() == 1 { "" } else { "s" }, c.agg_took.map(|t| format!(" · {} ms", t.as_millis())).unwrap_or_default()),
-                    _ => "Write the pipeline, then Run (⌘↵)".into(),
+                    _ => crate::keybindings::text("Write the pipeline, then Run (⌘↵)").into_owned(),
                 };
                 let results: gpui::AnyElement = match (&c.agg_error, &c.agg) {
                     (Some(e), _) => error_box(e.clone()).debug_selector(|| "db-agg-error".into()).into_any_element(),

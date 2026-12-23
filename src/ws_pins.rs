@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(ws2.read_with(cx2, |ws, _| (ws.spaces.iter().map(|s| s.pin).collect::<Vec<_>>(), ws.space)), (vec![None, Some(Pin::Data), Some(Pin::Terminal)], 2));
         assert!(cx2.debug_bounds("side-panel").is_none() && cx2.debug_bounds("title-bar").is_none());
         // ⌃1–9 still go between spaces.
-        cx2.simulate_keystrokes("ctrl-2");
+        crate::keybindings::press(cx2, "ctrl-2");
         draw(cx2);
         assert!(ws2.read_with(cx2, |ws, _| ws.pin() == Some(Pin::Data) && ws.side == Side::Databases));
     }

@@ -521,7 +521,7 @@ impl DbView {
                     .child(self.history_button(d, cx))
                     .when(d.results.get(d.result_ix).is_some_and(|g| !g.grid.columns.is_empty() && g.grid.trees.is_none()), |el| el.child(self.export_button(d, true, cx)))
                     .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(format!("on {}", query_place(d))))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(query_hint(d.conn.kind)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(crate::keybindings::shown(query_hint(d.conn.kind))))
                     .when(d.results.get(d.result_ix).is_some_and(|g| g.grid.trees.is_some()), |el| el.child(mode_switch(d.doc_mode, cx)))
                     .child(status_label(d)),
             )
@@ -684,7 +684,7 @@ impl DbView {
             .px(px(12.))
             .bg(theme::bg_editor())
             .child(title)
-            .child(div().flex_1().min_w_0().when(open, |el| el.overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(query_hint(d.conn.kind))))
+            .child(div().flex_1().min_w_0().when(open, |el| el.overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(theme::text_sm()).text_color(theme::fg_muted()).child(crate::keybindings::shown(query_hint(d.conn.kind)))))
             .when(d.results.get(d.result_ix).is_some_and(|g| g.grid.trees.is_some()), |el| el.child(mode_switch(d.doc_mode, cx)))
             .child(status_label(d))
             .child(self.history_button(d, cx))

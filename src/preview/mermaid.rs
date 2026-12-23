@@ -74,7 +74,8 @@ pub(crate) fn mermaid_svg(src: &str) -> Option<String> {
     render(src, serde_json::json!({ "theme": "neutral", "look": "classic", "layout": "dagre", "fontFamily": FONT })).ok()
 }
 
-const FONT: &str = "Helvetica, Arial, sans-serif";
+const FONT: &str = if cfg!(target_os = "macos") { "Helvetica, Arial, sans-serif" } else { "DejaVu Sans" };
+const EMOJI: &str = if cfg!(target_os = "macos") { "Apple Color Emoji" } else { "Noto Color Emoji" };
 
 /// `src` laid out as Mermaid does and drawn as an SVG, its text as shapes.
 fn render(src: &str, config: serde_json::Value) -> Result<String, String> {
@@ -234,7 +235,7 @@ pub(super) fn emoji_in_emoji_font(svg: &str) -> String {
             out.push(c);
             continue;
         }
-        out.push_str("<tspan font-family=\"Apple Color Emoji\">");
+        out.push_str(&format!("<tspan font-family=\"{EMOJI}\">"));
         out.push(c);
         while let Some(&n) = chars.peek().filter(|&&n| joins(n)) {
             out.push(n);
@@ -254,7 +255,11 @@ pub(super) fn emoji_in_emoji_font(svg: &str) -> String {
 pub(super) static DIAGRAM_FONTS: std::sync::LazyLock<Arc<usvg::fontdb::Database>> = std::sync::LazyLock::new(|| {
     let mut db = usvg::fontdb::Database::new();
     db.load_system_fonts();
-    db.set_sans_serif_family("Helvetica");
+    #[cfg(not(target_os = "macos"))]
+    for f in crate::theme::own_fonts() {
+        db.load_font_data(f.into_owned());
+    }
+    db.set_sans_serif_family(if cfg!(target_os = "macos") { "Helvetica" } else { "DejaVu Sans" });
     // Each font file mapped once and kept: otherwise it's opened again for every label and
     // letter, which held up the whole app while a page of diagrams was drawn.
     for id in db.faces().map(|f| f.id).collect::<Vec<_>>() {
@@ -269,7 +274,7 @@ pub(super) static DIAGRAM_FONTS: std::sync::LazyLock<Arc<usvg::fontdb::Database>
 /// takes the first font that has it: macOS's last-resort font, which has a box for every
 /// character, so the whole label became boxes. Here the fallback skips the system's hidden
 /// fonts (named with a dot) and tries Apple's emoji font first.
-pub(super) fn outline_text(svg: &str) -> Option<String> {
+pub(crate) fn outline_text(svg: &str) -> Option<String> {
     let tree = usvg::Tree::from_str(svg, &svg_options()).ok()?;
     Some(tree.to_string(&usvg::WriteOptions::default()))
 }
@@ -285,7 +290,7 @@ fn svg_options() -> usvg::Options<'static> {
                     db.faces().filter(|f| !f.families.iter().any(|(n, _)| keep(n))).map(|f| f.id).collect()
                 };
                 // The emoji font if it has it, else any font that isn't a hidden one.
-                let not_emoji = named(db, &|n| n == "Apple Color Emoji");
+                let not_emoji = named(db, &|n| n == EMOJI);
                 let hidden = named(db, &|n| !n.starts_with('.'));
                 fallback(c, &[used, &not_emoji].concat(), db).or_else(|| fallback(c, &[used, &hidden].concat(), db))
             }),

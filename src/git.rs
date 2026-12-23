@@ -1471,7 +1471,7 @@ mod tests {
     /// A bare "git" makes every call copy the app's process first.
     #[test]
     fn git_is_run_by_its_full_path() {
-        assert!(super::program().is_absolute() && super::program() != std::path::Path::new("/usr/bin/git"), "{:?}", super::program());
+        assert!(super::program().is_absolute() && (!cfg!(target_os = "macos") || super::program() != std::path::Path::new("/usr/bin/git")), "{:?}", super::program());
         assert!(super::run(&std::env::temp_dir(), &["--version"]).unwrap().starts_with("git version"));
     }
 

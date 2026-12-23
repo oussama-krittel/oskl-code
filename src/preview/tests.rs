@@ -146,7 +146,7 @@ fn emoji_get_a_span_of_the_emoji_font() {
     let svg = "<svg><text x=\"1\">\u{2705} Verified \u{1F468}\u{200D}\u{1F4BB}!</text><g id=\"\u{2705}\"/></svg>";
     assert_eq!(
         emoji_in_emoji_font(svg),
-        "<svg><text x=\"1\"><tspan font-family=\"Apple Color Emoji\">\u{2705}</tspan> Verified <tspan font-family=\"Apple Color Emoji\">\u{1F468}\u{200D}\u{1F4BB}</tspan>!</text><g id=\"\u{2705}\"/></svg>",
+        "<svg><text x=\"1\"><tspan font-family=\"Apple Color Emoji\">\u{2705}</tspan> Verified <tspan font-family=\"Apple Color Emoji\">\u{1F468}\u{200D}\u{1F4BB}</tspan>!</text><g id=\"\u{2705}\"/></svg>".replace("Apple Color Emoji", if cfg!(target_os = "macos") { "Apple Color Emoji" } else { "Noto Color Emoji" }),
         "text only, never inside tags; joined emoji stay one"
     );
     assert_eq!(emoji_in_emoji_font("<text>a → b ✓</text>"), "<text>a → b ✓</text>", "arrows and plain marks stay in the text's font");

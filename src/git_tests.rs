@@ -147,7 +147,7 @@ fn hunks_and_lines_are_staged_unstaged_and_discarded(cx: &mut gpui::TestAppConte
 #[gpui::test]
 fn branches_are_renamed_pushed_merged_tracked_and_deleted(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git branch feature && git switch -qc topic && echo t > t.txt && git add . && git commit -qm topic && git switch -q main");
@@ -195,7 +195,7 @@ fn branches_are_renamed_pushed_merged_tracked_and_deleted(cx: &mut gpui::TestApp
 #[gpui::test]
 fn tags_remotes_and_stashes(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q origin main");
     });
@@ -461,7 +461,7 @@ fn git_tab(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<crate::
 #[gpui::test]
 fn the_git_tab_shows_history_details_diffs_and_asks_in_place(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && echo b > b.txt && git add . && git commit -qm 'add b'");
     });
@@ -736,7 +736,7 @@ fn long_histories_load_more_as_you_scroll(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn the_git_tab_fetches_quietly_and_counts_the_subject(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "git commit -q --allow-empty -m one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git clone -q ../$(basename $PWD)-remote.git ../$(basename $PWD)-other && cd ../$(basename $PWD)-other && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m 'from elsewhere' && git push -q");
@@ -837,7 +837,7 @@ fn the_graph_filter_applies_at_once_and_labels_only_the_picked_branches(cx: &mut
 #[gpui::test]
 fn a_pull_request_is_opened_from_the_sidebar(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git switch -qc shared && echo s > s.txt && git add . && git commit -qm shared && git push -q -u origin shared && echo t > t.txt && git add . && git commit -qm later && git switch -q main");
@@ -930,7 +930,7 @@ fn a_pull_request_is_opened_from_the_sidebar(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_merged_pull_request_still_lists_what_it_changed(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git switch -qc feat && echo f > f.txt && git add . && git commit -qm Feature && git push -q origin feat:refs/pull/9/head");
@@ -979,7 +979,7 @@ fn a_merged_pull_request_still_lists_what_it_changed(cx: &mut gpui::TestAppConte
 #[gpui::test]
 fn pull_requests_have_their_own_sidebar_and_are_reviewed_in_a_tab(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git switch -qc login && printf 'login\\nform\\nbutton\\n' > login.txt && git add . && git commit -qm 'Login page' && git push -q origin login:refs/pull/7/head && git switch -q main && git branch -qD login");
@@ -1397,7 +1397,7 @@ fn undo_of_a_merge_asks_before_it_replaces_changed_files_and_stops_when_the_bran
 #[gpui::test]
 fn undo_takes_back_the_first_commit_a_pull_a_cherry_pick_and_a_revert(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "git remote add origin ../$(basename $PWD)-remote.git && echo a > a.txt && git add .");
     });
@@ -1522,7 +1522,7 @@ fn undo_puts_back_stashes_deleted_branches_and_discarded_files(cx: &mut gpui::Te
 #[gpui::test]
 fn a_commit_is_fixed_up_with_the_staged_changes_and_undone(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm c1 && echo b > b.txt && git add . && git commit -qm c2 && git remote add origin ../$(basename $PWD)-remote.git && git push -q origin main");
         sh(dir, "echo c > c.txt && git add . && git commit -qm c3 && git switch -qc side HEAD~1 && echo s > s.txt && git add . && git commit -qm side && git switch -q main && git merge -q --no-ff -m merged side");
@@ -1747,7 +1747,7 @@ fn a_commit_hook_that_finds_problems_shows_them_and_one_that_passes_commits(cx: 
 #[gpui::test]
 fn push_sets_the_upstream_when_the_branch_has_none_and_is_in_the_commit_menu(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git switch -qc topic && echo b > b.txt && git add . && git commit -qm two");
@@ -1901,7 +1901,7 @@ fn a_diff_counts_its_changes_and_can_ignore_spaces(cx: &mut gpui::TestAppContext
     let (ws, cx) = setup_with(cx, |dir| {
         sh(dir, INIT);
         sh(dir, "seq 1 40 > a.txt && git add . && git commit -qm one && git switch -qc feature");
-        sh(dir, "sed -i '' -e 's/^5$/  5/' -e 's/^20$/twenty/' -e 's/^35$/thirty/' a.txt && git commit -qam two");
+        sh(dir, "sed -e 's/^5$/  5/' -e 's/^20$/twenty/' -e 's/^35$/thirty/' a.txt > b && mv b a.txt && git commit -qam two");
     });
     settle(&ws, cx);
     ws.update_in(cx, |ws, w, cx| ws.handle_request(&Request::Compare { base: Some("main".into()), other: "feature".into() }, w, cx));
@@ -1955,7 +1955,7 @@ fn pull_requests_are_searched_and_filtered_by_whose_they_are(cx: &mut gpui::Test
 #[gpui::test]
 fn a_pull_requests_text_boxes_follow_the_interface_zoom_not_the_code_size(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git switch -qc login && printf 'login\\n' > login.txt && git add . && git commit -qm 'Login page' && git push -q origin login:refs/pull/7/head && git switch -q main && git branch -qD login");
@@ -2143,7 +2143,7 @@ fn a_branch_label_dragged_onto_another_merges_and_a_commit_dropped_on_one_cherry
 #[gpui::test]
 fn stale_branches_are_ticked_and_deleted_and_an_unmerged_one_asks_first(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "git switch -qc merged && echo m > m.txt && git add . && git commit -qm m && git switch -q main && git merge -q --ff-only merged && echo x > x.txt && git add . && git commit -qm x && git push -q origin main");
@@ -2173,7 +2173,7 @@ fn stale_branches_are_ticked_and_deleted_and_an_unmerged_one_asks_first(cx: &mut
 #[gpui::test]
 fn committing_on_the_default_branch_warns_when_there_is_a_remote_and_skip_hooks_skips_them(cx: &mut gpui::TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
-        sh(dir, "git init -q --bare ../$(basename $PWD)-remote.git");
+        sh(dir, "git init -q --bare -b main ../$(basename $PWD)-remote.git");
         sh(dir, INIT);
         sh(dir, "echo a > a.txt && git add . && git commit -qm one && git remote add origin ../$(basename $PWD)-remote.git && git push -q -u origin main");
         sh(dir, "printf '#!/bin/sh\\necho no >&2\\nexit 1\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && echo b > b.txt && git add b.txt");

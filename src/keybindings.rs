@@ -100,7 +100,7 @@ fn elsewhere(keys: &str) -> String {
 
 /// A text of the app with its shortcuts ("Split right (⌘\\)") as they are on this system.
 pub fn text(t: &str) -> std::borrow::Cow<'_, str> {
-    if cfg!(target_os = "macos") || !(t.contains(['⌘', '⌃', '⌥', '⇧']) || t.contains("Finder") || t.contains("Keychain")) { t.into() } else { text_elsewhere(t).into() }
+    if cfg!(target_os = "macos") || !(t.contains(['⌘', '⌃', '⌥', '⇧']) || t.contains("Finder") || t.contains("Keychain") || t.contains("app macOS uses")) { t.into() } else { text_elsewhere(t).into() }
 }
 
 /// The same, for what's put on screen.
@@ -120,7 +120,7 @@ fn text_elsewhere(t: &str) -> String {
         '⇧' => Some("shift-"),
         _ => None,
     };
-    let t = t.replace("Reveal in Finder", "Show in File Manager").replace("your Keychain", "your password store").replace("the Keychain", "the password store");
+    let t = t.replace("Reveal in Finder", "Show in File Manager").replace("open Finder", "open the file manager").replace("app macOS uses", "app your system uses").replace("your Keychain", "your password store").replace("the Keychain", "the password store");
     let (mut out, mut rest) = (String::new(), t.as_str());
     while let Some(at) = rest.find(['⌘', '⌃', '⌥', '⇧']) {
         out.push_str(&rest[..at]);
@@ -128,7 +128,7 @@ fn text_elsewhere(t: &str) -> String {
         let n: usize = rest.chars().take_while(|c| mods(*c).is_some()).map(char::len_utf8).sum();
         let held: String = rest[..n].chars().filter_map(mods).collect();
         rest = &rest[n..];
-        let named = [("Page Up", "pageup"), ("Page Down", "pagedown"), ("PgUp", "pageup"), ("PgDn", "pagedown"), ("Backspace", "backspace"), ("Delete", "delete"), ("Enter", "enter"), ("Space", "space"), ("Esc", "escape"), ("Tab", "tab"), ("Home", "home"), ("End", "end"), ("F12", "f12"), ("F5", "f5"), ("F8", "f8"), ("F3", "f3"), ("F2", "f2"), ("↩", "enter"), ("⌫", "backspace"), ("⌦", "delete"), ("⇥", "tab"), ("↑", "up"), ("↓", "down"), ("←", "left"), ("→", "right"), ("−", "-")];
+        let named = [("Page Up", "pageup"), ("Page Down", "pagedown"), ("PgUp", "pageup"), ("PgDn", "pagedown"), ("Backspace", "backspace"), ("Delete", "delete"), ("Enter", "enter"), ("Space", "space"), ("Esc", "escape"), ("Tab", "tab"), ("Home", "home"), ("End", "end"), ("F12", "f12"), ("F5", "f5"), ("F8", "f8"), ("F3", "f3"), ("F2", "f2"), ("↩", "enter"), ("↵", "enter"), ("⌫", "backspace"), ("⌦", "delete"), ("⇥", "tab"), ("↑", "up"), ("↓", "down"), ("←", "left"), ("→", "right"), ("−", "-")];
         let next = rest.chars().next();
         let word = |s: &str| s.chars().take(2).filter(|c| c.is_alphabetic()).count() == 2;
         let (key, len) = if let Some((n, k)) = named.iter().find(|(n, _)| rest.starts_with(n)) {
@@ -185,7 +185,25 @@ fn label_elsewhere(keys: &str) -> String {
 #[cfg(test)]
 pub fn press(cx: &mut gpui::VisualTestContext, keys: &str) {
     let there = here(keys);
-    cx.simulate_keystrokes(if there.is_empty() { keys } else { &there });
+    let there = if there.is_empty() { keys } else { &there };
+    if cfg!(target_os = "macos") {
+        return cx.simulate_keystrokes(there);
+    }
+    let mut chord = false;
+    for k in there.split_whitespace() {
+        let terminal = cx.update(|w, _| w.context_stack().iter().any(|c| c.contains("Terminal")));
+        let k = in_terminal(k).filter(|_| terminal && !chord).unwrap_or(k.to_string());
+        chord = matches!(k.as_str(), "ctrl-k" | "ctrl-shift-k");
+        cx.simulate_keystrokes(&k);
+    }
+}
+
+/// A shortcut as it's pressed in a terminal outside macOS, where Ctrl and a letter is the shell's:
+/// with ⇧ too, as those terminals have it. None: the same as anywhere.
+fn in_terminal(keys: &str) -> Option<String> {
+    let first = keys.split(' ').next()?;
+    let letter = first.strip_prefix("ctrl-")?;
+    (!cfg!(target_os = "macos") && letter.len() == 1 && letter.as_bytes()[0].is_ascii_alphabetic()).then(|| format!("ctrl-shift-{}", &keys["ctrl-".len()..]))
 }
 
 /// ⌘ held during a click in a test, or Ctrl elsewhere.
@@ -559,6 +577,12 @@ pub fn apply(cx: &mut App) {
     if std::env::var_os("OSKL_DEBUG").is_some() {
         eprintln!("[oskl] key bindings applied: {}", bindings.len());
     }
+    // Last, so that they come before what else has the keys there.
+    let in_terminals = entries().iter().filter(|e| e.ctx.is_none()).flat_map(|e| {
+        let terminal = KeyBindingContextPredicate::parse("Terminal").ok().map(Rc::new);
+        cfg.effective(e).iter().filter_map(|k| KeyBinding::load(&in_terminal(k)?, e.action.boxed_clone(), terminal.clone(), false, None, cx).ok()).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    bindings.extend(in_terminals);
     cx.bind_keys(bindings);
 }
 
@@ -706,7 +730,7 @@ pub fn label(keys: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, blocks_typing, label, normalize, reserved};
+    use super::{Config, label, normalize};
 
     #[test]
     fn labels_and_normalizing() {
@@ -746,6 +770,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn rules() {
+        use super::{blocks_typing, reserved};
         assert!(reserved("cmd-space").is_some());
         assert!(reserved("ctrl-left").is_some());
         assert!(reserved("cmd-d").is_none());
@@ -833,7 +858,7 @@ mod defaults {
             let keys: Vec<String> = cfg.effective(&e).iter().map(|k| super::label(k)).collect();
             add(&e.section, keys.join("  ·  "), e.desc.clone());
         }
-        for (s, k, d) in crate::keymap::KEYS.iter().filter(|(s, _, _)| crate::keymap::REFERENCE.contains(s)) {
+        for (s, k, d) in crate::keymap::reference() {
             add(s, k.to_string(), d.to_string());
         }
         let json: Vec<serde_json::Value> = groups.into_iter().map(|(section, rows)| serde_json::json!({ "section": section, "rows": rows })).collect();

@@ -39,6 +39,8 @@ use self::{builder::*, images::*, mermaid::*, model::*, render::*, tiles::*};
 // Named, so they win over the same names in `gpui::*`.
 use self::{images::hash, model::Style};
 pub use self::{images::image_size, model::Markdown, render::Opener};
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
+pub(crate) use self::mermaid::outline_text;
 pub(crate) use self::{mermaid::mermaid_svg, model::slug, tiles::set_display_scale};
 
 actions!(preview, [CopyText, SelectAllText, LineDown, LineUp, PageDown, PageUp, ToTop, ToBottom, ZoomIn, ZoomOut, ZoomFit]);

@@ -299,6 +299,7 @@ mod tests {
     fn a_missing_tool_is_named() {
         let e = find_tool("oskl-no-such-tool").unwrap_err();
         assert!(e.starts_with("oskl-no-such-tool isn't installed (it isn't on your PATH)."), "{e}");
+        #[cfg(target_os = "macos")]
         assert!(install_hint("pg_restore").contains("libpq") && install_hint("mysqldump").contains("mysql-client") && install_hint("mongorestore").contains("mongodb-database-tools"));
     }
 

@@ -492,22 +492,27 @@ fn shortcuts_are_imported_from_a_file_after_a_look_and_can_be_undone(cx: &mut Te
         cx.run_until_parked();
         on
     };
+    let new_works = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "ctrl-alt-cmd-f16" } else { "ctrl-shift-f16" });
+        works(cx, "")
+    };
     // (A command no other test presses: they share the shortcuts' file.)
-    let file = r#"{"shortcuts": [{"command": "global:workspace::SpaceOverview", "keys": ["Ctrl+Alt+Cmd+F16"]}, {"command": "global:none::Such", "keys": []}]}"#;
+    let new = if cfg!(target_os = "macos") { "ctrl-alt-cmd-f16" } else { "ctrl-shift-f16" };
+    let file = &format!(r#"{{"shortcuts": [{{"command": "global:workspace::SpaceOverview", "keys": ["{new}"]}}, {{"command": "global:none::Such", "keys": []}}]}}"#);
     panel.update(cx, |p, cx| p.review("mine.json".into(), file, cx));
     cx.update(|w, _| w.refresh());
     cx.run_until_parked();
     assert!(shown(cx, "keys-import") && shown(cx, "keys-import-apply"));
-    assert!(!works(cx, "ctrl-alt-cmd-f16"), "only looked at: nothing changed");
+    assert!(!new_works(cx), "only looked at: nothing changed");
     // Cancelled, then applied.
     click(cx, "keys-import-cancel");
     assert!(!shown(cx, "keys-import"));
     panel.update(cx, |p, cx| p.review("mine.json".into(), file, cx));
     click(cx, "keys-import-apply");
-    assert!(works(cx, "ctrl-alt-cmd-f16"), "works at once");
+    assert!(new_works(cx), "works at once");
     ws.update_in(cx, |ws, w, cx| if !(ws.side == Side::Keys && ws.side_visible) { ws.select_side(Side::Keys, w, cx) });
     click(cx, "keys-import-undo");
-    assert!(!works(cx, "ctrl-alt-cmd-f16") && works(cx, "ctrl-cmd-o"), "as before");
+    assert!(!new_works(cx) && works(cx, "ctrl-cmd-o"), "as before");
     assert!(crate::keybindings::Config::before_import().is_none());
 }
 

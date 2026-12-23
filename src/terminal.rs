@@ -437,7 +437,7 @@ impl TerminalView {
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
-        let ours = ours(m);
+        let ours = ours(ks);
         // Keyboard scrollback (like iTerm): ⇧PgUp/⇧PgDn a page, ⇧⌘↑/⇧⌘↓ top/bottom.
         // Full-screen apps (vim, less, htop) get these keys themselves.
         if m.shift && !self.term.lock().mode().contains(TermMode::ALT_SCREEN) {
@@ -796,9 +796,10 @@ enum KeyEvent {
 }
 
 /// Keys that are the app's in a terminal: ⌘ ones; elsewhere Ctrl+Shift, as in every terminal there
-/// (Ctrl alone is the shell's: Ctrl+C stops a program).
-fn ours(m: &gpui::Modifiers) -> bool {
-    if cfg!(target_os = "macos") { m.platform } else { m.platform || m.control && m.shift }
+/// (Ctrl alone is the shell's: Ctrl+C stops a program), Ctrl+Alt, and Ctrl+Page Up and Down.
+fn ours(ks: &Keystroke) -> bool {
+    let m = &ks.modifiers;
+    m.platform || !cfg!(target_os = "macos") && m.control && (m.shift || m.alt || matches!(ks.key.as_str(), "pageup" | "pagedown"))
 }
 
 /// Whether the program in the terminal gets this key before the app's shortcuts. ⌘ keys stay the
@@ -809,7 +810,7 @@ fn ours(m: &gpui::Modifiers) -> bool {
 /// stays the app's unless the program asked for every key.
 fn takes_first(ks: &Keystroke, mode: TermMode) -> bool {
     let m = &ks.modifiers;
-    if ours(m) || !(m.control || m.alt) {
+    if ours(ks) || !(m.control || m.alt) {
         return false;
     }
     // Alt+1–9 go to the spaces, Alt+← → back and forward (⌃ keys on a Mac, which terminals don't send).
@@ -1012,7 +1013,7 @@ fn legacy_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
 /// then the system's symbols and emoji, and any Nerd Font installed.
 fn fallback_fonts() -> Vec<String> {
     let mut fonts = vec![theme::ICON_FONT.to_string()];
-    fonts.extend(["Apple Color Emoji", "Apple Symbols", "Menlo"].into_iter().filter(|f| theme::is_installed(f)).map(String::from));
+    fonts.extend((if cfg!(target_os = "macos") { ["Apple Color Emoji", "Apple Symbols", "Menlo"] } else { ["Noto Color Emoji", "DejaVu Sans Mono", "DejaVu Sans"] }).into_iter().filter(|f| theme::is_installed(f)).map(String::from));
     fonts.extend(theme::installed_like("Nerd Font").into_iter().filter(|f| f.contains("Mono")).take(2));
     fonts
 }
@@ -1756,7 +1757,7 @@ mod tests {
         assert!(takes_first(&ks("h", m(false, true, false, false), None), full_screen));
         assert!(takes_first(&ks("j", m(false, true, false, false), None), full_screen));
         assert!(takes_first(&ks("p", m(true, false, false, false), None), full_screen));
-        assert!(takes_first(&ks("g", m(true, false, false, true), None), full_screen), "⌃⇧G too");
+        assert_eq!(takes_first(&ks("g", m(true, false, false, true), None), full_screen), cfg!(target_os = "macos"), "⌃⇧G too; the app's where Ctrl+Shift is");
         // At the prompt the shell gets ⌃R, ⌥B…, and the direction letters stay arrows.
         assert!(takes_first(&ks("r", m(true, false, false, false), None), prompt));
         assert!(takes_first(&ks("b", m(false, true, false, false), None), prompt));

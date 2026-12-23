@@ -2052,7 +2052,7 @@ impl Workspace {
                 .on_click(cx.listener(move |ws, _, window, cx| ws.answer_ask(Some(ix).filter(|i| *i < n), window, cx)))
                 .child(label)
         });
-        let detail = st.ask.detail.lines().map(|l| if l.is_empty() { div().h(px(8.)) } else { div().min_w_0().child(l.to_string()) });
+        let detail = st.ask.detail.lines().map(|l| if l.is_empty() { div().h(px(8.)) } else { div().min_w_0().child(crate::keybindings::shown(l.to_string())) });
         let icon_color = if st.ask.danger { danger } else { theme::c(0xe5c07b) };
         Some(
             div()
@@ -4825,7 +4825,7 @@ impl Workspace {
                         )
                         .child(button("plus", "plus", 1., cx)),
                 )
-                .child(div().text_size(px(10.)).text_color(theme::fg_muted()).child(keys))
+                .child(div().text_size(px(10.)).text_color(theme::fg_muted()).child(crate::keybindings::shown(keys)))
         };
         let right = self.settings.sidebar_right;
         let side_choice = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
@@ -7866,7 +7866,7 @@ impl Workspace {
                 .border_color(theme::focus_border())
                 .child(div().w(px(24.)).flex().justify_center().font_family(theme::MONO_FONT).text_color(theme::accent()).child(prefix))
                 .child(div().flex_1().min_w(px(180.)).font_family(theme::MONO_FONT).child(self.cmd.clone()))
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().px(px(10.)).text_color(theme::fg_muted()).child(hint));
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().px(px(10.)).text_color(theme::fg_muted()).child(crate::keybindings::shown(hint)));
         }
 
         let branch = repo.branch_label();
@@ -9135,14 +9135,14 @@ mod ui_tests {
         assert_eq!(sel(cx), 0..3, "typing jumps to the first match");
         crate::keybindings::press(cx, "down");
         assert_eq!(sel(cx), 12..15, "↓ goes to the next match");
-        crate::keybindings::press(cx, "ctrl-alt-k");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "ctrl-alt-k" } else { "alt-k" });
         cx.run_until_parked();
         assert_eq!(sel(cx), 16..19, "⌃⌥K (mapped ↓) goes to the next match");
         crate::keybindings::press(cx, "down");
         assert_eq!(sel(cx), 0..3, "wraps around");
         crate::keybindings::press(cx, "up");
         assert_eq!(sel(cx), 16..19, "↑ goes back, wrapping");
-        crate::keybindings::press(cx, "ctrl-alt-i");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "ctrl-alt-i" } else { "alt-i" });
         cx.run_until_parked();
         assert_eq!(sel(cx), 12..15, "⌃⌥I (mapped ↑) goes back");
         crate::keybindings::press(cx, "enter");
@@ -11469,13 +11469,18 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let head = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.buf.sel.head);
         let start = head(cx);
         let top = |cx: &mut VisualTestContext| ed.read_with(cx, |e, _| e.scroll_top());
-        crate::keybindings::press(cx, "ctrl-cmd-k ctrl-cmd-k ctrl-cmd-k");
+        // (Ctrl+↑ ↓ outside macOS; the letters there are Alt's.)
+        let mac = cfg!(target_os = "macos");
+        let (up, down) = if mac { ("ctrl-cmd-i", "ctrl-cmd-k") } else { ("ctrl-alt-up", "ctrl-alt-down") };
+        for _ in 0..3 {
+            crate::keybindings::press(cx, down);
+        }
         assert!(top(cx) > 0., "⌃⌘K scrolls the view down");
         let scrolled = top(cx);
-        crate::keybindings::press(cx, "ctrl-cmd-i");
+        crate::keybindings::press(cx, up);
         assert!(top(cx) < scrolled, "⌃⌘I scrolls back up");
         assert_eq!(head(cx), start, "⌃⌘K/I leave the cursor where it is");
-        crate::keybindings::press(cx, "ctrl-alt-k");
+        cx.simulate_keystrokes(if mac { "ctrl-alt-k" } else { "alt-k" });
         assert_ne!(head(cx), start, "⌃⌥K is ↓ and moves the cursor");
     }
 

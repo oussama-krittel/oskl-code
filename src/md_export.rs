@@ -354,7 +354,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let md: String = (1..=120).map(|i| format!("Paragraph {i}, with enough words in it to take a line or two of the page.\n\n")).collect();
         let target = dir.join("out.pdf");
-        export(&dir.join("long.md"), &format!("# Long\n\n{md}"), &target, true).unwrap();
+        let made = export(&dir.join("long.md"), &format!("# Long\n\n{md}"), &target, true);
+        // (Outside macOS it takes a browser, which may not be there.)
+        if !cfg!(target_os = "macos") && made.as_ref().is_err_and(|e| e.to_string().contains("needs a browser")) {
+            return;
+        }
+        made.unwrap();
         let bytes = std::fs::read(&target).unwrap();
         let pages = bytes.windows(11).filter(|w| w == b"/Type /Page").count() + bytes.windows(10).filter(|w| w == b"/Type/Page").count();
         assert!(bytes.starts_with(b"%PDF") && pages >= 3, "{pages} pages");

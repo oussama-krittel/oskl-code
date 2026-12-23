@@ -293,10 +293,10 @@ mod tests {
         let mut cfg = Config::default();
         cfg.overrides.insert(line.clone(), vec!["f9".into()]);
         // An AI's answer: a short file, its own way of writing keys, in a code fence.
-        let plan = check(&format!("Here you go:\n```json\n{{\"shortcuts\": [{{\"command\": \"{find}\", \"keys\": [\"Ctrl+Alt+Cmd+F13\"]}}]}}\n```\nEnjoy!"), &cfg, &entries).unwrap();
+        let plan = check(&format!("Here you go:\n```json\n{{\"shortcuts\": [{{\"command\": \"{find}\", \"keys\": [\"{}+F13\"]}}]}}\n```\nEnjoy!", if cfg!(target_os = "macos") { "Ctrl+Alt+Cmd" } else { "Ctrl+Alt+Shift" }), &cfg, &entries).unwrap();
         assert_eq!(plan.problems, [""; 0]);
         assert_eq!(plan.changes.len(), 1);
-        assert_eq!(plan.next.overrides[&find], ["ctrl-alt-cmd-f13"]);
+        assert_eq!(plan.next.overrides[&find], [if cfg!(target_os = "macos") { "ctrl-alt-cmd-f13" } else { "ctrl-alt-shift-f13" }]);
         assert_eq!(plan.next.overrides[&line], ["f9"], "not in the file: as it was");
         // The shortest form, and none at all.
         let plan = check(&format!("{{\"{find}\": \"f13\", \"{line}\": []}}"), &cfg, &entries).unwrap();
@@ -316,9 +316,13 @@ mod tests {
             p.problems.iter().find(|m| !m.contains("no:such::Thing")).unwrap().clone()
         };
         assert!(try_("cmd-banana").contains("isn't a key"));
-        assert!(try_("cmd-tab").contains("app switcher"));
+        if cfg!(target_os = "macos") {
+            assert!(try_("cmd-tab").contains("app switcher"));
+        } else {
+            assert!(try_("alt-tab").contains("switching windows"));
+        }
         assert!(try_("x").contains("stop you typing"));
-        assert!(try_("cmd-s").contains("already used by"), "Save has it");
+        assert!(try_(&crate::keybindings::here("cmd-s")).contains("already used by"), "Save has it");
         // Two changes that want the same key: one gets it, the other is said.
         let p = check(&format!("{{\"{find}\": \"f14\", \"{blame}\": \"f14\"}}"), &cfg, &entries).unwrap();
         assert_eq!((p.changes.len(), p.problems.len()), (1, 1));

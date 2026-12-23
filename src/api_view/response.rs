@@ -481,7 +481,7 @@ impl ApiView {
         t.section = Section::Examples;
         t.example_open = Some(t.req.examples.len() - 1);
         self.show_example(cx);
-        self.status = Some(Ok("Kept as an example. Save the request (⌘S) to keep it for good.".into()));
+        self.status = Some(Ok(crate::keybindings::text("Kept as an example. Save the request (⌘S) to keep it for good.").into_owned()));
         self.touch(cx);
     }
 

@@ -2937,7 +2937,7 @@ impl Editor {
             }
         }
         if self.buf.len() == 0 && !self.placeholder.is_empty() {
-            let ph = self.shape(window, self.placeholder.to_string(), theme::fg_muted());
+            let ph = self.shape(window, crate::keybindings::text(&self.placeholder).into_owned(), theme::fg_muted());
             p.text.push((point(px(text_left), px(top + pad_top)), ph));
         }
 

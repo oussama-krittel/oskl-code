@@ -210,6 +210,32 @@ pub const KEYS: &[(&str, &str, &str)] = &[
 /// Sections of `KEYS` that aren't rebindable shortcuts (mouse, built-in terminal keys, commands).
 pub(crate) const REFERENCE: &[&str] = &["Arrows on letters", "Mouse & trackpad", "Terminal", "Commands (:)", "Problems"];
 
+/// What the manual lists after the shortcuts.
+pub(crate) fn reference() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    let mac = cfg!(target_os = "macos");
+    let elsewhere: &[_] = if mac { &[] } else { ELSEWHERE };
+    let replaced = move |s: &str| !mac && ELSEWHERE.iter().any(|(e, _, _)| *e == s);
+    elsewhere.iter().chain(KEYS.iter().filter(move |(s, _, _)| REFERENCE.contains(s) && !replaced(s))).copied()
+}
+
+/// The sections of `KEYS` that aren't the same outside macOS.
+const ELSEWHERE: &[(&str, &str, &str)] = &[
+    ("Arrows on letters", "Alt + I K J L", "↑ ↓ ← → everywhere: editor, search boxes, popups, terminal (your direction letters)"),
+    ("Arrows on letters", "Alt+Shift + I K J L", "Select (Shift + arrows)"),
+    ("Terminal", "Ctrl+Shift + letter", "The app's Ctrl shortcuts in a terminal, where Ctrl alone is the shell's: Ctrl+Shift+T, W, P, F…"),
+    ("Terminal", "Ctrl+Shift+C  ·  Ctrl+Shift+V", "Copy selection / paste (bracketed paste)"),
+    ("Terminal", "Ctrl+Shift+A", "Select everything: the history and the screen"),
+    ("Terminal", "Ctrl+Shift+K", "Clear screen and scrollback"),
+    ("Terminal", "Ctrl+`", "Jump to a terminal (opens one at the bottom); again jumps back"),
+    ("Terminal", "Drag  ·  double / triple click", "Select text, word, line. In a program that takes the mouse (vim, htop) the drag is the program's; hold Shift to select here"),
+    ("Terminal", "Ctrl+Click", "Open a file:line or web address printed in the terminal (hold Ctrl to see what's clickable)"),
+    ("Terminal", "Alt + key", "Goes to the program (Alt+B / Alt+F word jumps in the shell)"),
+    ("Terminal", "Scroll", "Scrollback; in vim/less/htop scrolls the app"),
+    ("Terminal", "Shift+PgUp  ·  Shift+PgDn", "Scroll history a page (keys go to vim/less when they're open)"),
+    ("Terminal", "Shift+Home  ·  Shift+End", "Top / bottom of the history"),
+    ("Terminal", "exit  ·  Ctrl+D", "Closes the terminal (and its pane if empty)"),
+];
+
 /// `:keys` — every shortcut as currently bound, then the reference list.
 pub fn as_text() -> String {
     let cfg = kb::Config::load();
@@ -224,8 +250,8 @@ pub fn as_text() -> String {
         out.push_str(&format!("  {:<34} {}\n", keys.join("  ·  "), e.desc));
     }
     let mut section = "";
-    for (s, k, d) in KEYS.iter().filter(|(s, _, _)| REFERENCE.contains(s)) {
-        if *s != section {
+    for (s, k, d) in reference() {
+        if s != section {
             out.push_str(&format!("\n{}\n", s.to_uppercase()));
             section = s;
         }
@@ -659,12 +685,12 @@ impl Render for KeysPanel {
             list = list.child(self.render_entry(ix, cx));
         }
         let mut ref_section = "";
-        for (s, k, d) in KEYS.iter().filter(|(s, _, _)| REFERENCE.contains(s)) {
-            let (k, d) = (kb::shown(*k), kb::shown(*d));
+        for (s, k, d) in reference() {
+            let (k, d) = (kb::shown(k), kb::shown(d));
             if !matches(&format!("{s} {k} {d}")) {
                 continue;
             }
-            if *s != ref_section {
+            if s != ref_section {
                 ref_section = s;
                 list = list.child(div().px(px(12.)).pt(px(12.)).pb(px(4.)).text_size(px(10.)).font_weight(FontWeight::BOLD).text_color(theme::fg_muted()).child(format!("{} (built in)", s.to_uppercase())));
             }

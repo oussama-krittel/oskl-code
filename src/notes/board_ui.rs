@@ -157,7 +157,8 @@ impl NotePage {
     // ------------------------------------------------------------ copy and paste
 
     fn picture(part: &Board, cx: &App) -> Option<Vec<u8>> {
-        let (svg, ..) = part.svg(dark(), "Helvetica Neue, Helvetica, Arial, sans-serif");
+        let (svg, ..) = part.svg(dark(), if cfg!(target_os = "macos") { "Helvetica Neue, Helvetica, Arial, sans-serif" } else { theme::UI_FONT });
+        let svg = crate::assets::drawable(svg);
         let drawn = cx.svg_renderer().render_single_frame(svg.as_bytes(), 1.).ok()?;
         let size = drawn.size(0);
         let mut px = drawn.as_bytes(0)?.to_vec();

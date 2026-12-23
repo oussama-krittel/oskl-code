@@ -244,7 +244,8 @@ impl Workspace {
             if ev.click_count == 2 && !window.is_fullscreen() {
                 #[cfg(target_os = "macos")]
                 window.titlebar_double_click();
-                #[cfg(not(target_os = "macos"))]
+                // (A test's window can't.)
+                #[cfg(not(any(target_os = "macos", test)))]
                 window.zoom_window();
             }
         }))

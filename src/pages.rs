@@ -121,6 +121,8 @@ impl Fonts {
             };
             Face { family: family.into(), scale: 0.97, line: 1.2 }
         };
+        #[cfg(not(target_os = "macos"))]
+        let face = there(face);
         self.faces.borrow_mut().insert(name.clone(), face.clone());
         face
     }
@@ -135,6 +137,25 @@ impl Fonts {
         };
         (font, l.size * f.scale * if l.raise != 0 { 0.65 } else { 1. }, l.size * f.line)
     }
+}
+
+/// The Mac fonts above by what there is outside macOS: the first installed (the last comes with the
+/// app), and how much smaller its letters are set to take the same room.
+#[cfg(not(target_os = "macos"))]
+fn there(face: Face) -> Face {
+    if theme::has_font(&face.family) {
+        return face;
+    }
+    let f = face.family.to_lowercase();
+    let fonts: &[(&str, f32)] = if ["menlo", "courier", "mono"].iter().any(|w| f.contains(w)) {
+        &[("Liberation Mono", 1.), ("DejaVu Sans Mono", 1.)]
+    } else if ["times", "georgia", "palatino", "baskerville", "garamond", "didot", "charter", "cambria", "serif"].iter().any(|w| f.contains(w)) {
+        &[("Liberation Serif", 1.), ("Tinos", 1.), ("Nimbus Roman", 1.), ("Noto Serif", 0.9), ("DejaVu Serif", 0.86), ("DejaVu Sans", 0.8)]
+    } else {
+        &[("Liberation Sans", 1.), ("Arimo", 1.), ("Nimbus Sans", 1.), ("Noto Sans", 0.95), ("DejaVu Sans", 0.87)]
+    };
+    let (family, scale) = fonts.iter().find(|(n, _)| theme::has_font(n)).or(fonts.last()).unwrap();
+    Face { family: (*family).into(), scale: face.scale * scale, line: face.line }
 }
 
 /// A place in a document's reading order: its line (a paragraph, or a table's row), and the piece.

@@ -423,7 +423,7 @@ fn a_full_screen_program_gets_its_keys_before_the_apps_shortcuts(cx: &mut TestAp
     wait_for(cx, "ready");
     // zellij's ⌥j and ⌃⇧G go to it: not an arrow, not Source Control.
     crate::keybindings::press(cx, "alt-j ctrl-shift-g enter");
-    wait_for(cx, "^[j^G");
+    wait_for(cx, if cfg!(target_os = "macos") { "^[j^G" } else { "^[j^[G" });
     assert!(ws.read_with(cx, |ws, _| ws.side != Side::Git || !ws.side_visible), "Source Control didn't open");
     // ⌘ shortcuts stay the app's: ⌘T opens another terminal.
     let tabs = ws.read_with(cx, |ws, _| ws.tabs.len());
