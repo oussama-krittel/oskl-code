@@ -49,9 +49,11 @@ cargo test            # unit and UI tests (the UI tests use real clicks and keys
 | `src/search.rs`, `src/findbar.rs` | Search across files, find in file |
 | `src/complete.rs`, `src/definition.rs` | Suggestions, tag closing, go to definition |
 | `packaging/build-app.sh` | Builds and installs the `.app` |
+| `packaging/render-icon.sh` | Draws the icon again after a change to `packaging/logo-art.svg` |
 | `.github/workflows/release.yml`, `Casks/oskl-code.rb` | Release builds (`.dmg`, `.zip`) and the Homebrew cask |
+| `.github/workflows/libraries.yml` | Builds the libraries on `main` when they change, for releases to reuse |
 
-**Releasing:** set `version` in `Cargo.toml`, rebuild the docs (they show the version), then push a matching tag (`git tag v1.0.0 && git push origin v1.0.0`). The Release workflow builds a universal app (Apple Silicon and Intel) and attaches the `.dmg`, the `.zip` and `SHA256SUMS.txt` to a draft release; write the notes (below) and publish it. The download link, Homebrew and the app's own update check always take the latest release.
+**Releasing:** set `version` in `Cargo.toml`, rebuild the docs (they show the version), then push a matching tag (`git tag v1.0.0 && git push origin v1.0.0`). The Release workflow builds for Apple Silicon and Intel at the same time, joins the two into one app and attaches the `.dmg`, the `.zip` and `SHA256SUMS.txt` to a draft release; write the notes (below) and publish it. The download link, Homebrew and the app's own update check always take the latest release. Run the workflow by hand from the Actions tab to build the files without a release.
 
 GPUI compiles its Metal shaders when the app starts (the `runtime_shaders` feature), so you don't need to download the Metal toolchain. To precompile them instead, run `xcodebuild -downloadComponent MetalToolchain` and remove that feature in `Cargo.toml`.
 

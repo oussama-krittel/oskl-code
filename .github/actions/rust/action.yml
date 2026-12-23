@@ -1,0 +1,28 @@
+# Rust and the already built libraries, set up the same way for every workflow: a cache is only
+# found again when its key matches, so both workflows have to get it from here.
+name: Rust and built libraries
+inputs:
+  target:
+    description: aarch64-apple-darwin or x86_64-apple-darwin
+    required: true
+  save:
+    description: Keep the libraries built by this job for the next ones ("true" only on main)
+    default: "false"
+outputs:
+  cache-hit:
+    description: "\"true\" when every library was already built"
+    value: ${{ steps.cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Install Rust (the version in rust-toolchain.toml)
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustup target add ${{ inputs.target }}
+        rustc --version
+    - uses: Swatinem/rust-cache@v2
+      id: cache
+      with:
+        shared-key: release-${{ inputs.target }}
+        save-if: ${{ inputs.save }}

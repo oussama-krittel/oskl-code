@@ -2,7 +2,8 @@
 # Builds "OSKL Code.app" and installs it to /Applications (or $1).
 # Usage: packaging/build-app.sh [install-dir]
 # PROFILE=local skips LTO and rebuilds only what changed: much faster, for installs while working.
-# OSKL_UNIVERSAL=1 builds one binary for Apple Silicon and Intel (what the release workflow ships).
+# OSKL_UNIVERSAL=1 builds one binary for Apple Silicon and Intel, like the releases.
+# OSKL_BINARY=path packages a binary that is already built (the release workflow does).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
@@ -15,7 +16,10 @@ APP="$BUILD/$APP_NAME.app"
 PROFILE="${PROFILE:-release}"
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
 
-if [[ -n "${OSKL_UNIVERSAL:-}" ]]; then
+if [[ -n "${OSKL_BINARY:-}" ]]; then
+  echo "→ using $OSKL_BINARY"
+  BIN_PATH="$OSKL_BINARY"
+elif [[ -n "${OSKL_UNIVERSAL:-}" ]]; then
   echo "→ building release binary (Apple Silicon + Intel)"
   rustup target add aarch64-apple-darwin x86_64-apple-darwin
   cargo build --release --target aarch64-apple-darwin
@@ -30,26 +34,12 @@ else
   BIN_PATH="target/$PROFILE/oskl"
 fi
 
-echo "→ rendering icon"
-rm -rf "$BUILD/icon" "$BUILD/AppIcon.iconset"
-cargo run -q --profile "$PROFILE" --example render_icon -- "$BUILD/icon"
-cp "$BUILD/icon/wordmark.png" packaging/wordmark.png
-ICONSET="$BUILD/AppIcon.iconset"
-mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
-  cp "$BUILD/icon/icon_$s.png" "$ICONSET/icon_${s}x${s}.png"
-done
-cp "$BUILD/icon/icon_32.png"   "$ICONSET/icon_16x16@2x.png"
-cp "$BUILD/icon/icon_64.png"   "$ICONSET/icon_32x32@2x.png"
-cp "$BUILD/icon/icon_256.png"  "$ICONSET/icon_128x128@2x.png"
-cp "$BUILD/icon/icon_512.png"  "$ICONSET/icon_256x256@2x.png"
-cp "$BUILD/icon/icon_1024.png" "$ICONSET/icon_512x512@2x.png"
-
 echo "→ assembling $APP_NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_PATH" "$APP/Contents/MacOS/$BIN_NAME"
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+# Drawn once by packaging/render-icon.sh, after a change to the logo.
+cp packaging/AppIcon.icns "$APP/Contents/Resources/"
 # The terminal's icon font is in the binary; its license goes with it.
 cp assets/fonts/SymbolsNerdFont-LICENSE.txt "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST

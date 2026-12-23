@@ -1,0 +1,47 @@
+# Builds the libraries the app uses, for releases to start from. A release runs on its tag, and a tag
+# can't read another tag's cache, only main's: so they're built here, on main, when they change.
+# Every few days it also reads them back, since GitHub deletes a cache nobody used for a week.
+name: Libraries
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .github/actions/rust/**
+      - .github/workflows/libraries.yml
+  schedule:
+    - cron: "17 4 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libraries-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    name: ${{ matrix.target }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+        id: rust
+        with:
+          target: ${{ matrix.target }}
+          save: ${{ github.ref == 'refs/heads/main' }}
+      # An empty app in place of ours: everything it depends on gets built, and nothing else.
+      - name: Build the libraries
+        if: steps.rust.outputs.cache-hit != 'true'
+        run: |
+          echo 'fn main() {}' > src/main.rs
+          cargo build --release --locked --bin oskl --target ${{ matrix.target }}
