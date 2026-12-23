@@ -47,6 +47,10 @@ fn draw_previews_to_pictures() {
                         ws.update(cx, |ws, cx| ws.show_note(to, window, cx));
                     } else if let Some(t) = commands.get(step).and_then(|c| c.strip_prefix("theme=")) {
                         crate::theme::set(crate::theme::Theme::from_id(t));
+                    } else if let Some(l) = commands.get(step).and_then(|c| c.strip_prefix("layout=")) {
+                        // `layout=top,right,outer`
+                        let ws = view.downcast::<crate::workspace::Workspace>().unwrap();
+                        ws.update(cx, |ws, _| ws.lay_out(l.contains("top"), l.contains("right"), crate::settings::SpacesAt::from_id(l.rsplit(',').next().unwrap_or(""))));
                     } else if let Some(c) = commands.get(step) {
                         let ws = view.downcast::<crate::workspace::Workspace>().unwrap();
                         ws.update(cx, |ws, cx| ws.command(c, window, cx));
@@ -82,5 +86,6 @@ fn draw_previews_to_pictures() {
         }
         cx.capture_screenshot(window.into()).unwrap().save(out).unwrap();
         eprintln!("{out}: {:?}", start.elapsed());
-    }    std::fs::remove_dir_all(home).ok();
+    }
+    std::fs::remove_dir_all(home).ok();
 }

@@ -17,7 +17,7 @@ pub(super) fn own_double_click(ev: &MouseDownEvent, _: &mut Window, cx: &mut App
 /// Below this width (interface pixels) the sidebar lies over the editor instead of beside it.
 const OVERLAY_W: f32 = 860.;
 /// Below this width side-by-side splits stack.
-const STACK_W: f32 = 640.;
+pub(super) const STACK_W: f32 = 640.;
 /// How long ⌘K waits before listing what can follow it, so a quick chord stays quiet.
 const CHORD_DELAY_MS: u64 = 450;
 
@@ -79,7 +79,7 @@ pub(super) fn parse_window_color(text: &str) -> Option<u32> {
     }
 }
 
-fn kbd(text: impl Into<SharedString>) -> Div {
+pub(super) fn kbd(text: impl Into<SharedString>) -> Div {
     div().flex_none().px(px(4.)).rounded(px(3.)).bg(theme::badge()).text_color(theme::fg_bright()).text_size(px(11.)).child(text.into())
 }
 
@@ -434,7 +434,7 @@ impl Workspace {
             // opens the project switcher.
             .when(docked, |d| d.child(div().flex_1()))
             .when(!docked, |d| d.child(
-                div().flex().flex_1().min_w_0().justify_center().child(
+                div().flex().flex_grow(1.).min_w_0().justify_center().child(
                     div()
                         .id("title-project")
                         .debug_selector(|| "title-project".into())
@@ -463,13 +463,15 @@ impl Workspace {
                 ),
             ))
             .child(
+                // Short of room, the box gives its own first, then the project's name.
                 div()
+                    .flex_shrink(1000.)
                     .id("title-cmd")
                     .debug_selector(|| "title-cmd".into())
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(px(8.))
+                    .min_w(px(110.))
                     .w(px(if compact { 120. } else { 240. }))
                     .h(px(24.))
                     .px(px(8.))

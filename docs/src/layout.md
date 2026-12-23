@@ -8,7 +8,7 @@ The window is yours to arrange: where the views sit, where the sidebar goes, and
 
 ## The first launch
 
-The first time it opens, OSKL Code asks how it should look: a theme, where the views go, the sidebar's side and where spaces show, each shown live beside the choices. **Show Welcome** in the app menu (or `:welcome`) brings it back.
+The first time it opens, OSKL Code asks how it should look, in two steps: a theme, then the layout (where the views go, the sidebar's side and where spaces show). Beside the choices is the app's own window, as each one makes it. **Show Welcome** in the app menu (or `:welcome`) brings it back.
 
 ## Views
 
