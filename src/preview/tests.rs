@@ -146,7 +146,7 @@ fn emoji_get_a_span_of_the_emoji_font() {
     let svg = "<svg><text x=\"1\">\u{2705} Verified \u{1F468}\u{200D}\u{1F4BB}!</text><g id=\"\u{2705}\"/></svg>";
     assert_eq!(
         emoji_in_emoji_font(svg),
-        "<svg><text x=\"1\"><tspan font-family=\"Apple Color Emoji\">\u{2705}</tspan> Verified <tspan font-family=\"Apple Color Emoji\">\u{1F468}\u{200D}\u{1F4BB}</tspan>!</text><g id=\"\u{2705}\"/></svg>".replace("Apple Color Emoji", if cfg!(target_os = "macos") { "Apple Color Emoji" } else { "Noto Color Emoji" }),
+        "<svg><text x=\"1\"><tspan font-family=\"Apple Color Emoji\">\u{2705}</tspan> Verified <tspan font-family=\"Apple Color Emoji\">\u{1F468}\u{200D}\u{1F4BB}</tspan>!</text><g id=\"\u{2705}\"/></svg>".replace("Apple Color Emoji", if cfg!(target_os = "macos") { "Apple Color Emoji" } else if cfg!(windows) { "Segoe UI Emoji" } else { "Noto Color Emoji" }),
         "text only, never inside tags; joined emoji stay one"
     );
     assert_eq!(emoji_in_emoji_font("<text>a → b ✓</text>"), "<text>a → b ✓</text>", "arrows and plain marks stay in the text's font");
@@ -178,7 +178,8 @@ fn diagram_text_becomes_shapes_and_emoji_pictures() {
     let out = outline_text(&emoji_in_emoji_font(svg)).expect("drawn");
     assert!(!out.contains("<text"), "no text left for GPUI to look fonts up for");
     assert!(out.contains("<path"), "the letters are shapes");
-    assert!(out.contains("data:image/png"), "the emoji is Apple's picture of it");
+    // (Windows' emoji are shapes too, in color; the others' are pictures.)
+    assert!(out.contains("data:image/png") || cfg!(windows), "the emoji is the system's picture of it");
     assert_eq!(super::svg_size(&out), Some((200., 40.)), "same size");
 }
 

@@ -419,7 +419,7 @@ fn a_full_screen_program_gets_its_keys_before_the_apps_shortcuts(cx: &mut TestAp
         panic!("never showed {what:?}: {}", term.read_with(cx, |t, _| t.screen_text()));
     };
     // A full-screen program (as zellij, tmux or vim are) that shows the bytes it gets.
-    term.read_with(cx, |t, _| t.run("printf '\\033[?1049h'; echo re''ady; cat -v"));
+    term.read_with(cx, |t, _| t.run_sh("printf '\\033[?1049h'; echo re''ady; cat -v"));
     wait_for(cx, "ready");
     // zellij's ⌥j and ⌃⇧G go to it: not an arrow, not Source Control.
     crate::keybindings::press(cx, "alt-j ctrl-shift-g enter");
@@ -432,6 +432,8 @@ fn a_full_screen_program_gets_its_keys_before_the_apps_shortcuts(cx: &mut TestAp
     assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), tabs + 1);
 }
 
+// (On Windows the console between them answers these itself.)
+#[cfg(not(windows))]
 #[gpui::test]
 fn programs_find_the_keyboard_protocol_and_pictures(cx: &mut TestAppContext) {
     // As zellij and others ask: the keyboard protocol, then the device attributes. The second
@@ -665,7 +667,7 @@ fn cmd_a_selects_the_whole_terminal(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |_| {});
     let term = terminal_showing(&ws, cx);
     // More than a screen: the history counts.
-    term.read_with(cx, |t, _| t.run("for i in $(seq 1 200); do echo line-$i-; done; echo the-$((1+1))nd-end"));
+    term.read_with(cx, |t, _| t.run_sh("for i in $(seq 1 200); do echo line-$i-; done; echo the-$((1+1))nd-end"));
     assert!(shown_within(&term, "the-2nd-end", cx));
     crate::keybindings::press(cx, "cmd-a cmd-c");
     let text = cx.read_from_clipboard().and_then(|c| c.text()).expect("copied");
@@ -679,7 +681,7 @@ fn a_drag_goes_to_a_program_that_asks_for_every_movement(cx: &mut TestAppContext
     let term = terminal_showing(&ws, cx);
     // As Claude Code asks: clicks, drags, then all movement (which the engine keeps alone). What it
     // is sent shows on the screen, echoed.
-    term.read_with(cx, |t, _| t.run("clear; printf '\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006hrea''dy'; cat -v"));
+    term.read_with(cx, |t, _| t.run_sh("clear; printf '\\033[?1000h\\033[?1002h\\033[?1003h\\033[?1006hrea''dy'; cat -v"));
     assert!(shown_within(&term, "ready", cx));
     let (a, b) = term.read_with(cx, |t, _| (t.cell_center(4, 3), t.cell_center(9, 5)));
     let none = gpui::Modifiers::none();

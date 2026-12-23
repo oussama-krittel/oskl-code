@@ -341,6 +341,12 @@ impl TerminalView {
         self.write(format!("{command}\r").into_bytes());
     }
 
+    /// The same for a line of `sh`, for tests: on Windows the shell in the terminal is another one.
+    #[cfg(test)]
+    pub fn run_sh(&self, line: &str) {
+        self.run(&for_shell(line));
+    }
+
     fn handle_event(&mut self, ev: TermEvent, cx: &mut Context<Self>) {
         match ev {
             TermEvent::Title(t) => {
@@ -1716,6 +1722,18 @@ impl Render for TerminalView {
     }
 }
 
+/// What to type in the terminal's shell to run a line of `sh`.
+#[cfg(test)]
+fn for_shell(line: &str) -> String {
+    if !cfg!(windows) {
+        return line.to_string();
+    }
+    static FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!("oskl-line-{}-{}.sh", std::process::id(), FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(&file, line).unwrap();
+    format!("sh '{}'", crate::system::slashed(&file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{KeyEvent, Link, TermMode, key_bytes, link_in, link_in_line, takes_first};
@@ -1865,6 +1883,8 @@ mod tests {
 
     /// A real shell running a program that draws a picture (Kitty graphics, as `kitty icat`
     /// does): it lands in the grid as its placeholder cell.
+    // (Windows' console, between the program and the terminal, doesn't pass pictures on.)
+    #[cfg(not(windows))]
     #[test]
     fn a_program_draws_a_picture_through_the_pty() {
         use alacritty_terminal::event::Notify;

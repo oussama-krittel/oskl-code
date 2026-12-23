@@ -187,6 +187,15 @@ pub fn file_url(p: &Path) -> String {
     out
 }
 
+/// Whether a process is still running.
+#[cfg(unix)]
+pub fn running(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    i32::try_from(pid).is_ok_and(|p| p > 0 && unsafe { kill(p, 0) } == 0)
+}
+
 /// Whether a process has started others that haven't ended.
 #[cfg(target_os = "macos")]
 pub fn has_children(pid: u32) -> bool {

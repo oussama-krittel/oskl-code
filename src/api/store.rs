@@ -58,8 +58,9 @@ impl Index {
         self.dirty = false;
     }
 
+    /// (With `/` on Windows too: what's under a folder is found by how its key starts.)
     fn key(p: &Path) -> String {
-        p.to_string_lossy().to_string()
+        crate::system::slashed(p)
     }
 
     /// The id of what's at `p`: its own, or a new one kept from now on.

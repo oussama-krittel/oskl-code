@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 use std::time::Duration;
 

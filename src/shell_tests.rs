@@ -416,7 +416,7 @@ fn updating_asks_about_a_terminal_running_something_then_goes_on(cx: &mut TestAp
     update::TEST_APP.with(|a| *a.borrow_mut() = Some("/nowhere/OSKL Code.app".into()));
     ws.update_in(cx, |ws, w, cx| ws.new_terminal(w, cx));
     let term = ws.read_with(cx, |ws, _| ws.tabs.iter().find_map(|t| if let TabKind::Terminal(t) = &t.kind { Some(t.clone()) } else { None })).unwrap();
-    term.read_with(cx, |t, _| t.run("sleep 60"));
+    term.read_with(cx, |t, _| t.run_sh("sleep 60"));
     // (The shell runs things of its own while it starts: busy for a second on end is `sleep`.)
     let mut on_end = 0;
     for _ in 0..400 {

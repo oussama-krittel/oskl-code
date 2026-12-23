@@ -771,10 +771,7 @@ pub fn clean_old_temp_files() {
         let Some(rest) = name.strip_prefix("oskl-mermaid-").or_else(|| name.strip_prefix("oskl-svg-")).or_else(|| name.strip_prefix("oskl-docx-")) else { continue };
         let pid = rest.split('-').next().unwrap_or("");
         // Another copy of the app may still be showing its own.
-        unsafe extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
-        let running = pid.parse::<i32>().is_ok_and(|p| unsafe { kill(p, 0) } == 0);
+        let running = pid.parse().is_ok_and(crate::system::running);
         if pid == ours || pid.is_empty() || running {
             continue;
         }

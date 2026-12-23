@@ -14,7 +14,7 @@ You need Rust, and:
 
 - **macOS** 13 or later: Xcode Command Line Tools.
 - **Linux:** the packages in [`.github/actions/linux/action.yml`](.github/actions/linux/action.yml).
-- **Windows:** Visual Studio's C++ build tools with the Windows SDK, and Git for Windows (the tests use its `sh`).
+- **Windows:** Visual Studio's C++ build tools with the Windows SDK, and Git for Windows (the tests use its `sh`, and expect `git config --global core.autocrlf false`).
 
 `rust-toolchain.toml` pins the Rust version, so rustup picks the right one for you.
 

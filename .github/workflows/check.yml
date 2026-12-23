@@ -26,12 +26,15 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      # The tests compare text as it is in the repository: Git for Windows would change line ends.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
     defaults:
       run:
         shell: bash
     steps:
-      # The tests compare text as it is in the repository.
-      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         uses: ./.github/actions/linux

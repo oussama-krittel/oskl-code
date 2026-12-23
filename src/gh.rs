@@ -17,8 +17,19 @@ fn gh_bin() -> std::path::PathBuf {
     dirs.into_iter().find_map(|d| crate::tools::runs_from(&d, "gh")).unwrap_or_else(|| "gh".into())
 }
 
+fn gh_command() -> std::process::Command {
+    let bin = gh_bin();
+    // (The tests' fake is a shell script, which Windows doesn't run by itself.)
+    if cfg!(all(test, windows)) && std::env::var_os("OSKL_GH").is_some() {
+        let mut c = crate::tools::command(Path::new("sh"));
+        c.arg(bin);
+        return c;
+    }
+    crate::tools::command(&bin)
+}
+
 fn gh(root: &Path, args: &[&str]) -> Result<String> {
-    let out = crate::tools::command(&gh_bin()).current_dir(root).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").args(args).stdin(Stdio::null()).output()?;
+    let out = gh_command().current_dir(root).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").args(args).stdin(Stdio::null()).output()?;
     if !out.status.success() {
         // `gh api` says only "Unprocessable Entity (HTTP 422)": GitHub's reason is in the answer.
         let why = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok().map(|j| {
@@ -504,7 +515,7 @@ pub fn auth_token() -> Option<String> {
     static TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     TOKEN
         .get_or_init(|| {
-            let out = crate::tools::command(&gh_bin()).args(["auth", "token", "--hostname", "github.com"]).env("GH_PROMPT_DISABLED", "1").stdin(Stdio::null()).output().ok()?;
+            let out = gh_command().args(["auth", "token", "--hostname", "github.com"]).env("GH_PROMPT_DISABLED", "1").stdin(Stdio::null()).output().ok()?;
             let t = String::from_utf8(out.stdout).ok()?.trim().to_string();
             (out.status.success() && !t.is_empty()).then_some(t)
         })

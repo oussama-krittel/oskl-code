@@ -816,9 +816,15 @@ pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {
 }
 #[cfg(all(test, windows))]
 pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {
-    let text = gpui_platform::current_platform(true).text_system();
-    text.add_fonts(crate::theme::own_fonts()).expect("the app's fonts");
-    text
+    // One for the whole run, and for good: only a platform with windows has real text.
+    static TEXT: std::sync::OnceLock<Arc<dyn gpui::PlatformTextSystem>> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        let platform = std::mem::ManuallyDrop::new(gpui_platform::current_platform(false));
+        let text = platform.text_system();
+        text.add_fonts(crate::theme::own_fonts()).expect("the app's fonts");
+        text
+    })
+    .clone()
 }
 #[cfg(all(test, target_os = "linux"))]
 pub fn platform_text() -> Arc<dyn gpui::PlatformTextSystem> {

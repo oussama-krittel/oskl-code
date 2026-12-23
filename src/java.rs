@@ -104,7 +104,10 @@ pub fn javac_check(root: &Path, file: &Path) -> Result<(String, Vec<Diag>), Stri
     let mut sourcepath = vec![src.clone()];
     sourcepath.extend(source_roots(root).into_iter().filter(|r| *r != src));
     let classpath = classpath(root, file);
-    let out_dir = std::env::temp_dir().join(format!("oskl-javac-{}", std::process::id()));
+    // A folder for each check (two can run at once), there before it runs: Java 8 doesn't make it.
+    static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let out_dir = std::env::temp_dir().join(format!("oskl-javac-{}-{}", std::process::id(), CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("javac failed: {e}"))?;
     let join = |v: &[PathBuf]| v.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join(if cfg!(windows) { ";" } else { ":" });
     let mut c = crate::system::command(&javac);
     // A small, quick JVM: this runs on every save.
@@ -957,7 +960,8 @@ mod tests {
         std::fs::write(lib.join("Thing.java"), "package org.lib;\npublic class Thing { public void go() {} }\n").unwrap();
         std::fs::create_dir_all(d.join("lib")).unwrap();
         let sh = |cmd: &str| assert!(Command::new("sh").arg("-c").arg(cmd).current_dir(&d).status().unwrap().success(), "{cmd}");
-        sh(&format!("{} -d libout libsrc/org/lib/Thing.java && cd libout && /usr/bin/zip -qr ../lib/thing.jar org", javac().unwrap().display()));
+        let javac = javac().unwrap();
+        sh(&format!("mkdir -p libout && '{}' -d libout libsrc/org/lib/Thing.java && cd libout && '{}' cf ../lib/thing.jar org", javac.display(), javac.with_file_name("jar").display()));
         let java = d.join("src/main/java/app");
         std::fs::create_dir_all(&java).unwrap();
         std::fs::write(d.join("pom.xml"), "<project/>").unwrap();
