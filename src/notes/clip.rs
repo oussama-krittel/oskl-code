@@ -558,7 +558,18 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     }
 }
 
-fn unescape(s: &str) -> String {
+/// The names web pages give the letters from U+00A0 to U+00FF.
+const LATIN: [&str; 96] = [
+    "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf", "laquo", "not", "shy", "reg", "macr",
+    "deg", "plusmn", "sup2", "sup3", "acute", "micro", "para", "middot", "cedil", "sup1", "ordm", "raquo", "frac14", "frac12", "frac34", "iquest",
+    "Agrave", "Aacute", "Acirc", "Atilde", "Auml", "Aring", "AElig", "Ccedil", "Egrave", "Eacute", "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml",
+    "ETH", "Ntilde", "Ograve", "Oacute", "Ocirc", "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc", "Uuml", "Yacute", "THORN", "szlig",
+    "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil", "egrave", "eacute", "ecirc", "euml", "igrave", "iacute", "icirc", "iuml",
+    "eth", "ntilde", "ograve", "oacute", "ocirc", "otilde", "ouml", "divide", "oslash", "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml",
+];
+
+/// A web page's text with its named and numbered letters as they are.
+pub(crate) fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {
@@ -571,9 +582,7 @@ fn unescape(s: &str) -> String {
                 "gt" => '>',
                 "quot" => '"',
                 "apos" => '\'',
-                "nbsp" => '\u{a0}',
                 "bull" => '•',
-                "middot" => '·',
                 "ndash" => '–',
                 "mdash" => '—',
                 "hellip" => '…',
@@ -581,11 +590,12 @@ fn unescape(s: &str) -> String {
                 "rsquo" => '’',
                 "ldquo" => '“',
                 "rdquo" => '”',
-                "copy" => '©',
                 "euro" => '€',
-                "times" => '×',
                 "rarr" => '→',
                 x => {
+                    if let Some(i) = LATIN.iter().position(|n| *n == x) {
+                        return Some((char::from_u32(160 + i as u32)?, n));
+                    }
                     let x = x.strip_prefix('#')?;
                     char::from_u32(x.strip_prefix(['x', 'X']).map_or_else(|| x.parse().ok(), |h| u32::from_str_radix(h, 16).ok())?)?
                 }

@@ -4,7 +4,7 @@
 
 pub mod board;
 mod board_ui;
-mod clip;
+pub(crate) mod clip;
 pub mod doc;
 pub mod page;
 pub mod panel;

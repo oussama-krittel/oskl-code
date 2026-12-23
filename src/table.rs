@@ -92,7 +92,7 @@ pub fn separator(path: &Path, first_line: &str) -> u8 {
 }
 
 /// Where each row starts (a newline inside quotes doesn't end one).
-fn row_starts(b: &[u8]) -> Vec<usize> {
+pub fn row_starts(b: &[u8]) -> Vec<usize> {
     let mut out = vec![0];
     let mut quoted = false;
     for (i, &c) in b.iter().enumerate() {

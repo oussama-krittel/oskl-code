@@ -1,4 +1,4 @@
-//! Excel workbooks (.xlsx), read quickly: the sheets at the same time, their cells by a scanner of
+//! Excel workbooks (.xlsx; the older kinds in `old` and `loose`), read quickly: the sheets at the same time, their cells by a scanner of
 //! their own (a sheet is little else than cells), kept in 12 bytes each. A number is written the way
 //! its format says only when it's shown or copied.
 
@@ -9,6 +9,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+
+mod loose;
+mod old;
 
 /// Excel's own limits.
 const MAX_ROWS: usize = 1_048_576;
@@ -168,7 +171,28 @@ fn each_element(x: &[u8], mut f: impl FnMut(&[u8], &quick_xml::events::BytesStar
     }
 }
 
+/// By what's in the file, whatever its name says.
 fn read_book(path: &Path) -> Result<Vec<SheetData>, String> {
+    let mut start = [0u8; 8];
+    let n = std::io::Read::read(&mut std::fs::File::open(path).map_err(|e| e.to_string())?, &mut start).map_err(|e| e.to_string())?;
+    if start.starts_with(b"PK") {
+        return read_zipped(path);
+    }
+    // A new file: nothing written in it yet.
+    if n == 0 {
+        return Ok(vec![blank("Sheet1".into(), Default::default())]);
+    }
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    if start == *old::COMPOUND {
+        old::read(&old::unwrap(&b)?)
+    } else if old::is_bare(&b) {
+        old::read(&b)
+    } else {
+        loose::read(&b)
+    }
+}
+
+fn read_zipped(path: &Path) -> Result<Vec<SheetData>, String> {
     let mut z = Zip::open(path)?;
     // How each cell style looks, and how it shows numbers.
     let theme = z.read("xl/theme/theme1.xml").map(|x| theme_colors(&x)).unwrap_or_default();
@@ -312,6 +336,41 @@ fn yes(v: &[u8]) -> bool {
     v == b"1" || v == b"true"
 }
 
+/// A sheet with nothing in it.
+fn blank(name: String, styles: Arc<Styles>) -> SheetData {
+    SheetData { name, cells: Cells { starts: vec![0], cells: Vec::new(), text: String::new(), shared: Default::default(), styles }, widths: Vec::new(), col_w: None, merges: Vec::new(), row_h: None, heights: Vec::new(), frozen: (0, 0), grid: true, cut: false }
+}
+
+/// A text added to a sheet's, and the cell that points to it.
+fn keep(all: &mut String, t: &str) -> (u16, u32, u32) {
+    let at = all.len() as u32;
+    all.push_str(t);
+    (TEXT, at, t.len() as u32)
+}
+
+/// Cells in any order, put in their places (the last one of two in the same place stays).
+fn fill(s: &mut SheetData, mut all: Vec<(u32, Cell)>) {
+    all.sort_by_key(|(r, c)| (*r, c.col & COL));
+    s.cells.starts = vec![0];
+    s.cells.cells = Vec::with_capacity(all.len());
+    let mut last = None;
+    for (r, c) in all {
+        while s.cells.starts.len() <= r as usize {
+            s.cells.starts.push(s.cells.cells.len() as u32);
+        }
+        if last.replace((r, c.col & COL)) == Some((r, c.col & COL)) {
+            s.cells.cells.pop();
+        }
+        s.cells.cells.push(c);
+    }
+    if last.is_some() {
+        s.cells.starts.push(s.cells.cells.len() as u32);
+    }
+    s.heights.sort_by_key(|h| h.0);
+    s.heights.dedup_by_key(|h| h.0);
+    s.cells.text.shrink_to_fit();
+}
+
 fn read_sheet(name: String, x: &[u8], styles: &Arc<Styles>) -> SheetData {
     // The cells are between <sheetData> and </sheetData>; what's around them is small.
     let find = |from: usize| memchr::memmem::find(&x[from..], b"sheetData").map(|i| from + i);
@@ -325,7 +384,7 @@ fn read_sheet(name: String, x: &[u8], styles: &Arc<Styles>) -> SheetData {
     };
     // Up to the end of the tag the cut left open.
     let after = memchr::memchr(b'>', after).map_or(&after[..0], |i| &after[i + 1..]);
-    let mut s = SheetData { name, cells: Cells { starts: vec![0], cells: Vec::new(), text: String::new(), shared: Default::default(), styles: styles.clone() }, widths: Vec::new(), col_w: None, merges: Vec::new(), row_h: None, heights: Vec::new(), frozen: (0, 0), grid: true, cut: false };
+    let mut s = blank(name, styles.clone());
     let mut hidden_rows = false;
     each_element(before, |name, e| {
         let f = |k: &[u8]| attr(e, k).and_then(|v| v.parse::<f32>().ok());
@@ -528,6 +587,89 @@ pub fn read_text(x: &str) -> SheetData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_bytes(name: &str, b: &[u8]) -> Result<Vec<SheetData>, String> {
+        let p = std::env::temp_dir().join(format!("oskl-{}-{name}.xls", std::process::id()));
+        std::fs::write(&p, b).unwrap();
+        let out = read(&p);
+        std::fs::remove_file(p).ok();
+        out
+    }
+
+    /// Any file, printed: OSKL_XLS=path.
+    #[test]
+    fn a_given_file_reads() {
+        let Some(p) = std::env::var_os("OSKL_XLS") else { return };
+        for s in read(Path::new(&p)).unwrap() {
+            println!("{} {}x{} {:?} {:?}", s.name, s.cells.rows(), s.cells.cols(), &s.widths[..s.widths.len().min(9)], s.merges.first());
+            (0..s.cells.rows().min(5)).for_each(|r| println!("{:?}", row(&s, r)));
+        }
+    }
+
+    #[test]
+    fn a_blank_file_is_an_empty_sheet() {
+        let s = read_bytes("blank", b"").unwrap();
+        assert_eq!((s.len(), s[0].name.as_str(), s[0].cells.rows()), (1, "Sheet1", 0));
+        assert_eq!(read_bytes("spaces", b"\n \n").unwrap()[0].cells.cols(), 0);
+    }
+
+    #[test]
+    fn old_workbooks_read_as_sheets() {
+        let book = old::tests::records_97();
+        let file = old::tests::compound(book.clone(), "Workbook");
+        if let Some(p) = std::env::var_os("OSKL_XLS_OUT") {
+            std::fs::write(p, &file).unwrap();
+        }
+        for file in [&file, &book] {
+            let sheets = read_bytes("old", file).unwrap();
+            assert_eq!((sheets.len(), sheets[0].name.as_str()), (1, "Orders"));
+            let s = &sheets[0];
+            assert_eq!(row(s, 0), [(0, "Item".into()), (1, "Größe 日".into())]);
+            assert_eq!(row(s, 1), [(0, "Pen and paper".into()), (1, "2.5".into()), (2, "2026-03-14".into())], "a text cut in two is whole");
+            assert_eq!(row(s, 2), [(0, "12.34".into()), (1, "-7.00".into()), (2, "TRUE".into()), (3, "#DIV/0!".into())]);
+            assert_eq!(row(s, 3), [(0, "3.5".into()), (1, "ab".into())], "formulas show their results");
+            assert_eq!((s.frozen, s.merges.as_slice(), s.widths.as_slice()), ((1, 0), &[(4, 0, 5, 1)][..], &[None, Some(20.)][..]));
+            assert_eq!(s.heights[1], (1, 30.));
+            let look = &s.cells.styles.xfs[s.cells.get(0, 0).unwrap().look()].look;
+            assert!(look.bold && look.align == 2 && look.color == Some(0xFF0000) && look.fill == Some(0xFFFF00) && look.borders == 10, "{look:?}");
+        }
+        // Cut short, or bytes changed: an error or what's left of it, never a crash.
+        for n in (0..file.len()).step_by(37) {
+            read_bytes("cut", &file[..n]).ok();
+            let mut bad = file.clone();
+            bad[n] ^= 0xFF;
+            read_bytes("bad", &bad).ok();
+        }
+        let locked = read_bytes("locked", &old::tests::compound(vec![1; 5000], "EncryptedPackage"));
+        assert!(locked.is_err_and(|e| e.contains("password")));
+    }
+
+    #[test]
+    fn other_files_named_xls_open_as_excel_opens_them() {
+        // A web page, as many sites hand out.
+        let page = "<html><head><meta charset=\"utf-8\"><style>td{color:red}</style></head><body><h3>Orders &amp; more</h3><table border=1><tr><th>Item</th><th colspan='2'>Price</th></tr>\n<TR><TD rowspan=\"2\">Pen<br>bl&eacute;ue</TD><TD>1.50</TD><td>007</td></TR><tr><td>42</td><td>&nbsp;x  y</td></tr></table></body></html>";
+        let s = &read_bytes("page", page.as_bytes()).unwrap()[0];
+        assert_eq!(row(s, 0), [(0, "Orders & more".into())]);
+        assert_eq!(row(s, 1), [(0, "Item".into()), (1, "Price".into())]);
+        assert_eq!(row(s, 2), [(0, "Pen\nbléue".into()), (1, "1.50".into()), (2, "007".into())], "as written");
+        assert_eq!(row(s, 3), [(1, "42".into()), (2, "x y".into())], "past the cell that reaches down");
+        assert_eq!(s.merges, [(1, 1, 1, 2), (2, 0, 3, 0)]);
+        assert!(s.cells.get(3, 1).unwrap().number() == Some(42.) && s.cells.get(2, 2).unwrap().number().is_none());
+        // Values: tabs in UTF-16 (Excel's "Unicode text"), semicolons in an old encoding, Excel's first line.
+        let wide: Vec<u8> = std::iter::once(0xFEFF).chain("a\tb\r\n\"x\ty\"\té\r\n".encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        let s = &read_bytes("wide", &wide).unwrap()[0];
+        assert_eq!((row(s, 0), row(s, 1)), (vec![(0, "a".into()), (1, "b".into())], vec![(0, "x\ty".into()), (1, "é".into())]));
+        assert_eq!(row(&read_bytes("latin", b"caf\xE9;2\n").unwrap()[0], 0), [(0, "café".into()), (1, "2".into())]);
+        assert_eq!(row(&read_bytes("sep", b"sep=|\r\na,b|c\r\n").unwrap()[0], 0), [(0, "a,b".into()), (1, "c".into())]);
+        // Excel 2003's XML.
+        let book = r#"<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="One"><Table><Row><Cell><Data ss:Type="String">a &amp; b</Data></Cell><Cell ss:Index="3" ss:MergeAcross="1"><Data ss:Type="Number">7</Data></Cell></Row><Row ss:Index="4"><Cell><Data ss:Type="DateTime">2026-03-14T00:00:00.000</Data></Cell></Row></Table></Worksheet><Worksheet ss:Name="Two"><Table/></Worksheet></Workbook>"#;
+        let s = read_bytes("xml", book.as_bytes()).unwrap();
+        assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+        assert_eq!((row(&s[0], 0), row(&s[0], 3)), (vec![(0, "a & b".into()), (2, "7".into())], vec![(0, "2026-03-14".into())]));
+        assert_eq!(s[0].merges, [(0, 2, 0, 3)]);
+        assert!(read_bytes("pdf", b"%PDF-1.7 ...").is_err_and(|e| e.contains("a PDF")));
+        assert!(read_bytes("junk", &[1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16]).is_err());
+    }
 
     fn row(s: &SheetData, r: usize) -> Vec<(usize, String)> {
         s.cells.row(r, 0).map(|c| (c.col(), c.text().into_owned())).collect()

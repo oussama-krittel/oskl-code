@@ -6457,6 +6457,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "chrono",
+ "encoding_rs 0.8.42",
  "fastrand",
  "futures",
  "futures-util",
