@@ -1,6 +1,6 @@
 [package]
 name = "oskl"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2024"
 description = "A fast, lightweight code editor for macOS, Windows and Linux"
 license = "MIT"
