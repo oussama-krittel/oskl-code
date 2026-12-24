@@ -104,6 +104,8 @@ jobs:
           if ($LASTEXITCODE) { throw "the installer failed" }
           $app = "$env:LOCALAPPDATA\Programs\oskl-code"
           if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\OSKL Code.lnk")) { throw "no entry in the Start menu" }
+          # Without it the app can't update itself.
+          if (-not (Select-String -Path Cargo.toml -SimpleMatch "version = `"$(Get-Content "$app\VERSION")`"")) { throw "not the version it is" }
           & "$app\bin\oskl.cmd" "$PWD\packaging"
           Start-Sleep 12
           $p = Get-Process oskl-code -ErrorAction SilentlyContinue

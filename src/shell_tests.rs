@@ -359,6 +359,8 @@ fn a_new_version_shows_in_the_status_bar_and_can_be_skipped(cx: &mut TestAppCont
     assert!(!shown(cx, "update-card"), "only asked for");
     click(cx, "status-update");
     assert!(shown(cx, "update-card") && shown(cx, "update-now"));
+    let (card, now) = (cx.debug_bounds("update-card").unwrap(), cx.debug_bounds("update-now").unwrap());
+    assert!(now.right() < card.right(), "the buttons fit in the card: {now:?} in {card:?}");
     click(cx, "update-later");
     assert!(!shown(cx, "update-card"), "later: closed, the label stays");
     assert!(shown(cx, "status-update"));

@@ -120,7 +120,7 @@ impl Workspace {
                     .absolute()
                     .bottom(px(STATUS_H + 6.))
                     .right(px(8.))
-                    .w(px(380.))
+                    .w(px(420.))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -154,6 +154,8 @@ impl Workspace {
                     .child(
                         div()
                             .flex()
+                            // Letters are wider on Linux: the buttons go below rather than past the edge.
+                            .flex_wrap()
                             .items_center()
                             .gap(px(6.))
                             .child(
@@ -166,16 +168,22 @@ impl Workspace {
                                     .child("Release notes")
                                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&page))),
                             )
-                            .child(div().flex_1())
                             .when(!busy, |d| {
-                                d.child(button("update-skip", "Skip This Version", ui::Btn::Ghost).on_click(cx.listener(|ws, _, _, cx| ws.skip_update(cx))))
-                                    .child(button("update-later", "Later", ui::Btn::Secondary).on_click(cx.listener(|ws, _, _, cx| {
-                                        ws.update_open = false;
-                                        cx.notify();
-                                    })))
-                                    .child(button("update-now", "Update", ui::Btn::Primary).on_click(cx.listener(|ws, _, w, cx| ws.start_update(w, cx))))
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .gap(px(6.))
+                                        .ml_auto()
+                                        .child(button("update-skip", "Skip This Version", ui::Btn::Ghost).on_click(cx.listener(|ws, _, _, cx| ws.skip_update(cx))))
+                                        .child(button("update-later", "Later", ui::Btn::Secondary).on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.update_open = false;
+                                            cx.notify();
+                                        })))
+                                        .child(button("update-now", "Update", ui::Btn::Primary).on_click(cx.listener(|ws, _, w, cx| ws.start_update(w, cx)))),
+                                )
                             })
-                            .when(busy, |d| d.child(div().text_color(theme::fg_muted()).child(if let State::Downloading(_, p) = state { format!("Downloading… {p}%") } else { "Installing…".into() }))),
+                            .when(busy, |d| d.child(div().ml_auto().text_color(theme::fg_muted()).child(if let State::Downloading(_, p) = state { format!("Downloading… {p}%") } else { "Installing…".into() }))),
                     )
             .into_any_element(),
         )

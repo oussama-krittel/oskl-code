@@ -20,7 +20,8 @@ Copy-Item packaging\windows\icon.ico, packaging\windows\install.cmd, packaging\w
 Copy-Item packaging\windows\ConPTY-LICENSE.txt "$app\licenses"
 Copy-Item LICENSE "$app\licenses\OSKL-Code.txt"
 Copy-Item assets\fonts\SymbolsNerdFont-LICENSE.txt, assets\fonts\linux\DejaVu-LICENSE.txt "$app\licenses"
-Set-Content -NoNewline "$app\VERSION" $version
+# (The names are needed: without them -NoNewline writes nothing, and says nothing.)
+Set-Content -NoNewline -Path "$app\VERSION" -Value $version
 $zip = Join-Path $Out "OSKL-Code-Windows-x64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path $app -DestinationPath $zip
