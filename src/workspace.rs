@@ -58,6 +58,8 @@ mod ws_update;
 // Settings and notes the same on every device: the Sync tab of Settings, and when it runs.
 #[path = "ws_docker.rs"]
 mod ws_docker;
+#[path = "ws_session.rs"]
+mod ws_session;
 #[path = "ws_sync.rs"]
 pub mod ws_sync;
 #[path = "ws_views.rs"]
@@ -330,8 +332,8 @@ enum TabKind {
     Db(Entity<crate::db_view::DbView>),
     Api(Entity<crate::api_view::ApiView>),
     Note(Entity<crate::notes::page::NotePage>),
-    /// A container's log and details.
-    Container(Entity<crate::docker::view::ContainerView>),
+    /// Docker: a container, a Compose project, a volume or the dashboard.
+    Docker(ws_docker::DockerTab),
     Git(Entity<crate::git_panel::view::GitView>),
     /// A pull request's review.
     Pr(Entity<crate::git_panel::pr::PrView>),
@@ -669,7 +671,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("today", "Today's page of notes", false),
     ("note", "New note", false),
     ("notes", "Notes: the list", false),
-    ("docker", "Docker: containers and their logs (⌥⌘7)", false),
+    ("docker", "Docker: containers, Compose, images, volumes (⌥⌘7)", false),
     ("welcome", "Welcome: pick the theme and the layout, with a preview", false),
     ("fullscreen", "Full screen for this document, sheet, slides, PDF or picture (⌘Enter); Esc leaves", false),
     ("focus", "Focus mode: dims all but the paragraph you write in, its line kept in the middle", false),
@@ -907,6 +909,7 @@ impl Workspace {
             cx.subscribe_in(&api_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&notes_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&docker_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
+            Self::hear_docker(window, cx),
             cx.subscribe_in(&pr_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&cmd, window, |ws, _, ev: &EditorEvent, window, cx| ws.on_cmd_event(ev, window, cx)),
         ];
@@ -1812,7 +1815,8 @@ impl Workspace {
             Request::Db(crate::db_view::DbRequest::Close) => {}
             Request::Api(crate::api_view::ApiRequest::Open(open) | crate::api_view::ApiRequest::Preview(open)) => self.open_api(open.clone(), window, cx),
             Request::Note(ev) => self.note_event(ev.clone(), window, cx),
-            Request::OpenContainer(name) => self.open_container(name.clone(), window, cx),
+            Request::OpenDocker(what) => self.open_docker(what.clone(), window, cx),
+            Request::OpenCopy(path) => self.open_copy(path.clone(), window, cx),
             Request::RunInTerminal(line) => self.open_terminal_view(Some(line.clone()), window, cx),
             Request::Say(t, err) => self.flash(t.clone(), *err, cx),
             Request::Api(crate::api_view::ApiRequest::Changed) => {
@@ -2578,42 +2582,13 @@ impl Workspace {
 
     /// A space's splits and their files and terminals, as saved.
     fn layout_snapshot(&self, layout: &Layout, panes: &[Pane], focused: usize, cx: &App) -> (crate::session::LayoutState, Vec<crate::session::PaneState>, usize) {
-        use crate::session::{ItemState, LayoutState, PaneState};
+        use crate::session::{LayoutState, PaneState};
         let mut order = Vec::new();
         layout.panes(&mut order);
         let pane_states: Vec<PaneState> = order
             .iter()
             .map(|pid| {
-                let Some(pane) = panes.iter().find(|p| p.id == *pid) else { return PaneState::default() };
-                let mut items = Vec::new();
-                let mut active = None;
-                for tid in &pane.items {
-                    let Some(ix) = self.tab_ix(*tid) else { continue };
-                    let item = match &self.tabs[ix].kind {
-                        TabKind::Editor(e) => {
-                            let e = e.read(cx);
-                            let (row, col) = e.cursor_rc();
-                            match (e.path.clone(), e.untitled) {
-                                (Some(path), _) => Some(ItemState::File { path, row, col }),
-                                (None, Some(n)) => Some(ItemState::Untitled { n, text: e.buf.text(), row, col }),
-                                (None, None) => None,
-                            }
-                        }
-                        TabKind::Terminal(t) => Some(ItemState::Terminal { cwd: t.read(cx).cwd.clone() }),
-                        TabKind::Db(v) => v.read(cx).session_state(cx).map(|(open, text)| ItemState::Db { open, text }),
-                        TabKind::Note(v) => Some(ItemState::Note { path: v.read(cx).path.clone() }),
-                        TabKind::Container(v) => Some(ItemState::Container { name: v.read(cx).name.clone() }),
-                        TabKind::Api(v) => v.read(cx).session_state(cx).map(|(open, draft)| ItemState::Api { open, draft: draft.map(Box::new) }),
-                        _ => None,
-                    };
-                    if let Some(item) = item {
-                        if pane.active == Some(*tid) {
-                            active = Some(items.len());
-                        }
-                        items.push(item);
-                    }
-                }
-                PaneState { items, active }
+                panes.iter().find(|p| p.id == *pid).map(|p| self.pane_state(p, cx)).unwrap_or_default()
             })
             .collect();
         fn convert(l: &Layout, order: &[usize]) -> LayoutState {
@@ -2749,7 +2724,7 @@ impl Workspace {
     /// Rebuilds a saved layout into the shown space (which has one empty pane): splits,
     /// files (cursor positions) and terminals.
     fn restore_layout(&mut self, layout: &crate::session::LayoutState, panes: &[crate::session::PaneState], focused: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::session::{ItemState, LayoutState};
+        use crate::session::LayoutState;
         // Fresh pane ids for every saved pane (the first reuses the existing one).
         let first = self.panes[0].id;
         let mut ids = vec![first];
@@ -2769,53 +2744,10 @@ impl Workspace {
         let mut shown = Vec::new();
         for (pi, pane) in panes.iter().enumerate() {
             self.focused_pane = ids[pi];
-            let mut opened = Vec::new();
-            for item in &pane.items {
-                match item {
-                    // (A database an older version had open as text isn't opened again.)
-                    ItemState::File { path, row, col } if path.is_file() && !crate::db::is_sqlite_file(path) => {
-                        self.open_file(path.clone(), None, false, window, cx);
-                        if let Some(ed) = self.active_editor() {
-                            let (row, col) = (*row, *col);
-                            ed.update(cx, |ed, cx| ed.go_to(row, col, cx));
-                        }
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
-                    // Chats were taken out: an older save's chat isn't opened.
-                    ItemState::Agent { .. } => {}
-                    ItemState::Untitled { n, text, row, col } => {
-                        self.new_untitled(Some((*n, text.as_str(), *row, *col)), window, cx);
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
-                    ItemState::Terminal { cwd } => {
-                        let cwd = if cwd.is_dir() { cwd.clone() } else { self.root(cx) };
-                        self.open_terminal_in(cwd, None, window, cx);
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
-                    ItemState::Db { open, text } => {
-                        self.open_db(open.clone(), false, window, cx);
-                        if let (Some(text), Some(TabKind::Db(v))) = (text, self.active.map(|a| &self.tabs[a].kind)) {
-                            v.clone().update(cx, |v, cx| v.set_query(text, cx));
-                        }
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
-                    ItemState::Container { name } => {
-                        self.open_container(name.clone(), window, cx);
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
-                    ItemState::Note { path } if path.is_file() => {
-                        self.open_note(path.clone(), window, cx);
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
-                    ItemState::Api { open, draft } => {
-                        self.open_api(open.clone(), window, cx);
-                        if let (Some(draft), Some(TabKind::Api(v))) = (draft, self.active.map(|a| &self.tabs[a].kind)) {
-                            v.clone().update(cx, |v, cx| v.restore_draft((**draft).clone(), cx));
-                        }
-                        opened.push(self.active.map(|a| self.tabs[a].id));
-                    }
-                    _ => opened.push(None),
-                }
+            let opened: Vec<Option<usize>> = pane.items.iter().map(|item| self.open_saved(item, window, cx)).collect();
+            // The one that was only being looked at still is.
+            if let Some(ix) = pane.preview.and_then(|p| opened.get(p).copied().flatten()).and_then(|t| self.tab_ix(t)) {
+                self.tabs[ix].preview = true;
             }
             shown.push(pane.active.and_then(|a| opened.get(a).copied().flatten()));
         }
@@ -3307,7 +3239,7 @@ impl Workspace {
             TabKind::Db(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Api(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Note(v) => window.focus(&v.read(cx).focus_target(cx), cx),
-            TabKind::Container(v) => window.focus(&v.read(cx).focus_target(cx), cx),
+            TabKind::Docker(v) => window.focus(&v.focus_target(cx), cx),
         }
     }
 
@@ -4032,7 +3964,7 @@ impl Workspace {
             // "db:<type>" names the type's icon for the tab.
             TabKind::Db(v) => (v.read(cx).title().0, v.read(cx).kind().map(|k| format!("db:{}", k.id())).unwrap_or_default(), false),
             TabKind::Note(v) => (v.read(cx).label(), "note:".into(), false),
-            TabKind::Container(v) => (v.read(cx).name.clone(), "docker:".into(), false),
+            TabKind::Docker(v) => (v.title(cx), "docker:".into(), false),
             // "api:<method>" draws the API icon in the method's color.
             TabKind::Api(v) => {
                 let v = v.read(cx);
@@ -4410,7 +4342,7 @@ impl Workspace {
                 d.update(cx, |d, cx| d.set_blame(on, cx));
                 self.blame_default = on;
             }
-            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Container(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
+            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Docker(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
         }
         self.settings.blame_default = self.blame_default;
         self.settings.save();
@@ -4470,8 +4402,8 @@ impl Workspace {
                     }
                     edit.map(|e| vec![e.read(cx).left.clone(), e.read(cx).right.clone()]).unwrap_or_default()
                 }
-                TabKind::Container(v) => {
-                    v.update(cx, |v, cx| v.set_font_size(size, cx));
+                TabKind::Docker(v) => {
+                    v.set_font_size(size, cx);
                     vec![]
                 }
                 TabKind::Terminal(t) => {
@@ -5381,7 +5313,7 @@ impl Workspace {
         });
         let term = self.active.and_then(|ix| match &self.tabs[ix].kind {
             TabKind::Terminal(t) => Some(t.downgrade()),
-            TabKind::Container(v) => v.read(cx).log().map(|t| t.downgrade()),
+            TabKind::Docker(v) => v.log(cx).map(|t| t.downgrade()),
             _ => None,
         });
         let answer = self.active.and_then(|ix| match &self.tabs[ix].kind {
@@ -5456,7 +5388,7 @@ impl Workspace {
             (TabKind::Diff(d), FindOn::Diff(w)) => d.entity_id() == w.entity_id(),
             (TabKind::Preview(p), FindOn::Page(w)) => p.entity_id() == w.entity_id(),
             (TabKind::Terminal(t), FindOn::Terminal(w)) => t.entity_id() == w.entity_id(),
-            (TabKind::Container(v), FindOn::Terminal(w)) => v.read(cx).log().is_some_and(|t| t.entity_id() == w.entity_id()),
+            (TabKind::Docker(v), FindOn::Terminal(w)) => v.log(cx).is_some_and(|t| t.entity_id() == w.entity_id()),
             (TabKind::Editor(e), FindOn::Editor(w)) => e.entity_id() == w.entity_id(),
             (TabKind::Api(v), FindOn::Editor(w)) => v.read(cx).answer_editor().is_some_and(|e| e.entity_id() == w.entity_id()),
             (TabKind::DiffEdit(_), FindOn::Editor(w)) => self.diff_edit_right(active).is_some_and(|e| e.entity_id() == w.entity_id()),
@@ -6461,7 +6393,7 @@ impl Workspace {
                         c.update(cx, |c, cx| c.work_changed(cx));
                     }
                 }
-                TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Container(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
+                TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Docker(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
             }
         }
         for r in &meta_repos {
@@ -6539,7 +6471,7 @@ impl Workspace {
             .child(item("act-prs", "pull-request", Side::Prs, "Pull requests: list and review them (GitHub, with gh)", self, cx))
             .child(item("act-databases", "database", Side::Databases, "Databases", self, cx))
             .child(item("act-api", "api", Side::Api, "API: requests, collections, environments", self, cx))
-            .child(item("act-docker", "docker", Side::Docker, "Docker: containers and their logs (⌥⌘7)", self, cx))
+            .child(item("act-docker", "docker", Side::Docker, "Docker: containers, Compose, images, volumes (⌥⌘7)", self, cx))
             .child(item("act-notes", "note", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", self, cx))
             .child(div().flex_1())
             .child(tool("tb-open", "folder", "Open Folder here (⌘O)", 16.).on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx))))
@@ -7089,7 +7021,7 @@ impl Workspace {
             Some(TabKind::Db(v)) => v.clone().into_any_element(),
             Some(TabKind::Api(v)) => v.clone().into_any_element(),
             Some(TabKind::Note(v)) => v.clone().into_any_element(),
-            Some(TabKind::Container(v)) => v.clone().into_any_element(),
+            Some(TabKind::Docker(v)) => v.view(),
             Some(TabKind::Git(v)) => v.clone().into_any_element(),
             Some(TabKind::GitPart(v)) => v.clone().into_any_element(),
             Some(TabKind::Pr(v)) => v.clone().into_any_element(),
@@ -7938,7 +7870,8 @@ impl Workspace {
             let (row, col) = e.cursor_rc();
             let sel = e.buf.sel.range().len();
             let indent = if e.buf.indent.starts_with('\t') { "Tabs".to_string() } else { format!("Spaces: {}", e.buf.indent.len()) };
-            let lang = e.path.as_ref().and_then(|p| p.extension()).map(|x| x.to_string_lossy().to_uppercase()).unwrap_or("Plain Text".into());
+            let docker = e.path.as_deref().is_some_and(crate::dockerfile::is_file);
+            let lang = if docker { "Dockerfile".into() } else { e.path.as_ref().and_then(|p| p.extension()).map(|x| x.to_string_lossy().to_uppercase()).unwrap_or("Plain Text".into()) };
             (
                 if sel > 0 { format!("Ln {}, Col {} ({sel} selected)", row + 1, col + 1) } else { format!("Ln {}, Col {}", row + 1, col + 1) },
                 indent,
@@ -8334,7 +8267,11 @@ impl Workspace {
                 self.api_panel.update(cx, |p, cx| p.set_roots(roots, cx));
                 self.api_panel.clone().into_any_element()
             }
-            Side::Docker => self.docker_panel.clone().into_any_element(),
+            Side::Docker => {
+                let roots = self.api_roots(cx);
+                self.docker_panel.update(cx, |p, _| p.set_roots(roots));
+                self.docker_panel.clone().into_any_element()
+            }
             Side::Notes => {
                 self.sync_notes(cx);
                 self.notes_panel.clone().into_any_element()

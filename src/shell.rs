@@ -443,7 +443,7 @@ impl Workspace {
             .child(divider())
             .child(tab("nav-data", "Data", Side::Databases, "Databases", 0, self, cx))
             .child(tab("nav-api", "API", Side::Api, "API: requests, collections, environments", 0, self, cx))
-            .child(tab("nav-docker", "Docker", Side::Docker, "Docker: containers and their logs (⌥⌘7)", 0, self, cx))
+            .child(tab("nav-docker", "Docker", Side::Docker, "Docker: containers, Compose, images, volumes (⌥⌘7)", 0, self, cx))
             .child(divider())
             .child(tab("nav-notes", "Notes", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", 0, self, cx))
             // The project's name in the middle of the bar (beside the sidebar: on top of it); it
@@ -771,10 +771,12 @@ impl Workspace {
         let changed = rel.as_ref().is_some_and(|rel| repo.read(cx).status.unstaged.iter().any(|c| c.path == *rel));
         let can_preview = preview::has_preview(&path);
         let finding = self.find_on.as_ref().is_some_and(|(p, _)| *p == id);
+        let (is_compose, is_dockerfile) = (crate::composefile::is_file(&path), crate::dockerfile::is_file(&path));
+        let docker_path = path.clone();
 
         // shortcut: the room for the path is estimated by character count, not measured; upgrade if the cut shows.
         let pane_w = self.pane_bounds.borrow().get(&id).map(|b| b.size.width / gpui::px(1.) / ui::scale()).unwrap_or(f32::MAX);
-        let actions_w = 4. * 26. + if changed { 80. } else { 0. } + if can_preview && md_shown.is_none() { 26. } else { 0. } + if md_shown.is_some() { 150. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
+        let actions_w = 4. * 26. + if is_compose || is_dockerfile { 26. } else { 0. } + if changed { 80. } else { 0. } + if can_preview && md_shown.is_none() { 26. } else { 0. } + if md_shown.is_some() { 150. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
         let fits = ((pane_w - actions_w - 30.) / 6.8).max(8.);
         let cost = |from: usize| segs[from..].iter().map(|s| s.chars().count() + 3).sum::<usize>() as f32;
         let mut from = 0;
@@ -894,6 +896,21 @@ impl Workspace {
                     })))
                 })
                 .when_some(md_shown, |d, shown| d.child(self.md_switch(id, &path, shown, cx)))
+                // A Compose file: its project. A Dockerfile: its image.
+                .when(is_compose, |d| {
+                    let of = docker_path.clone();
+                    d.child(action("crumb-compose", "docker", "Its project: start it, stop it, all its logs together", false).on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.set_focused_pane(id);
+                        ws.open_docker(crate::docker::Open::File(of.clone()), w, cx);
+                    })))
+                })
+                .when(is_dockerfile, |d| {
+                    let of = docker_path.clone();
+                    d.child(action("crumb-build", "docker", "Build its image, in a terminal", false).on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.set_focused_pane(id);
+                        ws.build_dockerfile(&of, w, cx);
+                    })))
+                })
                 .child(action("crumb-history", "history", "This file's history", false).on_click(cx.listener(move |ws, _, w, cx| {
                     ws.handle_request(&Request::FileHistory(history_path.clone()), w, cx);
                 })))

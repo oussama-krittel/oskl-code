@@ -43,7 +43,7 @@ After an import, **Undo import** puts the shortcuts from before it back.
 | `open <dir>`, `window <dir>`, `recent`, `add-folder <dir>` | Projects and workspaces |
 | `theme`, `zen`, `pin`, `sticky`, `autosave`, `formatonsave`, `updates` | Settings |
 | `today`, `note`, `notes` | Today's page, a new note, the list of notes |
-| `docker` | [Docker](docker.html): containers and their logs |
+| `docker` | [Docker](docker.html): containers, Compose projects, images, volumes |
 | `present` | The document, slides or picture in front on the whole screen |
 | `welcome` | Pick a theme and a layout, shown live |
 | `syncnow` | [Sync](sync.html) with your other devices now |
@@ -56,7 +56,7 @@ OSKL Code looks for a new version a little after it starts, then once a day. Whe
 
 ![The card of a new version, with what's new and Update, Later and Skip This Version](img/update.png)
 
-- **Update:** downloads the new version, checks it against the checksum published with the release, puts it in place of the app, and opens it again with your windows as they were. It asks first if a terminal is still running something, and waits until your files are saved.
+- **Update:** downloads the new version, checks it against the checksum published with the release, puts it in place of the app, and opens it again with your windows as they were: every tab, split, space and pin, and new files you never saved. It asks first if a terminal is still running something, and waits until your changed files are saved.
 - **Later** closes the card; the label stays.
 - **Skip This Version** hides it until the next one.
 

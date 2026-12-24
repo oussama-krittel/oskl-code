@@ -72,6 +72,8 @@ pub struct TerminalView {
     pub title: String,
     pub cwd: PathBuf,
     pub exited: bool,
+    /// It ended with an error of its own.
+    pub failed: bool,
     /// Only shows (a log): what's typed goes nowhere.
     pub read_only: bool,
     pub font_size: f32,
@@ -298,6 +300,7 @@ impl TerminalView {
             title,
             cwd,
             exited: false,
+            failed: false,
             read_only: false,
             font_size,
             pid,
@@ -335,7 +338,6 @@ impl TerminalView {
         }
     }
 
-    /// Types a command into the shell and runs it.
     /// What the screen shows, line by line (tests).
     #[cfg(test)]
     pub fn screen_text(&self) -> String {
@@ -390,7 +392,10 @@ impl TerminalView {
                 let ws = self.window_size();
                 self.write(f(ws).into_bytes());
             }
-            TermEvent::Exit | TermEvent::ChildExit(_) => {
+            ev @ (TermEvent::Exit | TermEvent::ChildExit(_)) => {
+                if let TermEvent::ChildExit(how) = ev {
+                    self.failed = !how.success();
+                }
                 if !self.exited {
                     self.exited = true;
                     cx.emit(TerminalEvent::Exited);

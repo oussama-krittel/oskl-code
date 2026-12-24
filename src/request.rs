@@ -122,8 +122,10 @@ pub enum Request {
     GoLive(PathBuf),
     /// Take this added folder out of the workspace.
     RemoveFolder(PathBuf),
-    /// A container in a tab of its own (its log), by its name.
-    OpenContainer(String),
+    /// A container, a Compose project, a volume or the dashboard, in a tab of its own.
+    OpenDocker(crate::docker::Open),
+    /// A file that is a copy of one elsewhere (in a container): only to read.
+    OpenCopy(PathBuf),
     /// A terminal that runs this.
     RunInTerminal(String),
     /// A word in the status bar; an error when true.

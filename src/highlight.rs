@@ -16,6 +16,11 @@ const NAMES: &[&str] = &[
     "character", "namespace", "field", "method", "text.title", "text.uri", "text.literal",
 ];
 
+/// The index a color's name has (for what is colored without a grammar).
+pub fn index(name: &str) -> u8 {
+    NAMES.iter().position(|x| *x == name).unwrap_or(0) as u8
+}
+
 /// The capture name of a span's index (`comment`, `string`, `function.method`…).
 pub fn name(ix: u8) -> &'static str {
     NAMES.get(ix as usize).copied().unwrap_or("")
@@ -92,11 +97,18 @@ pub enum Lang {
     Cpp,
     /// Markdown: colored by a line reader, no grammar.
     Markdown,
+    /// Colored by `dockerfile`, which also checks it.
+    Dockerfile,
+    /// `.dockerignore`.
+    DockerIgnore,
 }
 
 pub fn detect(path: &Path) -> Option<Lang> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if crate::dockerfile::is_file(path) {
+        return Some(Lang::Dockerfile);
+    }
     Some(match ext.as_str() {
         "ts" | "mts" | "cts" => Lang::TypeScript,
         "tsx" => Lang::Tsx,
@@ -121,6 +133,7 @@ pub fn detect(path: &Path) -> Option<Lang> {
         "h" | "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" | "inl" | "ino" => Lang::Cpp,
         _ if name == ".zshrc" || name == ".bashrc" || name.ends_with(".env") || name == ".envrc" => Lang::Bash,
         _ if name == "cargo.lock" => Lang::Toml,
+        _ if name.ends_with(".dockerignore") || name.ends_with(".containerignore") => Lang::DockerIgnore,
         _ => return None,
     })
 }
@@ -150,7 +163,7 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
         Lang::Toml => (tree_sitter_toml_ng::LANGUAGE.into(), tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), ""),
         Lang::Terraform => (tree_sitter_hcl::LANGUAGE.into(), include_str!("hcl_highlights.scm").into(), ""),
         // Colored by `columns`, not tree-sitter.
-        Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql | Lang::Markdown => return None,
+        Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql | Lang::Markdown | Lang::Dockerfile | Lang::DockerIgnore => return None,
         Lang::Java => (tree_sitter_java::LANGUAGE.into(), tree_sitter_java::HIGHLIGHTS_QUERY.into(), ""),
         Lang::C => (tree_sitter_c::LANGUAGE.into(), tree_sitter_c::HIGHLIGHT_QUERY.into(), ""),
         // C++'s own query adds to C's (as editors that use these grammars do).
@@ -177,6 +190,8 @@ pub fn highlight(lang: Lang, text: &str) -> Option<LineSpans> {
         Lang::Sql => return Some(sql(text, false)),
         Lang::Tsql => return Some(sql(text, true)),
         Lang::Markdown => return Some(markdown(text)),
+        Lang::Dockerfile => return Some(crate::dockerfile::highlight(text)),
+        Lang::DockerIgnore => return Some(crate::dockerfile::highlight_ignore(text)),
         _ => {}
     }
     let config = config(lang)?;
@@ -601,7 +616,7 @@ pub fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
         Lang::Java => tree_sitter_java::LANGUAGE.into(),
         Lang::C => tree_sitter_c::LANGUAGE.into(),
         Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
-        Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql | Lang::Markdown => return None,
+        Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql | Lang::Markdown | Lang::Dockerfile | Lang::DockerIgnore => return None,
     })
 }
 

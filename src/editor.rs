@@ -1493,7 +1493,7 @@ impl Editor {
         if self.md_after_type() {
             return;
         }
-        if self.suggest.is_some() {
+        if self.suggest.is_some() || self.docker_file().is_some() {
             return self.refresh_completion(true);
         }
         let Some(fl) = self.flavor() else { return };
@@ -1526,6 +1526,13 @@ impl Editor {
         self.refresh_completion(true);
     }
 
+    /// The path of a Dockerfile or a Compose file: their suggestions come from the whole file, read
+    /// again each time (they're small).
+    fn docker_file(&self) -> Option<PathBuf> {
+        let path = self.path.clone()?;
+        (self.mode == EditorMode::Full && self.buf.rope.len_chars() < 200_000 && (crate::dockerfile::is_file(&path) || crate::composefile::is_file(&path))).then_some(path)
+    }
+
     /// Recomputes the suggestion list for the cursor. A new list only opens while typing;
     /// otherwise (backspace) the open one is refiltered or closed.
     fn refresh_completion(&mut self, typed: bool) {
@@ -1536,6 +1543,18 @@ impl Editor {
             if let Some((prefix, items)) = suggest(&before).filter(|(_, items)| !items.is_empty()) {
                 let shown = (0..items.len()).collect();
                 self.completion = Some(Completion { ctx: complete::Ctx::Custom { prefix }, items, shown, sel: 0 });
+            }
+            return;
+        }
+        if let Some(path) = self.docker_file() {
+            if (typed || old.is_some()) && self.buf.extra.is_empty() && self.buf.sel.is_empty() {
+                let at = self.buf.sel.head;
+                let before = self.buf.rope.slice(..at).to_string();
+                let found = if crate::dockerfile::is_file(&path) { crate::dockerfile::suggest(&before, path.parent()) } else { crate::composefile::suggest(&before, &self.buf.rope.slice(at..).to_string()) };
+                if let Some((prefix, items)) = found {
+                    let shown = (0..items.len()).collect();
+                    self.completion = Some(Completion { ctx: complete::Ctx::Custom { prefix }, items, shown, sel: 0 });
+                }
             }
             return;
         }

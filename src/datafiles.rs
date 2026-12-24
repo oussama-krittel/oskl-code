@@ -1,4 +1,4 @@
-//! Built-in checks and formatting for JSON, YAML and Terraform (no external tools needed).
+//! Built-in checks and formatting for JSON, YAML, Terraform and Docker's files (no external tools needed).
 
 use crate::editor::{Diag, Severity};
 use std::collections::HashSet;
@@ -14,12 +14,21 @@ pub enum Kind {
     Terraform,
     /// Java syntax, from the parser that colours it (compile errors come from javac on save).
     Java,
+    Dockerfile,
+    /// YAML, and what Compose makes of it.
+    Compose,
 }
 
 pub fn kind(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let in_vscode = path.components().any(|c| c.as_os_str() == ".vscode" || c.as_os_str() == ".devcontainer");
+    if crate::dockerfile::is_file(path) {
+        return Some(Kind::Dockerfile);
+    }
+    if crate::composefile::is_file(path) {
+        return Some(Kind::Compose);
+    }
     match ext.as_str() {
         "jsonc" | "json5" => Some(Kind::Jsonc),
         "json" if in_vscode || name.starts_with("tsconfig") || name.starts_with("jsconfig") || name == ".eslintrc.json" || name == "devcontainer.json" || name == "biome.json" => Some(Kind::Jsonc),
@@ -40,6 +49,9 @@ pub fn check(kind: Kind, text: &str) -> Vec<Diag> {
     match kind {
         Kind::Terraform => check_terraform(text),
         Kind::Java => crate::java::check_syntax(text),
+        Kind::Dockerfile => crate::dockerfile::check(text),
+        // (Not looked into while it isn't even YAML: every line after the mistake would be one.)
+        Kind::Compose => Some(check(Kind::Yaml, text)).filter(|d| !d.is_empty()).unwrap_or_else(|| crate::composefile::check(text)),
         Kind::Yaml => match yaml_rust2::YamlLoader::load_from_str(text) {
             Ok(_) => Vec::new(),
             Err(e) => {

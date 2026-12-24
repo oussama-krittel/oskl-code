@@ -32,7 +32,7 @@ tests_program() { sed -n 's/.*Executable.*(\(.*\))$/\1/p' "$OUT/tests-build.txt"
 # The parts of the app that Git's own views know nothing of. The 53 tests of those views take more
 # time than the other 680 together: a change to these parts alone leaves them out (not --all, and
 # not `./dev everywhere`). Anything else (the window, the editor, the theme, a library) runs them.
-APART='^(docs/|README|CONTRIBUTING|AGENTS|packaging/|src/(docker|sync|notes|api|api_view|db|db_view|db_panel|docx|xlsx|pages|table|preview)/|src/(docker|sync|ws_docker|ws_sync|notes|ws_notes|api_panel|api_view|db_panel|db_view|docx|xlsx|pptx|office|pages|pdf[a-z_]*|charts|table|preview|java|cfamily|emmet|live_server)\.rs$)'
+APART='^(docs/|README|CONTRIBUTING|AGENTS|packaging/|src/(docker|sync|notes|api|api_view|db|db_view|db_panel|docx|xlsx|pages|table|preview)/|src/(docker|dockerfile|composefile|sync|ws_docker|ws_sync|notes|ws_notes|api_panel|api_view|db_panel|db_view|docx|xlsx|pptx|office|pages|pdf[a-z_]*|charts|table|preview|java|cfamily|emmet|live_server)\.rs$)'
 only_apart() {
   local changed; changed=$(git diff --name-only HEAD 2>/dev/null; git ls-files -o --exclude-standard 2>/dev/null)
   [ -n "$changed" ] && ! grep -qvE "$APART" <<< "$changed"

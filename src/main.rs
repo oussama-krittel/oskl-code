@@ -21,6 +21,8 @@ mod db_view;
 mod definition;
 mod dialog;
 mod docker;
+mod dockerfile;
+mod composefile;
 mod diagnostics;
 mod diff_edit;
 mod diff_view;

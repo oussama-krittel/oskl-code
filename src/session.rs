@@ -1,6 +1,8 @@
 //! Remembers each project's layout (splits, open files, terminals) and which project
 //! windows were open, so the app comes back the way you left it.
 
+use crate::git::Rev;
+use crate::request::{Back, DiffSpec};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +24,13 @@ pub enum ItemState {
     Note { path: PathBuf },
     /// A container's log, by the container's name.
     Container { name: String },
+    /// Another Docker tab: what it is of (`board`, `project`, `volume`), and its name.
+    Docker {
+        what: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<PathBuf>,
+    },
     /// A new file never saved (⌘N): its number and text, kept until it's saved or closed.
     Untitled {
         n: usize,
@@ -29,12 +38,61 @@ pub enum ItemState {
         row: usize,
         col: usize,
     },
+    /// The Git tab of a repository.
+    Git { root: PathBuf },
+    /// A section of Source Control in a tab of its own.
+    GitPart { part: String },
+    /// A pull request.
+    Pr { root: PathBuf, n: u64 },
+    /// A commit, or two branches compared.
+    Commit { root: PathBuf, sha: String, compare: Option<(String, String)> },
+    Diff(DiffState),
+    /// A conflicted file in the merge editor.
+    Merge { path: PathBuf },
+    /// A file shown rendered (Markdown, a picture, a document), of a revision when it has one.
+    Page { path: PathBuf, rev: Option<String> },
+    /// A diagram of a Markdown page.
+    Diagram { path: PathBuf, text: String },
     /// An agent chat, from before chats were taken out: still read so older saves load, and skipped.
     Agent {
         session: Option<String>,
         #[serde(default)]
         agent: String,
     },
+    /// What this version doesn't know (saved by another one): it isn't opened, and the rest is.
+    #[serde(untagged)]
+    Other(serde_json::Value),
+}
+
+/// The two sides of a diff.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DiffState {
+    pub root: PathBuf,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub left: Rev,
+    pub right: Rev,
+    /// The commit, or the two branches, it was opened from.
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub compare: Option<(String, String)>,
+}
+
+impl DiffState {
+    pub fn of(root: &Path, s: &DiffSpec) -> Self {
+        let (commit, compare) = match s.back.clone() {
+            Some(Back::Commit(c)) => (Some(c), None),
+            Some(Back::Compare(a, b)) => (None, Some((a, b))),
+            None => (None, None),
+        };
+        DiffState { root: root.to_path_buf(), path: s.path.clone(), old_path: s.old_path.clone(), left: s.left.clone(), right: s.right.clone(), commit, compare }
+    }
+
+    pub fn spec(&self) -> DiffSpec {
+        let back = self.commit.clone().map(Back::Commit).or_else(|| self.compare.clone().map(|(a, b)| Back::Compare(a, b)));
+        DiffSpec { path: self.path.clone(), old_path: self.old_path.clone(), left: self.left.clone(), right: self.right.clone(), back }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -42,6 +100,9 @@ pub struct PaneState {
     pub items: Vec<ItemState>,
     /// Index into `items` of the one shown.
     pub active: Option<usize>,
+    /// Index of the one only being looked at (the next one takes its place).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -146,7 +207,7 @@ fn config_dir() -> Option<PathBuf> {
 }
 
 /// One file per project, named after its path.
-fn session_path(root: &Path) -> Option<PathBuf> {
+pub(crate) fn session_path(root: &Path) -> Option<PathBuf> {
     let name: String = root
         .to_string_lossy()
         .chars()
@@ -155,18 +216,34 @@ fn session_path(root: &Path) -> Option<PathBuf> {
     config_dir().map(|d| d.join("sessions").join(format!("{}.json", name.trim_matches('_'))))
 }
 
+/// A project's session. When the file can't be read (cut short by a crash, or not understood by
+/// this version), the one that could be the last time.
 pub fn load(root: &Path) -> Option<Session> {
-    let text = std::fs::read_to_string(session_path(root)?).ok()?;
-    serde_json::from_str(&text).ok()
+    let path = session_path(root)?;
+    let read = |p: &Path| serde_json::from_str::<Session>(&std::fs::read_to_string(p).ok()?).ok();
+    let kept = path.with_extension("json.last");
+    if let Some(s) = read(&path) {
+        std::fs::copy(&path, &kept).ok();
+        return Some(s);
+    }
+    read(&kept)
 }
 
 pub fn save(root: &Path, session: &Session) {
     let Some(path) = session_path(root) else { return };
+    if let Ok(text) = serde_json::to_string_pretty(session) {
+        write_whole(&path, &text);
+    }
+}
+
+/// All of a file or nothing: the app may be closed in the middle of it.
+fn write_whole(path: &Path, text: &str) {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
-    if let Ok(text) = serde_json::to_string_pretty(session) {
-        std::fs::write(path, text).ok();
+    let part = path.with_extension(format!("part{}", std::process::id()));
+    if std::fs::write(&part, text).is_err() || std::fs::rename(&part, path).is_err() {
+        std::fs::remove_file(&part).ok();
     }
 }
 
@@ -183,9 +260,8 @@ pub fn load_windows() -> Vec<PathBuf> {
 
 pub fn save_windows(roots: &[PathBuf]) {
     let Some(dir) = config_dir() else { return };
-    std::fs::create_dir_all(&dir).ok();
     if let Ok(text) = serde_json::to_string_pretty(roots) {
-        std::fs::write(dir.join("windows.json"), text).ok();
+        write_whole(&dir.join("windows.json"), &text);
     }
 }
 
@@ -198,8 +274,8 @@ mod tests {
         let s = Session {
             layout: LayoutState::Split { vertical: true, ratio: 0.4, a: Box::new(LayoutState::Pane(0)), b: Box::new(LayoutState::Pane(1)) },
             panes: vec![
-                PaneState { items: vec![ItemState::File { path: "/p/a.ts".into(), row: 3, col: 1 }], active: Some(0) },
-                PaneState { items: vec![ItemState::Terminal { cwd: "/p".into() }], active: Some(0) },
+                PaneState { items: vec![ItemState::File { path: "/p/a.ts".into(), row: 3, col: 1 }], active: Some(0), preview: None },
+                PaneState { items: vec![ItemState::Terminal { cwd: "/p".into() }], active: Some(0), preview: None },
             ],
             focused: 1,
             side: "git".into(),

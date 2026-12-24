@@ -202,7 +202,9 @@ impl Workspace {
     /// What an update would lose in this window: how many files aren't saved, and the terminals
     /// running something.
     fn in_the_way(&self, cx: &App) -> (usize, Vec<String>) {
-        let unsaved = (0..self.tabs.len()).filter(|ix| self.tab_dirty(*ix, cx)).count();
+        // (New files and API requests not saved yet come back as they are, so they aren't.)
+        let kept = |t: &Tab| matches!(&t.kind, TabKind::Api(_)) || matches!(&t.kind, TabKind::Editor(e) if e.read(cx).untitled.is_some());
+        let unsaved = (0..self.tabs.len()).filter(|ix| self.tab_dirty(*ix, cx) && !kept(&self.tabs[*ix])).count();
         let running = self.tabs.iter().filter_map(|t| if let TabKind::Terminal(t) = &t.kind { Some(t.read(cx)) } else { None }).filter(|t| t.busy()).map(|t| t.label()).collect();
         (unsaved, running)
     }
@@ -278,10 +280,13 @@ impl Workspace {
                 }
             };
             this.update(cx, |ws, cx| match done {
-                Ok(app) => {
+                // Every window as it is now is what opens again. (After this: this one is being
+                // changed, and is read too.)
+                Ok(app) => cx.defer(move |cx| {
+                    ws_session::save_every_window(cx);
                     update::reopen_after_quit(&app);
                     cx.quit();
-                }
+                }),
                 Err(e) => {
                     update::set_state(State::Failed(rel.clone(), e));
                     ws.update_open = true;

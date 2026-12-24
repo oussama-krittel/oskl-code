@@ -88,7 +88,7 @@ impl Pin {
             Pin::Data => matches!(kind, TabKind::Db(_)),
             Pin::Api => matches!(kind, TabKind::Api(_)),
             Pin::Notes => matches!(kind, TabKind::Note(_)),
-            Pin::Docker => matches!(kind, TabKind::Container(_)),
+            Pin::Docker => matches!(kind, TabKind::Docker(_)),
             Pin::Terminal => matches!(kind, TabKind::Terminal(_)),
         }
     }

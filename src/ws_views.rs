@@ -66,7 +66,7 @@ impl Workspace {
                 View::Data => matches!(k, TabKind::Db(_)),
                 View::Api => matches!(k, TabKind::Api(_)),
                 View::Notes => matches!(k, TabKind::Note(_)),
-                View::Docker => matches!(k, TabKind::Container(_)),
+                View::Docker => matches!(k, TabKind::Docker(_)),
                 _ => false,
             };
             let had = self.views.tabs[to as usize].filter(|id| here(*id));
@@ -74,6 +74,7 @@ impl Workspace {
             match id.and_then(|id| self.tab_ix(id)) {
                 _ if to == View::History => self.open_git_tab(self.git_root(cx), window, cx),
                 Some(ix) => self.activate(ix, window, cx),
+                None if to == View::Docker => self.open_docker(crate::docker::Open::Board(Default::default()), window, cx),
                 None => {}
             }
         }

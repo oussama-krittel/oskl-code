@@ -724,7 +724,7 @@ pub(crate) fn parse_name_status(out: &str) -> Vec<Change> {
 // ---------------------------------------------------------------- file contents
 
 /// Revision a side of a diff is read from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Rev {
     Commit(String),
     Index,

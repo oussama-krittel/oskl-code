@@ -31,7 +31,23 @@ fn draw_previews_to_pictures() {
             let folder = std::path::PathBuf::from(words.next().unwrap());
             let commands: Vec<String> = words.map(String::from).collect();
             let window = cx.open_window(size(px(number(2, 1200.)), px(number(3, 800.))), |window, cx| cx.new(|cx| crate::workspace::Workspace::new(folder, window, cx))).unwrap();
+            cx.update_window(window.into(), |_, window, _| window.activate_window()).unwrap();
             for step in 0..commands.len() + 12 {
+                // `wait=3`: that many seconds, on the clock of the app too. `shot=file.png`: a
+                // picture of now.
+                if let Some(secs) = commands.get(step).and_then(|c| c.strip_prefix("wait=")).and_then(|s| s.parse::<f32>().ok()) {
+                    for _ in 0..(secs * 10.) as usize {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        cx.advance_clock(std::time::Duration::from_millis(100));
+                        cx.run_until_parked();
+                        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                    }
+                    continue;
+                }
+                if let Some(to) = commands.get(step).and_then(|c| c.strip_prefix("shot=")) {
+                    cx.capture_screenshot(window.into()).unwrap().save(to).unwrap();
+                    continue;
+                }
                 cx.run_until_parked();
                 std::thread::sleep(std::time::Duration::from_millis(60));
                 cx.update_window(window.into(), |view, window, cx| {

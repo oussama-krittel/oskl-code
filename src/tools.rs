@@ -456,7 +456,7 @@ pub fn comment_style(path: Option<&Path>) -> CommentStyle {
         ".eslintignore", ".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile", ".envrc", "codeowners",
         ".htaccess", "requirements.txt", "pipfile", ".flake8", ".pylintrc", ".tool-versions", ".nvmrc", "caddyfile",
     ];
-    if name.starts_with(".env") || name.starts_with("dockerfile") || hash_names.contains(&name.as_str()) {
+    if name.starts_with(".env") || crate::dockerfile::is_file(path) || hash_names.contains(&name.as_str()) {
         return Line("#");
     }
     match ext(path).as_str() {
