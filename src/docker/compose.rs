@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(all[0].services(), ["web", "db"]);
         let e = Engine { name: "colima".into(), host: "unix:///x".into(), current: true, context: Some("colima".into()) };
         let (_, args) = command(&Tool::Plugin("docker".into()), &e, &all[2], Do::Up);
-        let file = dir.join("named/docker-compose.yml").to_string_lossy().into_owned();
+        let file = dir.join("named").join("docker-compose.yml").to_string_lossy().into_owned();
         assert_eq!(args, ["--context", "colima", "compose", "--project-name", "bookshelf", "--file", &file, "--project-directory", &dir.join("named").to_string_lossy(), "up", "--detach"]);
         let gone = Project { name: "old".into(), ..Default::default() };
         let (_, args) = command(&Tool::Alone("docker-compose".into()), &Engine { context: None, ..e }, &gone, Do::Logs);
