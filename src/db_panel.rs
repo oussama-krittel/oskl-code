@@ -155,7 +155,7 @@ impl DbPanel {
         cx.notify();
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         let roots = self.roots.clone();
         let mut conns: Vec<Conn> = db::load().into_iter().filter(|c| c.visible_in(&roots)).collect();
         conns.sort_by_key(|c| (c.project.is_none(), c.group.to_lowercase(), c.title().to_lowercase()));

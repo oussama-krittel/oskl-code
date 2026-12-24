@@ -72,6 +72,8 @@ pub struct TerminalView {
     pub title: String,
     pub cwd: PathBuf,
     pub exited: bool,
+    /// Only shows (a log): what's typed goes nowhere.
+    pub read_only: bool,
     pub font_size: f32,
     /// The shell's process, to ask which folder it is in; and whether it set the title itself.
     pid: u32,
@@ -200,6 +202,22 @@ impl alacritty_terminal::event::OnResize for GfxPty {
 
 /// Starts the user's login shell in `cwd`.
 pub fn start(cwd: &std::path::Path) -> anyhow::Result<Started> {
+    #[cfg(unix)]
+    let shell = None;
+    #[cfg(windows)]
+    let shell = Some({
+        let (program, args) = crate::system::windows::shell();
+        tty::Shell::new(program, args)
+    });
+    begin(cwd, shell, Vec::new(), false)
+}
+
+/// Starts one program instead of a shell; what it printed stays once it ends.
+pub fn start_program(program: &std::path::Path, args: Vec<String>, env: Vec<(String, String)>, cwd: &std::path::Path) -> anyhow::Result<Started> {
+    begin(cwd, Some(tty::Shell::new(program.to_string_lossy().into_owned(), args)), env, true)
+}
+
+fn begin(cwd: &std::path::Path, shell: Option<tty::Shell>, env: Vec<(String, String)>, drain: bool) -> anyhow::Result<Started> {
     ENV.call_once(tty::setup_env);
     let size = Size { cols: 100, rows: 30 };
     let (tx, rx) = unbounded();
@@ -207,18 +225,12 @@ pub fn start(cwd: &std::path::Path) -> anyhow::Result<Started> {
     let config = Config { scrolling_history: 10_000, kitty_keyboard: true, ..Default::default() };
     let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
     let options = tty::Options {
-        #[cfg(unix)]
-        shell: None,
-        #[cfg(windows)]
-        shell: Some({
-            let (program, args) = crate::system::windows::shell();
-            tty::Shell::new(program, args)
-        }),
+        shell,
         #[cfg(windows)]
         escape_args: true,
         working_directory: Some(cwd.to_path_buf()),
-        drain_on_exit: false,
-        env: [("TERM_PROGRAM".to_string(), "oskl".to_string())].into_iter().collect(),
+        drain_on_exit: drain,
+        env: [("TERM_PROGRAM".to_string(), "oskl".to_string())].into_iter().chain(env).collect(),
     };
     let window_size = WindowSize { num_lines: size.rows as u16, num_cols: size.cols as u16, cell_width: 8, cell_height: 16 };
     let pty = tty::new(&options, window_size, 0)?;
@@ -232,7 +244,7 @@ pub fn start(cwd: &std::path::Path) -> anyhow::Result<Started> {
     #[cfg(windows)]
     let answers = Vec::new();
     let reader = term_gfx::Filter::new(answers, gfx.clone());
-    let event_loop = EventLoop::new(term.clone(), listener, GfxPty { pty, reader }, false, false)?;
+    let event_loop = EventLoop::new(term.clone(), listener, GfxPty { pty, reader }, drain, false)?;
     let sender = event_loop.channel();
     let _io = event_loop.spawn();
     Ok(Started { term, sender, events: rx, size, pid, gfx })
@@ -286,6 +298,7 @@ impl TerminalView {
             title,
             cwd,
             exited: false,
+            read_only: false,
             font_size,
             pid,
             named: false,
@@ -313,6 +326,9 @@ impl TerminalView {
     }
 
     fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        if self.read_only {
+            return;
+        }
         let bytes = bytes.into();
         if !bytes.is_empty() {
             let _ = self.sender.send(Msg::Input(bytes));
@@ -1490,7 +1506,7 @@ impl TerminalView {
         let mut rows_runs: Vec<Vec<Run>> = (0..rows).map(|_| Vec::new()).collect();
         let selection = content.selection;
         let cursor = content.cursor;
-        let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR);
+        let show_cursor = !self.read_only && content.mode.contains(TermMode::SHOW_CURSOR);
 
         // The cells first: a symbol looks at the cell after it to know how wide it may be.
         struct CellPaint {

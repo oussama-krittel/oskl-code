@@ -46,8 +46,13 @@ pub fn everywhere() -> PathBuf {
 
 /// A project's notes, by where it is.
 pub fn of_project(root: &Path) -> PathBuf {
+    base().join("projects").join(project_folder(root))
+}
+
+/// The name of that folder.
+pub fn project_folder(root: &Path) -> String {
     let name: String = root.to_string_lossy().chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect();
-    base().join("projects").join(name.trim_matches('_'))
+    name.trim_matches('_').to_string()
 }
 
 /// The folder of notes (a project's, or the ones for everywhere) a note is in.

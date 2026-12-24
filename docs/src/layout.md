@@ -12,12 +12,12 @@ The first time it opens, OSKL Code asks how it should look, in two steps: a them
 
 ## Views
 
-The views are Code (files, search, outline), Git, Pull requests, Data, API and Notes. **Settings › Layout › Views** puts them:
+The views are Code (files, search, outline), Git, Pull requests, Data, API, Notes and Docker. **Settings › Layout › Views** puts them:
 
 - in an **icon bar** on the window's edge, as in VS Code, or
 - as **tabs in the title bar**. The sidebar then goes up to the window's top, with the project's name on it.
 
-⌥⌘1 to ⌥⌘6 go to Code, Review (your changes), History (the Git tab), Data, API and Notes, each back on the tab it showed. ⌘B hides the sidebar, ⌘K ⌘B moves it left or right.
+⌥⌘1 to ⌥⌘7 go to Code, Review (your changes), History (the Git tab), Data, API, Notes and Docker, each back on the tab it showed. ⌘B hides the sidebar, ⌘K ⌘B moves it left or right.
 
 ![The icon bar on the left, the explorer and two files side by side, in the light theme](img/layout-icon-bar.png)
 
@@ -31,7 +31,7 @@ Settings › Layout › Spaces shows them as a strip beside the sidebar, a strip
 
 ## Pinned spaces
 
-Pin Git, Pull requests, Data, API or Notes as a space of its own: the pin beside the sidebar's button, ⌃⌘P, or `:pin git`. A pinned space shows only that view, with no title bar and no way to the other views, until you unpin it.
+Pin Git, Pull requests, Data, API, Notes or Docker as a space of its own: the pin beside the sidebar's button, ⌃⌘P, or `:pin git`. A pinned space shows only that view, with no title bar and no way to the other views, until you unpin it.
 
 Pin a terminal (the pin in its bar, or ⌃⌘P in it) and terminals get the window: ⌘T adds more as tabs, and splits work. What you pin leaves the space it came from.
 

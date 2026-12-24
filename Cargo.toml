@@ -38,6 +38,7 @@ tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 rquickjs = "0.14"
 serde_json_path = "0.7"
 jsonschema = { version = "0.60", default-features = false }
+sha1 = "0.11"
 sha2 = "0.11"
 hmac = "0.13"
 md-5 = "0.11"

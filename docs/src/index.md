@@ -103,5 +103,7 @@ These pages show the macOS keys. On Windows and Linux the app shows its own ever
 | [Databases](databases.html) | PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis, RabbitMQ |
 | [API client](api.html) | HTTP, WebSocket and gRPC requests, Bruno collections |
 | [Notes and diagrams](notes.html) | To-dos, daily pages, simple diagrams, per project or for everywhere |
+| [Docker](docker.html) | Containers, their logs, a terminal inside, whole Compose projects |
 | [Settings and commands](settings.html) | Settings, the command line, updates |
+| [Sync your devices](sync.html) | The same settings and notes on every device, through your own private repository |
 | [Shortcuts](shortcuts.html) | Every shortcut |

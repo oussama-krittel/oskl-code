@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docker · OSKL Code docs</title>
+<meta name="description" content="Your containers beside your code: logs as they&#x27;re written, start, stop, a terminal inside, whole Compose projects.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
+  <span class="version" title="These docs are for this version">1.2.2</span>
+  <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+  <div id="results" hidden></div>
+  <nav class="links"><a href="index.html#install">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+</header>
+<div class="frame">
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html">Notes and diagrams</a></li><li><a href="docker.html" class="here">Docker</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="sync.html">Sync your devices</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<main>
+<h1>Docker</h1>
+<p>⌥⌘7, or the ship in the icon bar. Every container, running or not, under its Compose project. It works with whatever your <code>docker</code> command talks to: Docker Desktop, Colima, OrbStack, Rancher Desktop or Docker Engine. Only the <code>docker</code> command is needed.</p>
+<h2 id="the-list"><a class="anchor" href="#the-list">#</a>The list</h2>
+<p>The dot says how a container is: green runs, grey is stopped, orange is paused or being changed, red has a problem (a failing health check, or it ended with an error). Under its name are its ports and its image.</p>
+<ul>
+<li><strong>Point at a container</strong> for a terminal in it, restart, stop or start. <strong>Right-click</strong> for more: open its port in the browser, pause, copy its name, delete.</li>
+<li><strong>Point at a project</strong> to start, restart or stop all of it.</li>
+<li><strong>Filter</strong> finds by name, project, image or port.</li>
+<li>With the keyboard: ↑ and ↓, Enter opens, ⌘⌫ deletes, R refreshes.</li>
+</ul>
+<p>Deleting asks first. Volumes and images stay.</p>
+<h2 id="a-container"><a class="anchor" href="#a-container">#</a>A container</h2>
+<p>Click one to open it in a tab.</p>
+<ul>
+<li><strong>Logs:</strong> the last 2,000 lines, then each new one as it's written, in colour. ⌘F searches them, ⌘C copies what's selected. When the container is started again, or made again by Compose, its log goes on in the same tab.</li>
+<li><strong>Details:</strong> its command, ports, volumes, networks and variables. Values that look like passwords are hidden until you click them.</li>
+<li>At the top: its state, links to its ports, and the CPU and memory it's using.</li>
+</ul>
+<p>The terminal button opens a shell in the container (<code>bash</code>, or <code>sh</code> when it has no bash).</p>
+<h2 id="which-docker"><a class="anchor" href="#which-docker">#</a>Which Docker</h2>
+<p>When the <code>docker</code> command knows several (contexts), the name at the top of the list chooses one. If the usual one isn't running and another is, that one is used.</p>
+<p>When Docker isn't running, the list offers to start what is installed: Colima, Docker Desktop, OrbStack or Rancher Desktop. It never starts one by itself.</p>
+<p>Docker is asked only while the list or a container's tab is on screen; otherwise nothing runs.</p>
+<footer>Docs for OSKL Code 1.2.2 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/docker.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+</main>
+<aside class="toc"><p>On this page</p><ul><li><a href="#the-list">The list</a></li><li><a href="#a-container">A container</a></li><li><a href="#which-docker">Which Docker</a></li></ul></aside>
+</div>
+<script src="search.js"></script>
+</body>
+</html>

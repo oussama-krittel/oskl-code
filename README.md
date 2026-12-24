@@ -49,6 +49,8 @@ One native process written in Rust, drawn on the GPU with GPUI (the framework be
 - **Databases:** PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis and RabbitMQ.
 - **An API client:** HTTP, WebSocket and gRPC, with collections kept as Bruno files in your project.
 - **Notes:** to-dos, daily pages and simple diagrams together on one page, per project or for everywhere.
+- **Docker:** containers by Compose project, live logs, start and stop, a terminal inside. Docker Desktop, Colima, OrbStack or any other.
+- **Sync:** settings, shortcuts, notes, connections and API collections the same on every device, through a private repository of yours. Passwords never leave the device.
 - **Documents:** Word, PowerPoint, Excel, PDF and pictures open in the app, full screen too.
 - **A real terminal**, in any split.
 

@@ -55,6 +55,11 @@ mod ws_pins;
 // A new version: its label in the status bar, its card, and installing it.
 #[path = "ws_update.rs"]
 mod ws_update;
+// Settings and notes the same on every device: the Sync tab of Settings, and when it runs.
+#[path = "ws_docker.rs"]
+mod ws_docker;
+#[path = "ws_sync.rs"]
+pub mod ws_sync;
 #[path = "ws_views.rs"]
 mod ws_views;
 
@@ -94,7 +99,7 @@ actions!(
         ToSpace1, ToSpace2, ToSpace3, ToSpace4, ToSpace5, ToSpace6, ToSpace7, ToSpace8, ToSpace9,
         LastSpace, NextSpace, PrevSpace, NewSpace, CloseSpace, SpaceOverview, TogglePin, ToggleZen, ExitZen, ShowWelcome, Present, EndPresent, GoToSymbol,
         ToggleFocusMode, ExportHtml, ExportPdf, NewUntitled, ReopenClosedTab,
-        ViewCode, ViewReview, ViewHistory, ViewData, ViewApi, ViewNotes,
+        ViewCode, ViewReview, ViewHistory, ViewData, ViewApi, ViewNotes, ViewDocker,
     ]
 );
 
@@ -120,6 +125,7 @@ pub fn bind_keys() {
         crate::keybindings::kb("alt-cmd-4", ViewData, None),
         crate::keybindings::kb("alt-cmd-5", ViewApi, None),
         crate::keybindings::kb("alt-cmd-6", ViewNotes, None),
+        crate::keybindings::kb("alt-cmd-7", ViewDocker, None),
         crate::keybindings::kb("cmd-1", Buffer1, None),
         crate::keybindings::kb("cmd-2", Buffer2, None),
         crate::keybindings::kb("cmd-3", Buffer3, None),
@@ -281,11 +287,14 @@ enum Side {
     Api,
     /// Notes: the project's and the ones for everywhere.
     Notes,
+    /// Containers, running or not.
+    Docker,
     /// The repository's pull requests (`gh`), reviewed in their own tab.
     Prs,
-    /// Settings, and its Shortcuts tab (the shortcuts list).
+    /// Settings, and its Shortcuts tab (the shortcuts list) and Sync tab.
     Settings,
     Keys,
+    Sync,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -321,6 +330,8 @@ enum TabKind {
     Db(Entity<crate::db_view::DbView>),
     Api(Entity<crate::api_view::ApiView>),
     Note(Entity<crate::notes::page::NotePage>),
+    /// A container's log and details.
+    Container(Entity<crate::docker::view::ContainerView>),
     Git(Entity<crate::git_panel::view::GitView>),
     /// A pull request's review.
     Pr(Entity<crate::git_panel::pr::PrView>),
@@ -505,9 +516,11 @@ fn side_name(s: Side) -> &'static str {
         Side::Databases => "databases",
         Side::Api => "api",
         Side::Notes => "notes",
+        Side::Docker => "docker",
         Side::Prs => "prs",
         Side::Settings => "settings",
         Side::Keys => "keys",
+        Side::Sync => "sync",
     }
 }
 
@@ -519,8 +532,10 @@ fn side_of(name: &str) -> Side {
         "databases" => Side::Databases,
         "api" => Side::Api,
         "notes" => Side::Notes,
+        "docker" => Side::Docker,
         "prs" => Side::Prs,
         "keys" => Side::Keys,
+        "sync" => Side::Sync,
         "settings" => Side::Settings,
         _ => Side::Files,
     }
@@ -624,6 +639,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("sidebar", "Sidebar side: sidebar left | right", true),
     ("autosave", "Auto save: autosave on | off (default on)", true),
     ("update", "Look for a new version of OSKL Code now", false),
+    ("syncnow", "Sync settings and notes with your other devices now", false),
     ("updates", "Look for new versions at launch and daily: updates on | off (default on)", true),
     ("wrap", "Word wrap: wrap on | off (⌥Z)", true),
     ("minimap", "Minimap beside code files: minimap on | off", true),
@@ -653,6 +669,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("today", "Today's page of notes", false),
     ("note", "New note", false),
     ("notes", "Notes: the list", false),
+    ("docker", "Docker: containers and their logs (⌥⌘7)", false),
     ("welcome", "Welcome: pick the theme and the layout, with a preview", false),
     ("fullscreen", "Full screen for this document, sheet, slides, PDF or picture (⌘Enter); Esc leaves", false),
     ("focus", "Focus mode: dims all but the paragraph you write in, its line kept in the middle", false),
@@ -707,6 +724,7 @@ pub struct Workspace {
     db_panel: Entity<crate::db_panel::DbPanel>,
     api_panel: Entity<crate::api_panel::ApiPanel>,
     notes_panel: Entity<crate::notes::panel::NotesPanel>,
+    docker_panel: Entity<crate::docker::panel::DockerPanel>,
     pr_panel: Entity<crate::pr_panel::PrPanel>,
     search: Entity<SearchPanel>,
     usages: Entity<crate::usages_panel::UsagesPanel>,
@@ -767,6 +785,8 @@ pub struct Workspace {
     /// Where the card is: a click there isn't one outside it.
     update_card_at: Rc<Cell<Bounds<Pixels>>>,
     update_task: Option<Task<()>>,
+    /// Connecting to the repository settings are synced through.
+    sync: ws_sync::Connecting,
     tool_task: Option<Task<()>>,
     format_save_task: Option<Task<()>>,
     watch_task: Option<Task<()>>,
@@ -847,6 +867,7 @@ impl Workspace {
         let db_root = repo.read(cx).root.clone();
         let db_panel = cx.new(|cx| crate::db_panel::DbPanel::new(vec![db_root.clone()], cx));
         let notes_panel = cx.new(crate::notes::panel::NotesPanel::new);
+        let docker_panel = cx.new(crate::docker::panel::DockerPanel::new);
         let api_panel = cx.new(|cx| crate::api_panel::ApiPanel::new(if root_is_project(&db_root) { vec![db_root] } else { Vec::new() }, cx));
         let pr_panel = cx.new(crate::pr_panel::PrPanel::new);
         let cmd = cx.new(|cx| Editor::new(EditorMode::SingleLine, cx));
@@ -885,6 +906,7 @@ impl Workspace {
             cx.subscribe_in(&db_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&api_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&notes_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
+            cx.subscribe_in(&docker_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&pr_panel, window, |ws, _, req: &Request, window, cx| ws.handle_request(req, window, cx)),
             cx.subscribe_in(&cmd, window, |ws, _, ev: &EditorEvent, window, cx| ws.on_cmd_event(ev, window, cx)),
         ];
@@ -908,6 +930,7 @@ impl Workspace {
             db_panel,
             api_panel,
             notes_panel,
+            docker_panel,
             pr_panel,
             usages,
             search,
@@ -958,6 +981,7 @@ impl Workspace {
             update_open: false,
             update_card_at: Default::default(),
             update_task: None,
+            sync: ws_sync::Connecting::new(window, cx),
             tool_task: None,
             format_save_task: None,
             watch_task: None,
@@ -1786,6 +1810,9 @@ impl Workspace {
             Request::Db(crate::db_view::DbRequest::Close) => {}
             Request::Api(crate::api_view::ApiRequest::Open(open) | crate::api_view::ApiRequest::Preview(open)) => self.open_api(open.clone(), window, cx),
             Request::Note(ev) => self.note_event(ev.clone(), window, cx),
+            Request::OpenContainer(name) => self.open_container(name.clone(), window, cx),
+            Request::RunInTerminal(line) => self.open_terminal_view(Some(line.clone()), window, cx),
+            Request::Say(t, err) => self.flash(t.clone(), *err, cx),
             Request::Api(crate::api_view::ApiRequest::Changed) => {
                 self.api_panel.update(cx, |p, cx| p.reload(cx));
                 cx.notify();
@@ -2573,6 +2600,7 @@ impl Workspace {
                         TabKind::Terminal(t) => Some(ItemState::Terminal { cwd: t.read(cx).cwd.clone() }),
                         TabKind::Db(v) => v.read(cx).session_state(cx).map(|(open, text)| ItemState::Db { open, text }),
                         TabKind::Note(v) => Some(ItemState::Note { path: v.read(cx).path.clone() }),
+                        TabKind::Container(v) => Some(ItemState::Container { name: v.read(cx).name.clone() }),
                         TabKind::Api(v) => v.read(cx).session_state(cx).map(|(open, draft)| ItemState::Api { open, draft: draft.map(Box::new) }),
                         _ => None,
                     };
@@ -2767,6 +2795,10 @@ impl Workspace {
                         if let (Some(text), Some(TabKind::Db(v))) = (text, self.active.map(|a| &self.tabs[a].kind)) {
                             v.clone().update(cx, |v, cx| v.set_query(text, cx));
                         }
+                        opened.push(self.active.map(|a| self.tabs[a].id));
+                    }
+                    ItemState::Container { name } => {
+                        self.open_container(name.clone(), window, cx);
                         opened.push(self.active.map(|a| self.tabs[a].id));
                     }
                     ItemState::Note { path } if path.is_file() => {
@@ -3273,6 +3305,7 @@ impl Workspace {
             TabKind::Db(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Api(v) => window.focus(&v.read(cx).focus_target(cx), cx),
             TabKind::Note(v) => window.focus(&v.read(cx).focus_target(cx), cx),
+            TabKind::Container(v) => window.focus(&v.read(cx).focus_target(cx), cx),
         }
     }
 
@@ -3997,6 +4030,7 @@ impl Workspace {
             // "db:<type>" names the type's icon for the tab.
             TabKind::Db(v) => (v.read(cx).title().0, v.read(cx).kind().map(|k| format!("db:{}", k.id())).unwrap_or_default(), false),
             TabKind::Note(v) => (v.read(cx).label(), "note:".into(), false),
+            TabKind::Container(v) => (v.read(cx).name.clone(), "docker:".into(), false),
             // "api:<method>" draws the API icon in the method's color.
             TabKind::Api(v) => {
                 let v = v.read(cx);
@@ -4179,6 +4213,7 @@ impl Workspace {
             Side::Databases => window.focus(&self.db_panel.read(cx).focus_target(cx), cx),
             Side::Api => window.focus(&self.api_panel.read(cx).focus_target(cx), cx),
             Side::Notes => window.focus(&self.notes_panel.read(cx).focus_target(cx), cx),
+            Side::Docker => window.focus(&self.docker_panel.read(cx).focus_target(cx), cx),
             Side::Prs => window.focus(&self.pr_panel.read(cx).focus_target(cx), cx),
             Side::Outline => window.focus(&self.focus, cx),
             Side::Usages => window.focus(&self.usages.read(cx).focus.clone(), cx),
@@ -4191,7 +4226,7 @@ impl Workspace {
                 window.focus(&query.read(cx).focus_target(cx), cx);
             }
             Side::Keys => window.focus(&self.keys.read(cx).focus_target(cx), cx),
-            Side::Settings => window.focus(&self.focus, cx),
+            Side::Settings | Side::Sync => window.focus(&self.focus, cx),
         }
         cx.notify();
     }
@@ -4373,7 +4408,7 @@ impl Workspace {
                 d.update(cx, |d, cx| d.set_blame(on, cx));
                 self.blame_default = on;
             }
-            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
+            TabKind::Commit(_) | TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Preview(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Container(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
         }
         self.settings.blame_default = self.blame_default;
         self.settings.save();
@@ -4432,6 +4467,10 @@ impl Workspace {
                         });
                     }
                     edit.map(|e| vec![e.read(cx).left.clone(), e.read(cx).right.clone()]).unwrap_or_default()
+                }
+                TabKind::Container(v) => {
+                    v.update(cx, |v, cx| v.set_font_size(size, cx));
+                    vec![]
                 }
                 TabKind::Terminal(t) => {
                     t.update(cx, |t, cx| {
@@ -4694,7 +4733,8 @@ impl Workspace {
                     .border_b_1()
                     .border_color(theme::border())
                     .child(tab("settings-tab-general", "General", Side::Settings, self, cx))
-                    .child(tab("settings-tab-shortcuts", "Shortcuts", Side::Keys, self, cx)),
+                    .child(tab("settings-tab-shortcuts", "Shortcuts", Side::Keys, self, cx))
+                    .child(tab("settings-tab-sync", "Sync", Side::Sync, self, cx)),
             )
     }
 
@@ -5339,6 +5379,7 @@ impl Workspace {
         });
         let term = self.active.and_then(|ix| match &self.tabs[ix].kind {
             TabKind::Terminal(t) => Some(t.downgrade()),
+            TabKind::Container(v) => v.read(cx).log().map(|t| t.downgrade()),
             _ => None,
         });
         let answer = self.active.and_then(|ix| match &self.tabs[ix].kind {
@@ -5413,6 +5454,7 @@ impl Workspace {
             (TabKind::Diff(d), FindOn::Diff(w)) => d.entity_id() == w.entity_id(),
             (TabKind::Preview(p), FindOn::Page(w)) => p.entity_id() == w.entity_id(),
             (TabKind::Terminal(t), FindOn::Terminal(w)) => t.entity_id() == w.entity_id(),
+            (TabKind::Container(v), FindOn::Terminal(w)) => v.read(cx).log().is_some_and(|t| t.entity_id() == w.entity_id()),
             (TabKind::Editor(e), FindOn::Editor(w)) => e.entity_id() == w.entity_id(),
             (TabKind::Api(v), FindOn::Editor(w)) => v.read(cx).answer_editor().is_some_and(|e| e.entity_id() == w.entity_id()),
             (TabKind::DiffEdit(_), FindOn::Editor(w)) => self.diff_edit_right(active).is_some_and(|e| e.entity_id() == w.entity_id()),
@@ -6111,6 +6153,7 @@ impl Workspace {
                 self.flash(format!("Format on save {}", if on { "on (⌘S and auto save)" } else { "off" }), false, cx);
             }
             "update" => self.check_for_updates(true, cx),
+            "syncnow" => self.sync_by_hand(cx),
             "updates" => {
                 let on = match rest {
                     "on" => true,
@@ -6253,6 +6296,7 @@ impl Workspace {
             "today" => self.open_today(window, cx),
             "note" => self.new_note(window, cx),
             "notes" => self.go_to_view(ws_views::View::Notes, window, cx),
+            "docker" => self.go_to_view(ws_views::View::Docker, window, cx),
             "welcome" => self.show_welcome(window, cx),
             "fullscreen" | "present" => self.toggle_present(window, cx),
             "focus" => self.toggle_focus_mode(&ToggleFocusMode, window, cx),
@@ -6415,7 +6459,7 @@ impl Workspace {
                         c.update(cx, |c, cx| c.work_changed(cx));
                     }
                 }
-                TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
+                TabKind::Terminal(_) | TabKind::Merge(_) | TabKind::Db(_) | TabKind::Api(_) | TabKind::Note(_) | TabKind::Container(_) | TabKind::Git(_) | TabKind::GitPart(_) | TabKind::Pr(_) => {}
             }
         }
         for r in &meta_repos {
@@ -6456,7 +6500,7 @@ impl Workspace {
         };
         let item = |id: &'static str, icon: &'static str, side: Side, tip: &'static str, ws: &Self, cx: &mut Context<Self>| {
             // The Shortcuts tab belongs to Settings.
-            let active = ws.side_visible && (ws.side == side || (side == Side::Settings && ws.side == Side::Keys));
+            let active = ws.side_visible && (ws.side == side || (side == Side::Settings && matches!(ws.side, Side::Keys | Side::Sync)));
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())
@@ -6494,6 +6538,7 @@ impl Workspace {
             .child(item("act-databases", "database", Side::Databases, "Databases", self, cx))
             .child(item("act-api", "api", Side::Api, "API: requests, collections, environments", self, cx))
             .child(item("act-notes", "note", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", self, cx))
+            .child(item("act-docker", "docker", Side::Docker, "Docker: containers and their logs (⌥⌘7)", self, cx))
             .child(div().flex_1())
             .child(tool("tb-open", "folder", "Open Folder here (⌘O)", 16.).on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx))))
             .child(tool("tb-add-folder", "new-folder", "Add Folder to Workspace…", 16.).on_click(cx.listener(|ws, _, w, cx| ws.add_folder_prompt(w, cx))))
@@ -7042,6 +7087,7 @@ impl Workspace {
             Some(TabKind::Db(v)) => v.clone().into_any_element(),
             Some(TabKind::Api(v)) => v.clone().into_any_element(),
             Some(TabKind::Note(v)) => v.clone().into_any_element(),
+            Some(TabKind::Container(v)) => v.clone().into_any_element(),
             Some(TabKind::Git(v)) => v.clone().into_any_element(),
             Some(TabKind::GitPart(v)) => v.clone().into_any_element(),
             Some(TabKind::Pr(v)) => v.clone().into_any_element(),
@@ -7172,6 +7218,8 @@ impl Workspace {
                             .child(div().text_color(if active && focused { theme::frame_focused() } else { theme::fg_muted() }).child(if i < 9 { format!("{}", i + 1) } else { "·".into() }))
                             .child(if term { ui::small_icon("terminal", theme::frame_focused()).size(px(12.)) } else if icon_name == "note:" {
                                 ui::small_icon("note", theme::accent_text()).size(px(12.))
+                            } else if icon_name == "docker:" {
+                                ui::small_icon("docker", theme::accent_text()).size(px(13.))
                             } else if let Some(m) = icon_name.strip_prefix("api:") {
                                 ui::icon("api", if m.is_empty() { theme::accent() } else { theme::c(crate::api::method_color(m)) }).size(px(13.))
                             } else { match icon_name.strip_prefix("db:") {
@@ -8077,6 +8125,7 @@ impl Workspace {
                     ws.set_autosave(on, cx);
                 }))
         }))
+        .children(self.render_sync_item(cx))
         .children(self.render_update_item(cx))
         .child(
             item("status-keys")
@@ -8283,6 +8332,7 @@ impl Workspace {
                 self.api_panel.update(cx, |p, cx| p.set_roots(roots, cx));
                 self.api_panel.clone().into_any_element()
             }
+            Side::Docker => self.docker_panel.clone().into_any_element(),
             Side::Notes => {
                 self.sync_notes(cx);
                 self.notes_panel.clone().into_any_element()
@@ -8308,6 +8358,7 @@ impl Workspace {
                 });
                 self.pr_panel.clone().into_any_element()
             }
+            Side::Sync => self.render_sync(cx).into_any_element(),
             Side::Keys => div().flex().flex_col().size_full().child(self.render_settings_tabs(cx)).child(div().flex_1().min_h_0().child(self.keys.clone())).into_any_element(),
             Side::Settings => self.render_settings(cx).into_any_element(),
         };
@@ -8587,6 +8638,7 @@ impl Workspace {
             .on_action(cx.listener(|ws, _: &ViewData, w, cx| ws.go_to_view(ws_views::View::Data, w, cx)))
             .on_action(cx.listener(|ws, _: &ViewApi, w, cx| ws.go_to_view(ws_views::View::Api, w, cx)))
             .on_action(cx.listener(|ws, _: &ViewNotes, w, cx| ws.go_to_view(ws_views::View::Notes, w, cx)))
+            .on_action(cx.listener(|ws, _: &ViewDocker, w, cx| ws.go_to_view(ws_views::View::Docker, w, cx)))
             .on_action(cx.listener(Self::open_in_default_app))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(|ws, _: &NewUntitled, window, cx| ws.new_untitled(None, window, cx)))

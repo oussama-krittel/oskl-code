@@ -378,7 +378,7 @@ impl Workspace {
     fn render_top_bar(&self, window: &Window, name: String, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let changes: usize = self.repos.iter().map(|r| r.read(cx).status.change_count()).sum();
         let tab = |id: &'static str, label: &'static str, side: Side, tip: &'static str, count: usize, ws: &Self, cx: &mut Context<Self>| {
-            let on = ws.side_visible && (ws.side == side || (side == Side::Files && matches!(ws.side, Side::Search | Side::Outline | Side::Usages)) || (side == Side::Settings && ws.side == Side::Keys));
+            let on = ws.side_visible && (ws.side == side || (side == Side::Files && matches!(ws.side, Side::Search | Side::Outline | Side::Usages)) || (side == Side::Settings && matches!(ws.side, Side::Keys | Side::Sync)));
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())
@@ -444,6 +444,7 @@ impl Workspace {
             .child(tab("nav-data", "Data", Side::Databases, "Databases", 0, self, cx))
             .child(tab("nav-api", "API", Side::Api, "API: requests, collections, environments", 0, self, cx))
             .child(tab("nav-notes", "Notes", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", 0, self, cx))
+            .child(tab("nav-docker", "Docker", Side::Docker, "Docker: containers and their logs (⌥⌘7)", 0, self, cx))
             // The project's name in the middle of the bar (beside the sidebar: on top of it); it
             // opens the project switcher.
             .when(docked, |d| d.child(div().flex_1()))
@@ -508,7 +509,7 @@ impl Workspace {
             .child(button("tb-open-new", "plus", "Open another project in a new window (⌘⇧N) · ⌘` switches", false).on_click(cx.listener(|ws, _, w, cx| ws.pick_folder(true, w, cx))))
             .when(!compact, |d| d.child(button("title-split", "split", "Split right (⌘\\)", false).on_click(cx.listener(|ws, _, w, cx| ws.split(true, w, cx)))))
             .child(button("title-panel", "panel", "Show or hide the output panel (⌘J)", self.output_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_output(&ToggleOutput, w, cx))))
-            .child(button("act-settings", "settings", "Settings: theme, zoom, layout, shortcuts (⌘,)", self.side_visible && matches!(self.side, Side::Settings | Side::Keys)).on_click(cx.listener(|ws, _, w, cx| ws.select_side(Side::Settings, w, cx))))
+            .child(button("act-settings", "settings", "Settings: theme, zoom, layout, shortcuts (⌘,)", self.side_visible && matches!(self.side, Side::Settings | Side::Keys | Side::Sync)).on_click(cx.listener(|ws, _, w, cx| ws.select_side(Side::Settings, w, cx))))
             .into_any_element()
     }
 

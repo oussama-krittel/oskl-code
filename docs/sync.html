@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sync your devices · OSKL Code docs</title>
+<meta name="description" content="The same settings, shortcuts, notes, connections and API collections on every device, through a private repository of yours.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><img src="img/icon.png" alt="">OSKL Code <span>docs</span></a>
+  <span class="version" title="These docs are for this version">1.2.2</span>
+  <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+  <div id="results" hidden></div>
+  <nav class="links"><a href="index.html#install">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
+</header>
+<div class="frame">
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html">Notes and diagrams</a></li><li><a href="docker.html">Docker</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="sync.html" class="here">Sync your devices</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<main>
+<h1>Sync your devices</h1>
+<p><strong>Settings › Sync.</strong> Your settings, shortcuts, notes, database connections and API collections are the same on every device, macOS, Windows or Linux. They're kept in a private Git repository of your own: no account with us, nothing in between.</p>
+<h2 id="connect"><a class="anchor" href="#connect">#</a>Connect</h2>
+<p><strong>With GitHub:</strong> click <strong>Connect to GitHub</strong>. It uses the <a href="https://cli.github.com">GitHub CLI</a>'s sign-in, as pull requests do; if you aren't signed in, it offers to. The first device creates <code>oskl-sync</code>, a private repository in your account, after asking you. On the next devices the same button finds it, and everything in it comes by itself.</p>
+<p><strong>With any other Git server:</strong> make an empty private repository and give its address under <strong>Another Git repository</strong>. Git's own sign-in is used: its saved password or your SSH key.</p>
+<p>A repository everybody can read is refused.</p>
+<p>When a device connects and the repository already has settings, they replace the device's own. The old ones are kept in <code>~/.config/oskl/sync/replaced</code>. Its notes, connections and collections are added to the others.</p>
+<h2 id="when-it-syncs"><a class="anchor" href="#when-it-syncs">#</a>When it syncs</h2>
+<ul>
+<li><strong>Auto sync</strong> on: a little after the app opens, then every 5, 15 or 30 minutes, every hour or once a day.</li>
+<li><strong>Sync Now</strong> (or <code>:syncnow</code>) syncs right away, with auto sync on or off.</li>
+<li>Offline, or signed out: you go on working, and what you changed goes at the next sync that gets through.</li>
+</ul>
+<h2 id="what-is-synced"><a class="anchor" href="#what-is-synced">#</a>What is synced</h2>
+<table><thead><tr><th></th><th></th></tr></thead><tbody>
+<tr><td>Theme and layout, zoom, editor</td><td>Everything in Settings</td></tr>
+<tr><td>Shortcuts</td><td>The ones you changed</td></tr>
+<tr><td>Database connections</td><td>Without their passwords</td></tr>
+<tr><td>API</td><td>The collections and environments kept in the app, without secret values. (Those in your project's folder are in its own repository)</td></tr>
+<tr><td>Notes</td><td>The ones for everywhere and your projects', with pictures and diagrams</td></tr>
+<tr><td>Saved replies</td><td>For pull requests</td></tr>
+</tbody></table>
+<p>Untick any of them under <strong>Synced on this device</strong> to keep that device's own: zoom, for example, when one screen is bigger. A project can be left out too. Open files, windows and recent folders always stay on their device.</p>
+<h3 id="projects"><a class="anchor" href="#projects">#</a>Projects</h3>
+<p>A project's notes, connections and environments are matched by its repository's address, so its folder can be anywhere. When a device doesn't have the project yet, its things wait until you open it. A project without a repository asks you once which folder it is.</p>
+<h2 id="passwords"><a class="anchor" href="#passwords">#</a>Passwords</h2>
+<p>Passwords and secret variables stay in each device's own password store (the Keychain on macOS) and are never sent. If something that looks like a password or a key is typed into a note, a request or an ordinary variable, that one thing isn't sent, and Settings › Sync asks you about it.</p>
+<h2 id="changed-on-two-devices"><a class="anchor" href="#changed-on-two-devices">#</a>Changed on two devices</h2>
+<ul>
+<li>In different places: both changes are kept, also within one note.</li>
+<li>In the same place: each device keeps its own, and the status bar shows <strong>Sync: 1 to answer</strong>. You choose which one stays; with a note you can keep both.</li>
+<li>Deleted on one and changed on the other: it stays.</li>
+<li>Many things gone at once, as when a folder is lost: it asks before deleting them on your other devices.</li>
+</ul>
+<p>Older versions of everything are in the repository's history.</p>
+<h2 id="stop"><a class="anchor" href="#stop">#</a>Stop</h2>
+<p><strong>Disconnect…</strong> at the bottom. Everything stays on the device and in the repository, and your other devices go on syncing. To remove it for good, delete the repository on GitHub.</p>
+<footer>Docs for OSKL Code 1.2.2 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/sync.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
+</main>
+<aside class="toc"><p>On this page</p><ul><li><a href="#connect">Connect</a></li><li><a href="#when-it-syncs">When it syncs</a></li><li><a href="#what-is-synced">What is synced</a></li><li><a href="#passwords">Passwords</a></li><li><a href="#changed-on-two-devices">Changed on two devices</a></li><li><a href="#stop">Stop</a></li></ul></aside>
+</div>
+<script src="search.js"></script>
+</body>
+</html>

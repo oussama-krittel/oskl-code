@@ -55,4 +55,6 @@ Everything has a button in the bar above the page, or type:
 
 Notes are ordinary Markdown files in `~/.config/oskl/notes`, saved as you type. A project's notes are kept there too, outside the project's folder, so they never end up in a commit. If another program changes a note while you're writing in it, both versions are kept.
 
+They can be the same on all your devices: see [Sync your devices](sync.html).
+
 [Pin](layout.html#pinned-spaces) Notes to give them a space of their own.

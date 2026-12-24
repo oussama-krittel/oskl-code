@@ -1,4 +1,4 @@
-//! ⌥⌘1–6: Code, Review (the changes), History (the Git tab), Data, API and Notes, each coming back to the
+//! ⌥⌘1–7: Code, Review (the changes), History (the Git tab), Data, API, Notes and Docker, each coming back to the
 //! tab it had in front. Also the link to what's in front on GitHub. A child of `workspace`.
 
 use super::*;
@@ -11,12 +11,13 @@ pub(super) enum View {
     Data,
     Api,
     Notes,
+    Docker,
 }
 
 /// The view gone to last, and the tab (by id) each one had in front when it was left.
 #[derive(Default)]
 pub(super) struct Views {
-    tabs: [Option<usize>; 6],
+    tabs: [Option<usize>; 7],
 }
 
 impl Workspace {
@@ -30,7 +31,8 @@ impl Workspace {
             Side::Databases => Some(View::Data),
             Side::Api => Some(View::Api),
             Side::Notes => Some(View::Notes),
-            Side::Prs | Side::Settings | Side::Keys => None,
+            Side::Docker => Some(View::Docker),
+            Side::Prs | Side::Settings | Side::Keys | Side::Sync => None,
         }
     }
 
@@ -41,6 +43,7 @@ impl Workspace {
             View::Data => Side::Databases,
             View::Api => Side::Api,
             View::Notes => Side::Notes,
+            View::Docker => Side::Docker,
         };
         // A pinned space stays on its view (and says so).
         if self.pin().is_some() {
@@ -63,6 +66,7 @@ impl Workspace {
                 View::Data => matches!(k, TabKind::Db(_)),
                 View::Api => matches!(k, TabKind::Api(_)),
                 View::Notes => matches!(k, TabKind::Note(_)),
+                View::Docker => matches!(k, TabKind::Container(_)),
                 _ => false,
             };
             let had = self.views.tabs[to as usize].filter(|id| here(*id));

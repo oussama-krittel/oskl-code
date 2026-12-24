@@ -10,6 +10,8 @@ summary: Settings, the command line, and updates.
 
 They're kept in `~/.config/oskl/settings` (in your user folder, on Windows too) as plain `key = value` lines: `sidebar`, `nav`, `spaces`, `theme`, `ui_zoom`, `font_size`, `autosave`, `formatonsave`, `blame`, `wrap`, `minimap`, `stickyscroll`, `mdopen`, `updates`. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.
 
+To have the same settings on all your devices, see [Sync your devices](sync.html).
+
 ## Shortcuts
 
 **Settings › Shortcuts** (⌘K ⌘S) lists every shortcut, searchable. Click one to change it; pause after ⌘K to see what can follow. The [shortcuts page](shortcuts.html) has the full list.
@@ -41,8 +43,10 @@ After an import, **Undo import** puts the shortcuts from before it back.
 | `open <dir>`, `window <dir>`, `recent`, `add-folder <dir>` | Projects and workspaces |
 | `theme`, `zen`, `pin`, `sticky`, `autosave`, `formatonsave`, `updates` | Settings |
 | `today`, `note`, `notes` | Today's page, a new note, the list of notes |
+| `docker` | [Docker](docker.html): containers and their logs |
 | `present` | The document, slides or picture in front on the whole screen |
 | `welcome` | Pick a theme and a layout, shown live |
+| `syncnow` | [Sync](sync.html) with your other devices now |
 | `update` | Look for a new version now |
 | `keys` | The shortcuts |
 

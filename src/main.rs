@@ -18,6 +18,7 @@ mod db_panel;
 mod db_view;
 mod definition;
 mod dialog;
+mod docker;
 mod diagnostics;
 mod diff_edit;
 mod diff_view;
@@ -78,6 +79,7 @@ mod sel;
 mod session;
 mod signature;
 mod symbols;
+mod sync;
 mod system;
 mod watch;
 mod settings;
@@ -281,6 +283,7 @@ fn main() {
         });
         cx.set_menus(vec![Menu { name: "OSKL Code".into(), items: vec![MenuItem::action("Check for Updates…", update::CheckForUpdates), MenuItem::action("Show Welcome", workspace::ShowWelcome), MenuItem::separator(), MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp), MenuItem::separator(), MenuItem::action("Quit OSKL Code", QuitApp)], disabled: false }]);
         update::watch(cx);
+        workspace::ws_sync::watch(cx);
         cx.set_dock_menu(vec![MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp)]);
         // Remember which project windows were open, to reopen them next launch.
         cx.on_app_quit(|cx| {

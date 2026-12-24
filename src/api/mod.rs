@@ -597,7 +597,7 @@ pub fn base(project: Option<&Path>) -> Option<PathBuf> {
 
 /// A project's folder in the store: its name (to find it by eye) and a short id from its full
 /// path (two projects with one name don't mix).
-fn project_dir(global: &Path, project: &Path) -> PathBuf {
+pub(crate) fn project_dir(global: &Path, project: &Path) -> PathBuf {
     let full = crate::system::canonical(&project).unwrap_or_else(|_| project.to_path_buf());
     let key = full.to_string_lossy();
     // FNV-1a: stable across runs and versions.

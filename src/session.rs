@@ -20,6 +20,8 @@ pub enum ItemState {
     /// An API tab, with what's typed in it and not saved.
     Api { open: crate::api_view::ApiOpen, draft: Option<Box<crate::api::Request>> },
     Note { path: PathBuf },
+    /// A container's log, by the container's name.
+    Container { name: String },
     /// A new file never saved (⌘N): its number and text, kept until it's saved or closed.
     Untitled {
         n: usize,

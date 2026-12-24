@@ -17,12 +17,13 @@
   <nav class="links"><a href="index.html#install">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
 </header>
 <div class="frame">
-<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html">Notes and diagrams</a></li><li><a href="settings.html" class="here">Settings and commands</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html">Notes and diagrams</a></li><li><a href="docker.html">Docker</a></li><li><a href="settings.html" class="here">Settings and commands</a></li><li><a href="sync.html">Sync your devices</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
 <main>
 <h1>Settings and commands</h1>
 <h2 id="settings"><a class="anchor" href="#settings">#</a>Settings</h2>
 <p>⌘, opens Settings in the sidebar: theme, zoom, layout, sidebar side, editor, Markdown, updates and shortcuts. Many settings are also in the status bar (Format, Wrap, Minimap, Auto Save) and on the command line.</p>
 <p>They're kept in <code>~/.config/oskl/settings</code> (in your user folder, on Windows too) as plain <code>key = value</code> lines: <code>sidebar</code>, <code>nav</code>, <code>spaces</code>, <code>theme</code>, <code>ui_zoom</code>, <code>font_size</code>, <code>autosave</code>, <code>formatonsave</code>, <code>blame</code>, <code>wrap</code>, <code>minimap</code>, <code>stickyscroll</code>, <code>mdopen</code>, <code>updates</code>. Each project's layout (splits, open files, terminals, database and API tabs, added folders, spaces, the repositories picked) is saved and comes back when you open it.</p>
+<p>To have the same settings on all your devices, see <a href="sync.html">Sync your devices</a>.</p>
 <h2 id="shortcuts"><a class="anchor" href="#shortcuts">#</a>Shortcuts</h2>
 <p><strong>Settings › Shortcuts</strong> (⌘K ⌘S) lists every shortcut, searchable. Click one to change it; pause after ⌘K to see what can follow. The <a href="shortcuts.html">shortcuts page</a> has the full list.</p>
 <h3 id="shortcuts-as-a-file"><a class="anchor" href="#shortcuts-as-a-file">#</a>Shortcuts as a file</h3>
@@ -42,8 +43,10 @@
 <tr><td><code>open &lt;dir&gt;</code>, <code>window &lt;dir&gt;</code>, <code>recent</code>, <code>add-folder &lt;dir&gt;</code></td><td>Projects and workspaces</td></tr>
 <tr><td><code>theme</code>, <code>zen</code>, <code>pin</code>, <code>sticky</code>, <code>autosave</code>, <code>formatonsave</code>, <code>updates</code></td><td>Settings</td></tr>
 <tr><td><code>today</code>, <code>note</code>, <code>notes</code></td><td>Today's page, a new note, the list of notes</td></tr>
+<tr><td><code>docker</code></td><td><a href="docker.html">Docker</a>: containers and their logs</td></tr>
 <tr><td><code>present</code></td><td>The document, slides or picture in front on the whole screen</td></tr>
 <tr><td><code>welcome</code></td><td>Pick a theme and a layout, shown live</td></tr>
+<tr><td><code>syncnow</code></td><td><a href="sync.html">Sync</a> with your other devices now</td></tr>
 <tr><td><code>update</code></td><td>Look for a new version now</td></tr>
 <tr><td><code>keys</code></td><td>The shortcuts</td></tr>
 </tbody></table>

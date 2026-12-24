@@ -58,6 +58,8 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "chevron-down" => r#"<path d="M4 6l4 4 4-4"/>"#,
         "chevron-left" => r#"<path d="M10 4L6 8l4 4"/>"#,
         "pin" => r#"<path d="M6 2.5h4M6.8 2.5v4L4.5 9h7L9.2 6.5v-4M8 9v4.5"/>"#,
+        // A container: boxes on a deck.
+        "docker" => r#"<path d="M1.6 8.6h12.8c0 3-2.3 4.9-6.2 4.9-3.7 0-6.6-1.6-6.6-4.9z"/><path d="M3.4 8.4V6.2h2.3v2.2M5.7 8.4V6.2H8v2.2M8 8.4V6.2h2.3v2.2M5.7 6V3.8H8V6M8 6V3.8h2.3V6"/>"#,
         "note" => r#"<path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3M5.5 8h5M5.5 10.5h3.5"/>"#,
         "calendar" => r#"<rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M2 6.5h12M5 1.5V4M11 1.5V4"/>"#,
         "bookmark" => r#"<path d="M4 2h8v12l-4-3-4 3z"/>"#,

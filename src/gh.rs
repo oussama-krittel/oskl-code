@@ -9,7 +9,7 @@ use std::process::Stdio;
 
 /// The installed `gh`: on the login shell's PATH, else where Homebrew and the installer put it
 /// (from the Dock the app's own PATH has neither).
-fn gh_bin() -> std::path::PathBuf {
+pub(crate) fn gh_bin() -> std::path::PathBuf {
     if let Some(bin) = std::env::var_os("OSKL_GH") {
         return bin.into();
     }
@@ -53,6 +53,52 @@ fn gh(root: &Path, args: &[&str]) -> Result<String> {
         }
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The repository settings are synced through, by its name in the person's own account.
+pub const SYNC_REPO: &str = "oskl-sync";
+
+/// Why GitHub can't be used on this device yet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotReady {
+    /// The CLI isn't installed.
+    NoCli,
+    SignedOut,
+    /// Offline, or what GitHub said.
+    Other(String),
+}
+
+fn sync_gh(args: &[&str]) -> std::result::Result<String, NotReady> {
+    gh(&std::env::temp_dir(), args).map_err(|e| {
+        if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return NotReady::NoCli;
+        }
+        let e = e.to_string();
+        let low = e.to_lowercase();
+        if low.contains("gh auth login") || low.contains("401") || low.contains("bad credentials") {
+            NotReady::SignedOut
+        } else if low.contains("error connecting") || low.contains("could not resolve host") || low.contains("no such host") || low.contains("dial tcp") {
+            NotReady::Other("GitHub can't be reached. Check the connection and try again.".into())
+        } else {
+            NotReady::Other(e)
+        }
+    })
+}
+
+/// Whose account it is, and whether the repository is there already (and private).
+pub fn sync_repo() -> std::result::Result<(String, Option<bool>), NotReady> {
+    let login = sync_gh(&["api", "user", "--jq", ".login"])?.trim().to_string();
+    let found = match sync_gh(&["api", &format!("repos/{login}/{SYNC_REPO}"), "--jq", ".private"]) {
+        Ok(private) => Some(private.trim() == "true"),
+        Err(NotReady::Other(e)) if e.contains("404") || e.contains("Not Found") => None,
+        Err(e) => return Err(e),
+    };
+    Ok((login, found))
+}
+
+/// Makes it, private.
+pub fn make_sync_repo(login: &str) -> std::result::Result<(), NotReady> {
+    sync_gh(&["repo", "create", &format!("{login}/{SYNC_REPO}"), "--private", "--description", "OSKL Code settings and notes, the same on every device"]).map(|_| ())
 }
 
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]

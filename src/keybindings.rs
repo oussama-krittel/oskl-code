@@ -295,6 +295,7 @@ fn describe(name: &str, ctx: Option<&str>) -> String {
         "ToggleFindRegex" => "Toggle regex",
         "FindNext" | "FindPrev" if ctx.is_none() => if short == "FindNext" { "Next match" } else { "Previous match" },
         "ViewNotes" => "Notes",
+        "ViewDocker" => "Docker",
         "Strike" => "Struck through",
         "MdBold" => "Bold",
         "MdItalic" => "Italic",

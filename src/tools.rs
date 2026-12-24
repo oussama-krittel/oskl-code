@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 static SHELL_PATH: OnceLock<Option<String>> = OnceLock::new();
+/// Which Docker the shell is set to, read with its PATH.
+static DOCKER_HOST: OnceLock<String> = OnceLock::new();
 
 /// Apps launched from Finder get a minimal PATH. Ask the user's login shell
 /// for the real one once, like VS Code does.
@@ -25,7 +27,7 @@ fn shell_path() -> Option<&'static String> {
             let shell = std::env::var("SHELL").unwrap_or_else(|_| crate::system::SHELL.into());
             // Markers around PATH so shell startup chatter can't corrupt it.
             let out = Command::new(shell)
-                .args(["-lic", "printf '__OSKL_PATH__%s__OSKL_END__' \"$PATH\""])
+                .args(["-lic", "printf '__OSKL_PATH__%s__OSKL_END__%s__OSKL_DOCKER__' \"$PATH\" \"$DOCKER_HOST\""])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
                 .output()
@@ -34,9 +36,18 @@ fn shell_path() -> Option<&'static String> {
             let start = text.find("__OSKL_PATH__")? + "__OSKL_PATH__".len();
             let end = text[start..].find("__OSKL_END__")? + start;
             let path = text[start..end].trim().to_string();
+            if let Some((host, _)) = text[end + "__OSKL_END__".len()..].split_once("__OSKL_DOCKER__").filter(|(h, _)| !h.trim().is_empty()) {
+                DOCKER_HOST.set(host.trim().to_string()).ok();
+            }
             (!path.is_empty()).then_some(path)
         })
         .as_ref()
+}
+
+/// The Docker the shell is set to (`DOCKER_HOST`), when the app itself doesn't have it.
+pub(crate) fn shell_docker_host() -> Option<String> {
+    shell_path();
+    if std::env::var_os("DOCKER_HOST").is_some() { None } else { DOCKER_HOST.get().cloned() }
 }
 
 /// The login-shell PATH if it has been resolved already (never waits).

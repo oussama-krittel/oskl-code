@@ -15,11 +15,12 @@ pub(super) enum Pin {
     Data,
     Api,
     Notes,
+    Docker,
     Terminal,
 }
 
 impl Pin {
-    const ALL: [Pin; 6] = [Pin::Git, Pin::Prs, Pin::Data, Pin::Api, Pin::Notes, Pin::Terminal];
+    const ALL: [Pin; 7] = [Pin::Git, Pin::Prs, Pin::Data, Pin::Api, Pin::Notes, Pin::Docker, Pin::Terminal];
 
     pub(super) fn id(self) -> &'static str {
         match self {
@@ -28,6 +29,7 @@ impl Pin {
             Pin::Data => "data",
             Pin::Api => "api",
             Pin::Notes => "notes",
+            Pin::Docker => "docker",
             Pin::Terminal => "terminal",
         }
     }
@@ -43,6 +45,7 @@ impl Pin {
             Pin::Data => "Data",
             Pin::Api => "API",
             Pin::Notes => "Notes",
+            Pin::Docker => "Docker",
             Pin::Terminal => "Terminal",
         }
     }
@@ -55,7 +58,8 @@ impl Pin {
             Side::Databases => Some(Pin::Data),
             Side::Api => Some(Pin::Api),
             Side::Notes => Some(Pin::Notes),
-            Side::Files | Side::Search | Side::Outline | Side::Usages | Side::Keys | Side::Settings => None,
+            Side::Docker => Some(Pin::Docker),
+            Side::Files | Side::Search | Side::Outline | Side::Usages | Side::Keys | Side::Sync | Side::Settings => None,
         }
     }
 
@@ -67,6 +71,7 @@ impl Pin {
             Pin::Data => Side::Databases,
             Pin::Api => Side::Api,
             Pin::Notes => Side::Notes,
+            Pin::Docker => Side::Docker,
         }
     }
 
@@ -83,6 +88,7 @@ impl Pin {
             Pin::Data => matches!(kind, TabKind::Db(_)),
             Pin::Api => matches!(kind, TabKind::Api(_)),
             Pin::Notes => matches!(kind, TabKind::Note(_)),
+            Pin::Docker => matches!(kind, TabKind::Container(_)),
             Pin::Terminal => matches!(kind, TabKind::Terminal(_)),
         }
     }
@@ -276,6 +282,7 @@ impl Workspace {
             Some(Pin::Data) => "Pick a table or a connection to open it here.",
             Some(Pin::Api) => "Pick a request to open it here.",
             Some(Pin::Notes) => "Pick a note to open it here, or start with Today.",
+            Some(Pin::Docker) => "Pick a container to see its log here.",
             Some(Pin::Terminal) | None => "⌘T opens a terminal here.",
         };
         div().id("pin-empty").debug_selector(|| "pin-empty".into()).size_full().flex().child(ui::empty_state("pin", "Nothing open", what)).into_any_element()

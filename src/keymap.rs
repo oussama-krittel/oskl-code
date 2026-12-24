@@ -285,6 +285,12 @@ pub struct KeysPanel {
 }
 
 impl KeysPanel {
+    /// The shortcuts changed elsewhere (another device).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.cfg = kb::Config::load();
+        cx.notify();
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
             let mut ed = Editor::new(EditorMode::SingleLine, cx);

@@ -122,6 +122,12 @@ pub enum Request {
     GoLive(PathBuf),
     /// Take this added folder out of the workspace.
     RemoveFolder(PathBuf),
+    /// A container in a tab of its own (its log), by its name.
+    OpenContainer(String),
+    /// A terminal that runs this.
+    RunInTerminal(String),
+    /// A word in the status bar; an error when true.
+    Say(String, bool),
     /// From the Databases panel and tabs.
     Db(crate::db_view::DbRequest),
     /// From the API panel and tabs.
