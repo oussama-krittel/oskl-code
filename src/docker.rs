@@ -814,6 +814,7 @@ pub fn log_program(e: &Engine, id: &str, lines: usize) -> Option<(PathBuf, Vec<S
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const LIST: &str = r#"[
         {"Id":"aa11","Names":["/shop-web-1"],"Image":"shop-web","ImageID":"sha256:1111","State":"running","Status":"Up 3 hours (healthy)",
          "Ports":[{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},{"IP":"::","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},{"PrivatePort":9000,"Type":"tcp"}],

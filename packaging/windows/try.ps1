@@ -28,9 +28,13 @@ Remove-Item -ErrorAction SilentlyContinue "$Here\desk.txt"
 @"
 `$env:HOME = "$Here\home"; `$env:Path = "$env:Path"
 Set-Location "$Here"
-`$app = Start-Process "$Here\run\oskl-code.exe" -ArgumentList '"$Here\packaging"' -PassThru
+# (Built on another computer, it reads its shaders at that one's path: on a drive of its own here.)
+`$drive = "TUVWXYZ".ToCharArray() | Where-Object { -not (Test-Path "`${_}:\") } | Select-Object -First 1
+subst "`${drive}:" "$Here\run\drive"
+`$app = Start-Process "$Here\run\oskl-code.exe" -ArgumentList '"$Here\packaging"' -WorkingDirectory "`${drive}:\" -RedirectStandardError "$Here\app.txt" -PassThru
 Start-Sleep 12; `$app.Refresh()
-if (`$app.HasExited) { "app: ended" } else { "app: open, {0:N0} MB" -f (`$app.PrivateMemorySize64 / 1MB); Stop-Process `$app }
+if (`$app.HasExited) { "app: ended"; Get-Content "$Here\app.txt" -TotalCount 8 } else { "app: open, {0:N0} MB" -f (`$app.PrivateMemorySize64 / 1MB); Stop-Process `$app }
+subst "`${drive}:" /d
 `$env:OSKL_DB_LIVE = "1"
 cmd /c "run\tests.exe -q keychain > keychain.txt 2>&1"; if (`$LASTEXITCODE) { "passwords: failed" } else { "passwords: kept and read back" }
 "done"

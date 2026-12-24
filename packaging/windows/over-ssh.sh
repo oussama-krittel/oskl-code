@@ -44,6 +44,11 @@ fi
 send=$OUT/send; rm -rf "$send"; mkdir -p "$send/run"
 git ls-files -co --exclude-standard -z | COPYFILE_DISABLE=1 tar -c --no-xattrs --null -T - 2> /dev/null | tar -x -C "$send"
 cp "$tests" "$send/run/tests.exe"; cp target/$TARGET/debug/oskl.exe "$send/run/oskl-code.exe"
+# A debug build reads the window library's shaders when it starts, from where this computer has them
+# ("/Users/…", with no drive in it): they go along, and try.ps1 makes a drive that has that path.
+shaders=$(cargo metadata --format-version 1 --offline 2> /dev/null | grep -o '"manifest_path":"[^"]*/gpui-pre-windows-[^"]*"' | head -1 | sed 's/^"manifest_path":"//; s|/Cargo.toml"$||')
+[ -d "$shaders/src" ] || { echo "the window library's shaders weren't found: without them the app can't start there"; exit 4; }
+mkdir -p "$send/run/drive$shaders/src"; cp "$shaders"/src/*.hlsl "$send/run/drive$shaders/src/"
 ssh_to 'if not exist oskl-code-tests mkdir oskl-code-tests' || exit 3
 COPYFILE_DISABLE=1 tar -c --no-xattrs -C "$send" . 2> /dev/null | ssh_to 'tar -xf - -C oskl-code-tests' || { echo "✗ the files couldn't be sent"; exit 1; }
 rm -rf "$send"
