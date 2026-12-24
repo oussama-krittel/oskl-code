@@ -21,29 +21,25 @@ You need Rust, and:
 ```bash
 git clone https://github.com/oussama-krittel/oskl-code.git
 cd oskl-code
-cargo run -- .        # debug build, opens this repo in the editor
-cargo test            # unit and UI tests
+./dev                 # builds the app and its tests, runs the tests, installs the app on this machine
 ```
 
-The first build takes a few minutes. While working on the app, `PROFILE=local ./packaging/build-app.sh` builds and installs it much faster: it skips the last optimizations and builds again only what changed. `packaging/linux/build.sh` and `packaging/windows/build.ps1` make the downloads for the other two.
+(On Windows, in Git Bash.) The first build takes several minutes; after that, only what changed is built again. `./dev --no-install` leaves your installed app alone, `./dev test docker` runs only the tests with "docker" in their name, and `cargo run -- .` opens this repo in a debug build.
 
-Every push is tested on Linux and Windows by the Check workflow, which also starts the Linux download on Ubuntu, Debian, Fedora and Arch (`packaging/linux/try.sh`). What a system does its own way is in `src/system.rs` and the files named after a system beside it (`_windows`, `_mac`, `_other`).
+That's all you need, also before a push (then `./dev --all`, for every test): your own machine. The other systems are for releases. Before one, `./dev everywhere` runs the tests and the app on every system your machine can reach: on a Mac also Intel (through Rosetta), Linux in Docker, and a Windows you point it to. (GitHub then starts the release's own Linux download on Ubuntu, Debian, Fedora and Arch: `packaging/linux/try.sh`.) It ends with what passed and what couldn't be tried. No GitHub workflow runs the tests. AI agents follow the same rules, in [AGENTS.md](AGENTS.md).
+
+What a system does its own way is in `src/system.rs` and the files named after a system beside it (`_windows`, `_mac`, `_other`).
 
 ## Pull requests
 
 - Keep each pull request to one change. Small ones get reviewed faster.
-- Run `cargo test` before you push.
+- Run `./dev --all` before you push.
 - Match the style of the code around your change. The project isn't run through `cargo fmt`, so please don't reformat whole files.
 - If you change how something looks, add a screenshot to the pull request.
 - If you change what a feature does, a shortcut, a command or a setting, update its page in the docs (below).
 - Add a test when the change is easy to test. Most modules have a `#[cfg(test)]` section at the bottom you can copy from.
 
 ## Finding your way in the code
-
-```bash
-cargo run -- .        # debug build, opens this repo
-cargo test            # unit and UI tests (the UI tests use real clicks and keystrokes)
-```
 
 | Path | What's there |
 |---|---|
@@ -56,12 +52,12 @@ cargo test            # unit and UI tests (the UI tests use real clicks and keys
 | `src/terminal.rs` | Terminal (alacritty_terminal) |
 | `src/search.rs`, `src/findbar.rs` | Search across files, find in file |
 | `src/complete.rs`, `src/definition.rs` | Suggestions, tag closing, go to definition |
-| `packaging/build-app.sh` | Builds and installs the `.app` |
+| `dev`, `packaging/everywhere.sh` | Build, test and install here; test on every system before a release |
+| `packaging/build-app.sh`, `packaging/linux/`, `packaging/windows/` | The `.app`, and the downloads for Linux and Windows |
 | `packaging/render-icon.sh` | Draws the icon again after a change to `packaging/logo-art.svg` |
-| `.github/workflows/release.yml`, `Casks/oskl-code.rb` | Release builds for macOS, Windows and Linux, and the Homebrew cask |
-| `.github/workflows/libraries.yml` | Builds the libraries on `main` when they change, for releases to reuse |
+| `packaging/release.sh`, `.github/workflows/release.yml`, `Casks/oskl-code.rb` | Releases, and the Homebrew cask |
 
-**Releasing:** set `version` in `Cargo.toml`, rebuild the docs (they show the version), then push a matching tag (`git tag v1.0.0 && git push origin v1.0.0`). The Release workflow builds for macOS (Apple Silicon and Intel, joined into one app), Linux (x64, arm64) and Windows (x64) at the same time and attaches the files and `SHA256SUMS.txt` to a draft release; write the notes (below) and publish it. The download link, Homebrew and the app's own update check always take the latest release. Run the workflow by hand from the Actions tab to build the files without a release.
+**Releasing:** set `version` in `Cargo.toml`, rebuild the docs (they show the version), and commit that titled `OSKL Code X.Y.Z`, with what changed as its description. Then `packaging/release.sh start` tests on every system and, if nothing failed, pushes: that commit makes the Release workflow build Linux (x64, arm64) and Windows (x64), try each download, and put them in a draft release. On a Mac, `packaging/release.sh finish notes.md` builds the Mac app for both kinds of Mac, waits for GitHub's files, checks every one and completes the draft; `packaging/release.sh publish` makes it public. The download links, Homebrew and the app's own update check always take the newest release. Without a Mac at hand, start the workflow from the Actions tab with "mac".
 
 GPUI compiles its Metal shaders when the app starts (the `runtime_shaders` feature), so you don't need to download the Metal toolchain. To precompile them instead, run `xcodebuild -downloadComponent MetalToolchain` and remove that feature in `Cargo.toml`.
 

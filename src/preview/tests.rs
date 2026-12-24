@@ -87,7 +87,7 @@ fn html_tables_and_details_are_drawn() {
 
 #[test]
 fn an_svg_fragment_is_drawn_in_an_svg_of_its_own() {
-    let art = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/packaging/logo-art.svg")).unwrap();
+    let art = std::fs::read_to_string(crate::tools::project().join("packaging/logo-art.svg")).unwrap();
     assert!(!super::has_svg_root(&art), "the logo's art is a fragment");
     let whole = super::wrap_svg_fragment(&art);
     let tree = usvg::Tree::from_data(whole.as_bytes(), &usvg::Options::default()).expect("draws");
@@ -97,7 +97,8 @@ fn an_svg_fragment_is_drawn_in_an_svg_of_its_own() {
 
 #[test]
 fn chat_code_spans_naming_files_become_links() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let project = crate::tools::project();
+    let root = project.as_path();
     assert_eq!(super::split_file_ref("src/a.rs:12:3"), ("src/a.rs", Some(12)));
     assert_eq!(super::split_file_ref("src/a.rs#L4-9"), ("src/a.rs", Some(4)));
     assert_eq!(super::split_file_ref("a.md#part"), ("a.md", None));

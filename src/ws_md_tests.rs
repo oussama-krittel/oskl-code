@@ -102,7 +102,7 @@ fn a_pasted_picture_goes_into_assets_and_the_text(cx: &mut TestAppContext) {
 fn wikilinks_open_the_nearest_page_and_double_brackets_suggest_pages(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |p| {
         std::fs::create_dir_all(p.join("docs/deep")).unwrap();
-        std::process::Command::new("git").args(["init", "-q"]).current_dir(p).output().unwrap();
+        crate::tools::quick("git").args(["init", "-q"]).current_dir(p).output().unwrap();
         std::fs::write(p.join("docs/index.md"), "See [[plan]] and [[nothing-here]].\n").unwrap();
         std::fs::write(p.join("docs/deep/plan.md"), "# Plan\n\n## Next steps\n").unwrap();
         std::fs::write(p.join("plan.md"), "# Far plan\n").unwrap();

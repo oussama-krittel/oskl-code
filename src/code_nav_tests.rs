@@ -10,11 +10,11 @@ use std::time::Duration;
 const LIB: &str = "fn alpha() {\n    1\n}\n\nstruct Beta;\n\nimpl Beta {\n    fn gamma(&self) {\n        2\n    }\n}\n";
 
 fn sh(dir: &Path, cmd: &str) {
-    std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+    crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
 }
 
 fn out(dir: &Path, cmd: &str) -> String {
-    String::from_utf8_lossy(&std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap().stdout).to_string()
+    String::from_utf8_lossy(&crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap().stdout).to_string()
 }
 
 /// `lib.rs` committed, then two separate changes made in the working tree (rows 1 and 8).

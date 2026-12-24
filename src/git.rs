@@ -1478,7 +1478,7 @@ mod tests {
     fn comparing_my_work_counts_commits_edits_and_new_files() {
         let dir = std::env::temp_dir().join(format!("oskl-work-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let sh = |c: &str| assert!(std::process::Command::new("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
+        let sh = |c: &str| assert!(crate::tools::quick("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
         sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false && echo a > a.txt && git add . && git commit -qm base");
         sh("git switch -qc topic && echo b > b.txt && git add . && git commit -qm b && echo aa > a.txt && echo c > c.txt");
         let mut paths: Vec<String> = super::compare(&dir, "main", super::WORK).unwrap().details.files.into_iter().map(|c| c.path).collect();
@@ -1491,7 +1491,7 @@ mod tests {
     fn history_search_by_what_changed_and_the_reflog_lists_a_reset() {
         let dir = std::env::temp_dir().join(format!("oskl-search-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let sh = |c: &str| assert!(std::process::Command::new("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
+        let sh = |c: &str| assert!(crate::tools::quick("sh").arg("-c").arg(c).current_dir(&dir).status().unwrap().success());
         sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false && echo base > a.txt && git add . && git commit -qm base");
         sh("echo 'needle here' > b.txt && git add . && git commit -qm second && echo more >> a.txt && git add . && git commit -qm third");
         let subjects = |q: &str| super::search_log(&dir, q, 50).unwrap().into_iter().map(|c| c.subject).collect::<Vec<_>>();
@@ -1513,7 +1513,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let sh = |cmd: &str| {
-            std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(&base).output().unwrap();
+            crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(&base).output().unwrap();
         };
         sh("git init -q -b main up && cd up && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m one && git branch alpha && git branch zed");
         sh("git clone -q up work && cd work && git switch -qc topic");
@@ -1602,7 +1602,6 @@ mod live {
 
     use crate::git::{OpKind, abort_op, compare, continue_op, run, stage, status};
     use std::path::PathBuf;
-    use std::process::Command;
 
     /// A repo where `main` and `feature` both changed line 1 of a.txt.
     fn conflicting_repo(name: &str) -> PathBuf {
@@ -1610,7 +1609,7 @@ mod live {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sh = |cmd: &str| {
-            let out = Command::new("sh").arg("-c").arg(cmd).current_dir(&dir).env("GIT_EDITOR", "true").output().unwrap();
+            let out = crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(&dir).env("GIT_EDITOR", "true").output().unwrap();
             String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
         };
         sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");

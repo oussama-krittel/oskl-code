@@ -1,0 +1,112 @@
+#!/bin/bash
+# Builds, tests and installs OSKL Code on this machine, and nowhere else (see AGENTS.md).
+#
+#   ./dev                  build the app and its tests at the same time, run the tests, install the app
+#   ./dev --no-install     the same without installing it
+#   ./dev --all            every test, even those the change can't have touched (goes with --no-install)
+#   ./dev test [words…]    only the tests, or only those with these words in their name
+#   ./dev everywhere       before a release: every system that can be tried from here
+#
+# On Windows, run it in Git's own terminal (Git Bash).
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+ROOT=$PWD
+[ -d /opt/homebrew/opt/rustup/bin ] && export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+OUT=target/dev; mkdir -p "$OUT"
+case "$(uname -s)" in Darwin) HERE=mac ;; Linux) HERE=linux ;; *) HERE=windows ;; esac
+START=$SECONDS
+
+# What the compiler kept for builds long gone (another version, other settings): it never cleans
+# them, and they grow to tens of gigabytes. The newest few are the ones it uses.
+for kept in target/debug/incremental target/local/incremental; do
+  ls -td "$kept"/oskl-* 2>/dev/null | tail -n +5 | while IFS= read -r old; do rm -rf "${old:?}"; done
+done
+
+# What a build said, when it matters: its errors and warnings, not its progress.
+said() { grep -E '^(error|warning)|^ +(-->|\|)|^src/|panicked' "$1" | head -"${2:-40}"; }
+
+build_tests() { cargo test --no-run --message-format short > "$OUT/tests-build.txt" 2>&1; }
+build_app() { cargo build --profile local --bin oskl --message-format short > "$OUT/app-build.txt" 2>&1; }
+tests_program() { sed -n 's/.*Executable.*(\(.*\))$/\1/p' "$OUT/tests-build.txt" | tail -1 | tr '\\' '/'; }
+
+# The parts of the app that Git's own views know nothing of. The 53 tests of those views take more
+# time than the other 680 together: a change to these parts alone leaves them out (not --all, and
+# not `./dev everywhere`). Anything else (the window, the editor, the theme, a library) runs them.
+APART='^(docs/|README|CONTRIBUTING|AGENTS|packaging/|src/(docker|sync|notes|api|api_view|db|db_view|db_panel|docx|xlsx|pages|table|preview)/|src/(docker|sync|ws_docker|ws_sync|notes|ws_notes|api_panel|api_view|db_panel|db_view|docx|xlsx|pptx|office|pages|pdf[a-z_]*|charts|table|preview|java|cfamily|emmet|live_server)\.rs$)'
+only_apart() {
+  local changed; changed=$(git diff --name-only HEAD 2>/dev/null; git ls-files -o --exclude-standard 2>/dev/null)
+  [ -n "$changed" ] && ! grep -qvE "$APART" <<< "$changed"
+}
+
+# The tests; or only those with the words given.
+run_tests() {
+  local bin; bin=$(tests_program); local bad=0
+  if [ $# -gt 0 ]; then
+    "$bin" "$@" || bad=1
+    return $bad
+  fi
+  local some=()
+  if [ -z "$ALL" ] && only_apart; then
+    some=(--skip git_tests); echo "(the tests of Git's views are left out: this change is apart from them. ./dev --all runs them)"
+  fi
+  "$bin" -q ${some[@]+"${some[@]}"} > "$OUT/tests.txt" 2>&1 || bad=1
+  grep -E '^test result' "$OUT/tests.txt" | sed -E 's/; [0-9]+ (ignored|measured)//g'
+  [ $bad = 0 ] || sed -n '/^failures:/,$p' "$OUT/tests.txt" | head -120
+  return $bad
+}
+
+install_app() {
+  case $HERE in
+    mac) OSKL_BINARY=target/local/oskl ./packaging/build-app.sh "${DEST:-/Applications}" | tail -1 ;;
+    linux)
+      rm -rf "$OUT/linux" && OSKL_BINARY=target/local/oskl ./packaging/linux/build.sh "$ROOT/$OUT/linux" > /dev/null \
+        && tar -xzf "$OUT"/linux/*.tar.gz -C "$OUT/linux" && "$OUT/linux/oskl-code/install.sh" ;;
+    windows)
+      OSKL_BINARY='target\local\oskl.exe' powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build.ps1 'target\dev\windows' > /dev/null \
+        && rm -rf "$OUT/windows/oskl-code" && unzip -q "$OUT/windows/OSKL-Code-Windows-x64.zip" -d "$OUT/windows" \
+        && cmd.exe //c 'target\dev\windows\oskl-code\install.cmd < NUL' ;;
+  esac
+}
+
+ALL="" INSTALL=1
+while :; do
+  case "${1:-}" in --all) ALL=1 ;; --no-install) INSTALL="" ;; *) break ;; esac
+  shift
+done
+case "${1:-}" in
+  everywhere) shift; exec ./packaging/everywhere.sh "$@" ;;
+  test)
+    shift
+    build_tests || { said "$OUT/tests-build.txt"; exit 1; }
+    said "$OUT/tests-build.txt" 10
+    run_tests "$@"; exit $? ;;
+  "") ;;
+  *) sed -n '2,11p' "$0" | cut -c3-; exit 2 ;;
+esac
+
+# (Rust itself first, when rust-toolchain.toml asks for one that isn't here: two at once would clash.)
+rustc --version > /dev/null || exit 1
+# Two builds of different kinds, side by side: each spends most of its time on one core. When one
+# fails there's nothing to wait for in the other. (One after the other where memory is short: a
+# compiler takes up to 3 GB.)
+memory=$(sysctl -n hw.memsize 2>/dev/null || awk '/^MemTotal/ { print $2 * 1024 }' /proc/meminfo 2>/dev/null || echo 0)
+if [ "${memory:-0}" -lt 12000000000 ]; then build_tests || { said "$OUT/tests-build.txt"; echo "✗ it doesn't build"; exit 1; }; fi
+build_tests & T=$!
+build_app & A=$!
+while kill -0 $A 2>/dev/null && kill -0 $T 2>/dev/null; do sleep 0.2; done
+bad=0
+if ! kill -0 $A 2>/dev/null; then first=$A other=$T; else first=$T other=$A; fi
+wait $first || { bad=1; pkill -P $other 2>/dev/null; }
+wait $other 2>/dev/null || bad=1
+if [ $bad = 1 ]; then
+  said "$OUT/app-build.txt"; said "$OUT/tests-build.txt"; echo "✗ it doesn't build"; exit 1
+fi
+said "$OUT/app-build.txt" 10
+echo "built in $((SECONDS - START)) s"
+run_tests || { echo "✗ tests failed: not installed"; exit 1; }
+if [ -z "$INSTALL" ]; then
+  echo "✓ built and tested in $((SECONDS - START)) s; not installed"
+else
+  install_app || exit 1
+  echo "✓ built, tested and installed in $((SECONDS - START)) s"
+fi

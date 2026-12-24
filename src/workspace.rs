@@ -8938,7 +8938,7 @@ mod ui_tests {
     /// `main` and `feature` both changed line 1 of a.txt, and `git merge feature` stopped on it.
     pub(super) fn merge_in_conflict(dir: &std::path::Path) {
         let sh = |cmd: &str| {
-            std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).env("GIT_EDITOR", "true").output().unwrap();
+            crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).env("GIT_EDITOR", "true").output().unwrap();
         };
         sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
         sh("printf 'base\\nkeep\\n' > a.txt && git add . && git commit -qm base");
@@ -8948,7 +8948,7 @@ mod ui_tests {
     }
 
     pub(super) fn git_out(dir: &std::path::Path, args: &[&str]) -> String {
-        String::from_utf8_lossy(&std::process::Command::new("git").args(args).current_dir(dir).output().unwrap().stdout).trim().to_string()
+        String::from_utf8_lossy(&crate::tools::quick("git").args(args).current_dir(dir).output().unwrap().stdout).trim().to_string()
     }
 
     #[test]
@@ -8969,7 +8969,7 @@ mod ui_tests {
     fn pictures_and_documents_in_commits_open_as_previews(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             // Binary bytes (a NUL early on), as pictures and PDFs have.
@@ -9038,7 +9038,7 @@ mod ui_tests {
     fn long_changes_list_scrolls(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && mkdir -p src/a && for i in $(seq 1 120); do echo $i > src/a/f$i.txt; done");
         });
@@ -9056,7 +9056,7 @@ mod ui_tests {
     fn discard_asks_and_can_keep_untracked_files(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("echo one > notes.md && git add . && git commit -qm base && echo changed > notes.md && echo new > a.txt && echo new > b.txt");
@@ -9143,7 +9143,7 @@ mod ui_tests {
         // A folder of two projects (each its own repository) and a note beside them.
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             for p in ["api", "web"] {
                 sh(&format!("mkdir -p {p}/src {p}/dist {p}/coverage && cd {p} && git init -q && printf 'dist/\\ncoverage/\\n' > .gitignore && echo 'login()' > src/auth.ts && echo 'login()' > dist/auth.js && echo 'login' > coverage/index.html"));
@@ -9431,7 +9431,7 @@ mod ui_tests {
     fn changes_tree_single_click_keeps_the_keyboard_like_the_explorer(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("echo a > a.txt && echo b > b.txt && git add . && git commit -qm one && echo A >> a.txt && echo B >> b.txt");
@@ -9466,7 +9466,7 @@ mod ui_tests {
     fn a_long_commit_message_stays_inside_its_hover_card(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             let long = "word ".repeat(40);
@@ -9496,7 +9496,7 @@ mod ui_tests {
     fn graph_commits_expand_to_their_files_and_open_on_double_click(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("echo a > a.txt && git add . && git commit -qm one && mkdir src && echo b > src/b.rs && echo A >> a.txt && git add . && git commit -qm two -m 'why: the details'");
@@ -9579,7 +9579,7 @@ mod ui_tests {
     fn commit_diffs_blame_both_sides_and_remember_it(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config commit.gpgsign false");
             sh("printf 'keep\\nold\\n' > a.txt && git add . && git -c user.name=Ann -c user.email=ann@x commit -qm one");
@@ -9631,7 +9631,7 @@ mod ui_tests {
     #[gpui::test]
     fn section_headers_fold_from_their_title_and_open_from_anywhere(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
-            std::process::Command::new("sh").arg("-c").arg("git init -q -b main").current_dir(dir).output().unwrap();
+            crate::tools::quick("sh").arg("-c").arg("git init -q -b main").current_dir(dir).output().unwrap();
         });
         ws.update_in(cx, |ws, window, cx| ws.select_side(super::Side::Git, window, cx));
         cx.run_until_parked();
@@ -9824,7 +9824,7 @@ mod ui_tests {
     fn minimap_shows_beside_code_scrolls_on_click_and_turns_off(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("for i in $(seq 1 400); do echo \"let value_$i = $i;\"; done > long.rs && git add . && git commit -qm one && echo changed >> long.rs");
@@ -9877,7 +9877,7 @@ mod ui_tests {
     fn change_rows_keep_their_layout_when_hovered(cx: &mut TestAppContext) {
         let long = "sprint-new-features-and-mobile-screens-sync-with-backend-2026.md";
         let (ws, cx) = setup_with(cx, |dir| {
-            std::process::Command::new("sh").arg("-c").arg(format!("git init -q -b main && echo x > {long} && echo y > b.md")).current_dir(dir).output().unwrap();
+            crate::tools::quick("sh").arg("-c").arg(format!("git init -q -b main && echo x > {long} && echo y > b.md")).current_dir(dir).output().unwrap();
         });
         ws.update_in(cx, |ws, window, cx| ws.select_side(super::Side::Git, window, cx));
         cx.run_until_parked();
@@ -9895,7 +9895,7 @@ mod ui_tests {
     fn folders_in_the_changes_tree_can_be_discarded(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("mkdir -p src && echo a > src/a.ts && echo b > src/b.ts && echo c > c.ts && git add . && git commit -qm one");
@@ -10095,7 +10095,7 @@ mod ui_tests {
     fn find_works_in_diffs(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("printf 'alpha\\nbeta\\ngamma\\n' > a.txt && git add . && git commit -qm one");
@@ -10132,7 +10132,7 @@ mod ui_tests {
     #[gpui::test]
     fn every_letter_types_in_the_commit_message(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
-            std::process::Command::new("sh").arg("-c").arg("git init -q -b main && echo a > a.txt").current_dir(dir).output().unwrap();
+            crate::tools::quick("sh").arg("-c").arg("git init -q -b main && echo a > a.txt").current_dir(dir).output().unwrap();
         });
         ws.update_in(cx, |ws, window, cx| ws.select_side(super::Side::Git, window, cx));
         cx.run_until_parked();
@@ -10196,7 +10196,7 @@ mod ui_tests {
     fn compare_any_two_branches(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("echo a > a.txt && git add . && git commit -qm one && git branch dev");
@@ -10249,7 +10249,7 @@ mod ui_tests {
     fn ignored_env_files_are_found_by_go_to_file(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && printf '.env*\\n!.env.example\\n' > .gitignore && touch .env .env.example app.ts && mkdir -p api && touch api/.env.production");
         });
@@ -10289,7 +10289,7 @@ mod ui_tests {
     fn commits_with_secrets_ask_first(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("echo hi > a.txt && git add . && git commit -qm first");
@@ -11118,7 +11118,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let init = |dir: &std::path::Path, file: &str| {
             std::fs::create_dir_all(dir).unwrap();
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh(&format!("echo one > {file} && git add . && git commit -qm first"));
@@ -11222,7 +11222,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         let init = |dir: &std::path::Path, file: &str| {
             std::fs::create_dir_all(dir).unwrap();
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh(&format!("echo one > {file} && git add . && git commit -qm first"));
@@ -11642,7 +11642,7 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
     fn the_graphs_branch_choice_is_remembered_per_project(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |dir| {
             let sh = |cmd: &str| {
-                std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+                crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
             };
             sh("git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false");
             sh("echo a > a.txt && git add . && git commit -qm one && git branch java && git branch auth");

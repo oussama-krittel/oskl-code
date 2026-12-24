@@ -543,7 +543,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let d = dir.clone();
         let sh = move |c: &str| {
-            let out = std::process::Command::new("sh").arg("-c").arg(c).current_dir(&d).env("GIT_EDITOR", "true").output().unwrap();
+            let out = crate::tools::quick("sh").arg("-c").arg(c).current_dir(&d).env("GIT_EDITOR", "true").output().unwrap();
             assert!(out.status.success(), "{c}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };

@@ -959,7 +959,7 @@ mod tests {
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("Thing.java"), "package org.lib;\npublic class Thing { public void go() {} }\n").unwrap();
         std::fs::create_dir_all(d.join("lib")).unwrap();
-        let sh = |cmd: &str| assert!(Command::new("sh").arg("-c").arg(cmd).current_dir(&d).status().unwrap().success(), "{cmd}");
+        let sh = |cmd: &str| assert!(crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(&d).status().unwrap().success(), "{cmd}");
         let javac = javac().unwrap();
         sh(&format!("mkdir -p libout && '{}' -d libout libsrc/org/lib/Thing.java && cd libout && '{}' cf ../lib/thing.jar org", javac.display(), javac.with_file_name("jar").display()));
         let java = d.join("src/main/java/app");

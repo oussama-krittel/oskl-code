@@ -572,7 +572,7 @@ mod tests {
         let (ws, cx) = setup_with(cx, |p| {
             std::fs::write(p.join("a.txt"), "a\n").unwrap();
             std::fs::write(p.join("a.md"), "# A\n").unwrap();
-            std::process::Command::new("git").args(["init", "-q"]).current_dir(p).status().unwrap();
+            crate::tools::quick("git").args(["init", "-q"]).current_dir(p).status().unwrap();
         });
         pin(&ws, cx, Pin::Terminal);
         let space = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.space);

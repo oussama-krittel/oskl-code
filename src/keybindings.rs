@@ -865,7 +865,7 @@ mod defaults {
             add(s, k.to_string(), d.to_string());
         }
         let json: Vec<serde_json::Value> = groups.into_iter().map(|(section, rows)| serde_json::json!({ "section": section, "rows": rows })).collect();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/src/shortcuts.json");
+        let path = crate::tools::project().join("docs/src/shortcuts.json");
         std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
     }
 

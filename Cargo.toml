@@ -147,8 +147,11 @@ strip = true
 [profile.release.build-override]
 strip = false
 
+# No LTO in the builds made after each change, not even the "thin" one that's on by default: it was
+# 40% of their time.
 [profile.dev]
 opt-level = 1
+lto = "off"
 # Enough for file:line in backtraces: full debug info makes target/ tens of GB and linking slow.
 debug = "line-tables-only"
 
@@ -156,11 +159,15 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
+# The tests mostly wait for git: they're as fast without optimizing our own code, and built sooner.
+[profile.test]
+opt-level = 0
+
 # `PROFILE=local packaging/build-app.sh`: near release speed without LTO, and only what changed is
 # built again, for quick installs while working (releases use the release profile).
 [profile.local]
 inherits = "release"
-lto = false
+lto = "off"
 codegen-units = 256
 incremental = true
 # Our own code compiles fast; the libraries (drawing, parsing, git…) stay fully optimized.

@@ -354,7 +354,8 @@ impl Render for ContainerView {
     }
 }
 
-#[cfg(test)]
+// (By the test with a `docker` of its own, a shell script: not on Windows.)
+#[cfg(all(test, unix))]
 impl ContainerView {
     pub fn show(&mut self, now: Result<Option<Container>, Down>, cx: &mut Context<Self>) {
         self.take(now, cx);

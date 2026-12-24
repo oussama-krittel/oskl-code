@@ -20,9 +20,15 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::ui_tests::setup_with;
-    use super::super::{FindOn, Side, TabKind};
-    use crate::docker::{Container, Down, Port, Run, Starter};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use super::super::Side;
+    #[cfg(unix)]
+    use super::super::{FindOn, TabKind};
+    use crate::docker::{Down, Starter};
+    #[cfg(unix)]
+    use crate::docker::{Container, Port, Run};
+    #[cfg(unix)]
+    use gpui::Modifiers;
+    use gpui::{TestAppContext, VisualTestContext};
 
     fn sel(s: &str) -> &'static str {
         Box::leak(s.to_string().into_boxed_str())
@@ -35,6 +41,7 @@ mod tests {
         cx.debug_bounds(sel(s)).is_some()
     }
 
+    #[cfg(unix)]
     fn click(cx: &mut VisualTestContext, s: &str) {
         assert!(shown(cx, s), "{s} is on screen");
         let at = cx.debug_bounds(sel(s)).unwrap().center();
@@ -42,6 +49,7 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[cfg(unix)]
     fn container(name: &str, project: Option<&str>, run: Run) -> Container {
         let on = run != Run::Stopped;
         Container { id: format!("id{name}"), name: name.into(), image: "redis:8".into(), run, status: if on { "Up 2 hours" } else { "Exited (0) 1 day ago" }.into(), ports: if on { vec![Port { host: "6379".into(), inside: "6379/tcp".into() }] } else { Vec::new() }, project: project.map(Into::into), service: project.map(|_| name.trim_start_matches("shop-").into()) }
@@ -50,14 +58,15 @@ mod tests {
     /// A `docker` that writes down what it was asked, and has a log.
     #[cfg(unix)]
     fn fake() -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         static ONE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
         ONE.get_or_init(|| {
             let dir = std::env::temp_dir().join(format!("oskl-docker-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let p = dir.join("docker");
-            std::fs::write(&p, format!("#!/bin/sh\necho \"$*\" >> '{}/asked'\ncase \"$*\" in *logs*) printf 'ready to take orders\\nsecond line\\n';; ps*) printf 'idshop-db\\tshop-db\\tredis:8\\trunning\\tUp 2 hours\\t0.0.0.0:6379->6379/tcp\\tshop\\tdb\\n';; esac\n", dir.display())).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let text = format!("#!/bin/sh\necho \"$*\" >> '{}/asked'\ncase \"$*\" in *logs*) printf 'ready to take orders\\nsecond line\\n';; ps*) printf 'idshop-db\\tshop-db\\tredis:8\\trunning\\tUp 2 hours\\t0.0.0.0:6379->6379/tcp\\tshop\\tdb\\n';; esac\n", dir.display());
+            // By another program: written from here, on Linux it couldn't be run while one that a
+            // test beside this one was starting still had it open.
+            assert!(crate::tools::quick("sh").args(["-c", "printf %s \"$1\" > \"$2\" && chmod +x \"$2\"", "sh"]).arg(&text).arg(&p).status().unwrap().success());
             unsafe { std::env::set_var("OSKL_DOCKER", &p) };
             dir.join("asked")
         })

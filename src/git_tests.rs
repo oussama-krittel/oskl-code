@@ -11,7 +11,7 @@ use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
 use std::path::{Path, PathBuf};
 
 fn sh(dir: &Path, cmd: &str) -> String {
-    let out = std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).env("GIT_EDITOR", "true").output().unwrap();
+    let out = crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).env("GIT_EDITOR", "true").output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_string() + &String::from_utf8_lossy(&out.stderr)
 }
 
@@ -63,11 +63,10 @@ fn command(ws: &Entity<Workspace>, cx: &mut VisualTestContext, line: &str) {
 
 /// Background git work and the refreshes after it are done.
 fn settle(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    for _ in 0..3 {
-        cx.run_until_parked();
-        ws.update(cx, |ws, cx| ws.git.update(cx, |r, cx| r.refresh_all(cx)));
-        cx.run_until_parked();
-    }
+    // (One refresh reads everything, and starts some twenty git programs: more of them only waited.)
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| ws.git.update(cx, |r, cx| r.refresh_all(cx)));
+    cx.run_until_parked();
 }
 
 fn root(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> PathBuf {

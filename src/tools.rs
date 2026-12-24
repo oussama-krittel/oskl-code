@@ -64,6 +64,24 @@ pub(crate) fn command(program: &Path) -> Command {
     cmd
 }
 
+/// For the tests: the project's folder. (Built on one system and run on another, it's said at the start.)
+#[cfg(test)]
+pub fn project() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into())
+}
+
+/// For the tests, which start thousands: `sh` or `git` by its full path (a bare name copies this
+/// whole program first), and with the real git found before the slow one macOS puts in its place.
+#[cfg(test)]
+pub fn quick(name: &str) -> Command {
+    let git = crate::git::program();
+    let mut c = if name == "git" { Command::new(git) } else { Command::new(if cfg!(unix) { "/bin/sh" } else { "sh" }) };
+    if cfg!(unix) && let Some(dir) = git.parent().filter(|d| d.is_absolute()) {
+        c.env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default()));
+    }
+    c
+}
+
 pub(crate) fn search_path() -> Vec<PathBuf> {
     let path = match shell_path() {
         Some(p) => p.clone(),

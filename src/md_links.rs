@@ -180,7 +180,7 @@ mod tests {
         std::fs::write(root.join("a.md"), "# Alpha\n\nSee [[target]].\n").unwrap();
         std::fs::write(root.join("b.md"), "see [the target](docs/target.md#x)\n").unwrap();
         std::fs::write(root.join("c.md"), "nothing about it, only [[target-practice]]\n").unwrap();
-        std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).output().unwrap();
+        crate::tools::quick("git").args(["init", "-q"]).current_dir(&root).output().unwrap();
         let list = notes(&root);
         assert_eq!(list.len(), 4, "{list:?}");
         let who: Vec<(String, String)> = linked_from(&root.join("docs/target.md")).into_iter().map(|(p, t)| (p.file_name().unwrap().to_string_lossy().to_string(), t)).collect();

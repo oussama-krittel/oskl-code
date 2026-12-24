@@ -49,7 +49,7 @@ impl Drop for Shelf {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git").args(["-c", "user.name=Sam Lee", "-c", "user.email=sam@example.com"]).args(args).current_dir(dir).output().unwrap();
+    let out = crate::tools::quick("git").args(["-c", "user.name=Sam Lee", "-c", "user.email=sam@example.com"]).args(args).current_dir(dir).output().unwrap();
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

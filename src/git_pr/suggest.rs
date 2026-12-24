@@ -320,7 +320,7 @@ mod tests {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("oskl-suggest-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
         std::fs::create_dir_all(&dir).unwrap();
-        let sh = |c: &str| assert!(std::process::Command::new("sh").current_dir(&dir).args(["-c", c]).env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap().success(), "{c}");
+        let sh = |c: &str| assert!(crate::tools::quick("sh").current_dir(&dir).args(["-c", c]).env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap().success(), "{c}");
         sh("git init -q -b login && git config user.email t@t && git config user.name t && printf 'one\\ntwo\\nthree\\n' > a.txt && git add . && git commit -qm base");
         dir
     }

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Stands in for LLVM's llvm-rc when the Windows programs are built on a Mac or Linux, for the tests.
+
+It knows one thing: a manifest put in the program (`1 24 "app.manifest"`), the only resource the
+libraries here have. Without it Windows gives the program old controls, and it doesn't start.
+Anything else is refused. Releases are built on Windows, with Microsoft's own tool.
+"""
+
+import re
+import struct
+import sys
+from pathlib import Path
+
+
+def entry(kind, name, data):
+    """One resource of a .res file: its header (32 bytes) and its data, padded to 4."""
+    header = struct.pack("<IIHHHHIHHII", len(data), 32, 0xFFFF, kind, 0xFFFF, name, 0, 0x1030 if data else 0, 1033 if data else 0, 0, 0)
+    return header + data + b"\0" * (-len(data) % 4)
+
+
+def main(args):
+    if any(a in ("/?", "-?", "-h") for a in args):
+        print("OVERVIEW: Resource Converter (OSKL Code's stand-in: manifests only)\n  /no-preprocess")
+        return 0
+    out, source, folders, i = None, None, [], 0
+    while i < len(args):
+        a = args[i]
+        if a.lower() in ("/fo", "-fo", "/i", "-i", "/d", "-d", "/c", "-c", "/l", "-l"):
+            i += 1
+            if a.lower().endswith("fo"):
+                out = args[i]
+            elif a.lower().endswith("i"):
+                folders.append(Path(args[i]))
+        elif not re.match(r"[/-](no-preprocess|nologo|v)$", a, re.I):
+            source = Path(a)
+        i += 1
+    text = source.read_text(encoding="utf-8", errors="replace")
+    # What the preprocessor would have left: no directives, the names replaced.
+    names = dict(re.findall(r"(?m)^\s*#\s*define\s+(\w+)\s+(\S+)", text))
+    lines = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith(("#", "//"))]
+    res = entry(0, 0, b"")
+    for line in lines:
+        m = re.fullmatch(r'\s*(\d+)\s+(\w+)\s+"([^"]+)"\s*', line)
+        kind = m and names.get(m[2], m[2])
+        if kind != "24":
+            sys.exit(f"llvm-rc (stand-in): only manifests are known here, not: {line.strip()}")
+        file = next((d / m[3] for d in [source.parent, *folders, Path(".")] if (d / m[3]).is_file()), None)
+        if not file:
+            sys.exit(f"llvm-rc (stand-in): {m[3]} isn't there")
+        res += entry(24, int(m[1]), file.read_bytes())
+    Path(out).write_bytes(res)
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))

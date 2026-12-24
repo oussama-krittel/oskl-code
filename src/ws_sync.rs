@@ -773,7 +773,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(dir.join("other/.config/oskl/notes/everywhere")).unwrap();
         let hub = dir.join("hub.git");
-        assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&hub).status().unwrap().success());
+        assert!(crate::tools::quick("git").args(["init", "-q", "--bare"]).arg(&hub).status().unwrap().success());
         let other = Device { dir: dir.join("other/.config/oskl"), home: dir.join("other") };
         let theirs = |theme: &str| std::fs::write(other.dir.join("settings"), format!("theme = {theme}\nminimap = off\nfont_size = 15\n")).unwrap();
         theirs("nord");

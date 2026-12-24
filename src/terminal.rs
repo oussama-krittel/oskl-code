@@ -1899,7 +1899,8 @@ mod tests {
         let started = super::start(&dir).expect("pty starts");
         Notifier(started.sender.clone()).notify(&b"echo oskl-$((40+2))\r"[..]);
         let mut found = false;
-        for _ in 0..50 {
+        // (A person's own shell can take seconds to start, more on a busy computer: it ends as soon as it shows.)
+        for _ in 0..400 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let term = started.term.lock();
             let text: String = (0..term.grid().screen_lines())
@@ -1930,7 +1931,7 @@ mod tests {
         // Two red pixels, raw RGBA.
         let draw = if cfg!(windows) { super::windows_program(r#"[Console]::Write("${e}_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=${e}\")"#) } else { r"printf '\033_Ga=T,f=32,s=2,v=1,q=2;/wAA//8AAP8=\033\\'".to_string() };
         Notifier(started.sender.clone()).notify((draw + "\r").into_bytes());
-        let placed = (0..if cfg!(windows) { 300 } else { 80 }).any(|_| {
+        let placed = (0..400).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let term = started.term.lock();
             let grid = term.grid();

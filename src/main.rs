@@ -1,4 +1,6 @@
 // No console window beside the app on Windows.
+// (Not optimized, the tests' program is big enough for the linker to remark on it.)
+#![cfg_attr(test, allow(linker_messages))]
 #![cfg_attr(all(windows, not(test), not(debug_assertions)), windows_subsystem = "windows")]
 
 mod api;

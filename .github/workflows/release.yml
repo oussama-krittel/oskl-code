@@ -1,69 +1,67 @@
-# Builds the app for macOS (Apple Silicon and Intel: a .dmg and a .zip), Linux (x64 and arm64: a
-# .tar.gz each) and Windows (x64: a .zip) and attaches them to a draft GitHub release. Runs when a version tag is pushed:
-#   git tag v0.1.0 && git push origin v0.1.0
-# (the tag must match `version` in Cargo.toml, and its commit must be titled "OSKL Code 0.1.0",
-# the name the build has on GitHub; what changed goes in the commit's description). Publish the draft on GitHub when it looks right.
-# Run it by hand from the Actions tab to only build and download the files.
+# The only workflow. It builds the downloads for Linux (x64 and arm64) and Windows (x64) and puts
+# them in a draft release. The Mac ones, the checksums and publishing are packaging/release.sh, on a
+# Mac: GitHub's Macs keep a release waiting far longer than it takes to build.
+#
+# It runs when a push to main brings a commit titled "OSKL Code X.Y.Z", the version in Cargo.toml.
+# A run on main keeps its libraries for the next one (a run on a tag couldn't), so nothing else has
+# to build them. By hand, from the Actions tab: the same, and with "mac" the Mac app too.
+# The docs site isn't here: GitHub serves docs/ as it is.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [Cargo.toml]
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Build the Mac app here too (when no Mac is at hand; it may wait long for a machine)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  # One machine for each kind of computer, at the same time. The libraries come from the Libraries workflow.
   build:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'OSKL Code ')
     strategy:
+      fail-fast: false
       matrix:
         include:
-          # On an Intel Mac: the other kind is often all taken, and a job that gets none in 15 minutes fails.
-          - { target: aarch64-apple-darwin, os: macos-15-intel }
-          - { target: x86_64-apple-darwin, os: macos-15 }
           # The oldest Ubuntu GitHub has: what is built there runs on newer systems too.
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-2022 }
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check the tag against the version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: The commit's title and the version agree
+        if: github.event_name == 'push'
         run: |
           version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          fi
           title=$(git log -1 --format=%s)
-          if [[ "$title" != "OSKL Code $version" ]]; then
-            echo "::error::The commit of a release must be titled OSKL Code $version"
-            exit 1
-          fi
-
+          test "$title" = "OSKL Code $version" || { echo "::error::The commit is titled \"$title\", and the version is $version"; exit 1; }
       - if: runner.os == 'Linux'
         uses: ./.github/actions/linux
-
       - uses: ./.github/actions/rust
         with:
           target: ${{ matrix.target }}
-
+          save: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
         run: cargo build --release --locked --bin oskl --target ${{ matrix.target }}
-
       - name: Package for Linux
         if: runner.os == 'Linux'
         run: OSKL_BINARY=target/${{ matrix.target }}/release/oskl ./packaging/linux/build.sh target/files
-
       - name: Package for Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -71,109 +69,85 @@ jobs:
           OSKL_BINARY: target\${{ matrix.target }}\release\oskl.exe
         run: ./packaging/windows/build.ps1 target\files
 
+      # The file people will download, on a computer of the kind they have.
+      - name: Install, start and remove it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers > /dev/null
+          mkdir un && tar -xzf target/files/*.tar.gz -C un
+          export HOME="$RUNNER_TEMP/home" ZED_ALLOW_EMULATED_GPU=1; mkdir -p "$HOME"
+          ./un/oskl-code/install.sh
+          code=0; timeout 15 xvfb-run -a dbus-run-session -- "$HOME/.local/bin/oskl" "$PWD/packaging" || code=$?
+          test $code = 124 # still running when its time was up
+          ./un/oskl-code/install.sh --remove && test ! -e "$HOME/.local/share/oskl-code"
+      # The same file on the systems people have (meanwhile the arm64 one is still being built: it costs no time).
+      - name: Start it on Ubuntu, Debian, Fedora and Arch
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: ./packaging/linux/try.sh target/files/*.tar.gz
+      - name: Install, start and remove it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive target\files\OSKL-Code-Windows-x64.zip un
+          & cmd /c "un\oskl-code\install.cmd < NUL"; if ($LASTEXITCODE) { throw "the installer failed" }
+          $app = "$env:LOCALAPPDATA\Programs\oskl-code"
+          # Without its version the app can't update itself.
+          if (-not (Select-String -Path Cargo.toml -SimpleMatch "version = `"$(Get-Content "$app\VERSION")`"")) { throw "not the version it is" }
+          & "$app\bin\oskl.cmd" "$PWD\packaging"; Start-Sleep 12
+          $p = Get-Process oskl-code -ErrorAction SilentlyContinue; if (-not $p) { throw "it isn't running" }
+          Stop-Process $p; Start-Sleep 2
+          & cmd /c "un\oskl-code\install.cmd -Remove < NUL"; if (Test-Path $app) { throw "it is still there" }
+
       - uses: actions/upload-artifact@v4
-        if: runner.os != 'macOS'
         with:
           name: files-${{ matrix.target }}
           path: target/files/*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
 
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: binary-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/oskl
-          if-no-files-found: error
-          compression-level: 1
-          retention-days: 1
-
-  package:
-    needs: build
+  # Both halves of the Mac app and its files, on one machine: it waits in the queue once, not three times.
+  mac:
+    if: github.event_name == 'workflow_dispatch' && inputs.mac
     runs-on: macos-15
-    timeout-minutes: 20
-    permissions:
-      contents: write
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-
-      - name: Read the version
-        id: version
-        run: echo "version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/rust
         with:
-          pattern: binary-*
-          path: target/binaries
+          target: aarch64-apple-darwin
+          save: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./packaging/release.sh mac target/files
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-mac
+          path: target/files/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
+  draft:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
       - uses: actions/download-artifact@v4
         with:
           pattern: files-*
           merge-multiple: true
-          path: target/release-files
-
-      - name: Put OSKL Code.app together
+          path: files
+      - name: Put them in a draft release
         run: |
-          lipo -create -output target/binaries/oskl target/binaries/binary-*/oskl
-          chmod +x target/binaries/oskl
-          OSKL_BINARY=target/binaries/oskl ./packaging/build-app.sh "$PWD/target/dist"
-
-      - name: Package the .dmg and .zip
-        run: |
-          set -euo pipefail
-          APP="target/dist/OSKL Code.app"
-          OUT="target/release-files"
-          lipo "$APP/Contents/MacOS/oskl-code" -verify_arch arm64 x86_64
-          codesign --verify --deep --strict "$APP"
-          mkdir -p "$OUT" target/dmg
-
-          cp -R "$APP" target/dmg/
-          ln -s /Applications target/dmg/Applications
-          # Same file names every release, so .../releases/latest/download/OSKL-Code-macOS.dmg
-          # (the README's download link and the Homebrew cask) always gets the newest one.
-          hdiutil create -volname "OSKL Code" -srcfolder target/dmg -ov -format UDZO \
-            "$OUT/OSKL-Code-macOS.dmg"
-          ditto -c -k --keepParent "$APP" "$OUT/OSKL-Code-macOS.zip"
-          (cd "$OUT" && ls && test "$(ls *.zip *.dmg *.tar.gz | wc -l)" -eq 5 && shasum -a 256 *.dmg *.zip *.tar.gz > SHA256SUMS.txt)
-          ls -la "$OUT"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OSKL-Code-${{ steps.version.outputs.version }}
-          path: target/release-files/*
-
-      - name: Attach to a draft release
-        if: startsWith(github.ref, 'refs/tags/v')
+          title=$(head -1 <<< "$MESSAGE"); tag="v${title#OSKL Code }"
+          # Published already (a run started again): what people download isn't changed under them.
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then echo "::error::$tag is published"; exit 1; fi
+          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$title" --notes "$(tail -n +2 <<< "$MESSAGE")"
+          gh release upload "$tag" files/* --clobber
         env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          cat > notes.md <<NOTES
-          (One line on what this version does, then its 3 to 5 changes, one line each.)
-
-          Everything else: [the docs](https://oussama-krittel.github.io/oskl-code/).
-
-          ## Install
-
-          If you have OSKL Code already, it offers this version by itself.
-
-          | System | Download |
-          |---|---|
-          | macOS (Apple Silicon and Intel) | [OSKL-Code-macOS.dmg](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-macOS.dmg) |
-          | macOS (Apple Silicon and Intel), without the disk image | [OSKL-Code-macOS.zip](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-macOS.zip) |
-          | Windows (x64) | [OSKL-Code-Windows-x64.zip](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-Windows-x64.zip) |
-          | Linux on Intel or AMD (x64) | [OSKL-Code-Linux-x64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-Linux-x64.tar.gz) |
-          | Linux on ARM (arm64) | [OSKL-Code-Linux-arm64.tar.gz](https://github.com/oussama-krittel/oskl-code/releases/download/$GITHUB_REF_NAME/OSKL-Code-Linux-arm64.tar.gz) |
-
-          - **macOS 13 or later:** drag OSKL Code to Applications. The first time, click **Open Anyway** in System Settings › Privacy & Security.
-          - **Windows 10 or 11:** extract it and run \`install.cmd\`. If Windows warns that it doesn't know the app: **More info**, then **Run anyway**.
-          - **Linux:** extract it and run \`./install.sh\`.
-          NOTES
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" target/release-files/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" target/release-files/* \
-              --draft --title "OSKL Code $VERSION" --notes-file notes.md
-          fi
+          MESSAGE: ${{ github.event.head_commit.message }}

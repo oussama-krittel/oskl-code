@@ -7,7 +7,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use std::path::Path;
 
 fn sh(dir: &Path, cmd: &str) {
-    std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+    crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
 }
 
 /// A repository with two committed files, `src/a/b.rs` modified afterwards.
@@ -74,7 +74,7 @@ fn title_bar_opens_the_command_line_and_toggles_panels(cx: &mut TestAppContext) 
 fn project_switcher_lists_recent_folders_and_closes_on_an_outside_click(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, repo);
     // Not under the temp folder, which the lists leave out.
-    let recent = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
+    let recent = crate::tools::project();
     ws.update(cx, |ws, _| ws.settings.recent_folders = vec![recent]);
     cx.run_until_parked();
     assert!(!shown(cx, "project-menu"));

@@ -106,7 +106,7 @@ fn outline_lists_the_symbols_marks_the_cursor_and_jumps(cx: &mut TestAppContext)
 fn todos_fill_the_search_sidebar_with_comments_only(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, |dir| {
         let sh = |cmd: &str| {
-            std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+            crate::tools::quick("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
         };
         std::fs::write(dir.join("a.rs"), "// TODO: one\nfn x() {}\n    # FIXME later\n").unwrap();
         std::fs::write(dir.join("b.py"), "x = 1  # HACK around it\n").unwrap();
@@ -409,7 +409,7 @@ fn a_full_screen_program_gets_its_keys_before_the_apps_shortcuts(cx: &mut TestAp
         _ => panic!("a terminal in front"),
     });
     let wait_for = |cx: &mut VisualTestContext, what: &str| {
-        for _ in 0..100 {
+        for _ in 0..400 {
             std::thread::sleep(std::time::Duration::from_millis(50));
             cx.run_until_parked();
             if term.read_with(cx, |t, _| t.screen_text()).contains(what) {
@@ -449,7 +449,7 @@ fn programs_find_the_keyboard_protocol_and_pictures(cx: &mut TestAppContext) {
     });
     term.read_with(cx, |t, _| t.run("python3 ask.py"));
     let mut text = String::new();
-    for _ in 0..160 {
+    for _ in 0..400 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         cx.run_until_parked();
         text = term.read_with(cx, |t, _| t.screen_text());
@@ -651,7 +651,7 @@ fn terminal_showing(ws: &gpui::Entity<Workspace>, cx: &mut VisualTestContext) ->
 }
 
 fn shown_within(term: &gpui::Entity<crate::terminal::TerminalView>, what: &str, cx: &mut VisualTestContext) -> bool {
-    for _ in 0..100 {
+    for _ in 0..400 {
         if term.read_with(cx, |t, _| t.screen_text().contains(what)) {
             cx.update(|w, _| w.refresh());
             cx.run_until_parked();
