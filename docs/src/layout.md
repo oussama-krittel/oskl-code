@@ -12,7 +12,7 @@ The first time it opens, OSKL Code asks how it should look, in two steps: a them
 
 ## Views
 
-The views are Code (files, search, outline), Git, Pull requests, Data, API, Notes and Docker. **Settings › Layout › Views** puts them:
+The views are Code (files, search, outline), Git, Pull requests, Data, API, Docker and Notes. **Settings › Layout › Views** puts them:
 
 - in an **icon bar** on the window's edge, as in VS Code, or
 - as **tabs in the title bar**. The sidebar then goes up to the window's top, with the project's name on it.
@@ -31,7 +31,7 @@ Settings › Layout › Spaces shows them as a strip beside the sidebar, a strip
 
 ## Pinned spaces
 
-Pin Git, Pull requests, Data, API, Notes or Docker as a space of its own: the pin beside the sidebar's button, ⌃⌘P, or `:pin git`. A pinned space shows only that view, with no title bar and no way to the other views, until you unpin it.
+Pin Git, Pull requests, Data, API, Docker or Notes as a space of its own: the pin beside the sidebar's button, ⌃⌘P, or `:pin git`. A pinned space shows only that view, with no title bar and no way to the other views, until you unpin it.
 
 Pin a terminal (the pin in its bar, or ⌃⌘P in it) and terminals get the window: ⌘T adds more as tabs, and splits work. What you pin leaves the space it came from.
 
