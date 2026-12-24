@@ -1683,10 +1683,12 @@ impl Workspace {
 
     fn render_undo_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, msg) = self.undo_toast.as_ref()?;
+        // Over the Git tab's commit box it would cover Commit: a second commit would take back the first.
+        let git_tab = self.panes.iter().filter_map(|p| p.active).filter_map(|id| self.tab_ix(id)).any(|ix| matches!(self.tabs[ix].kind, TabKind::Git(_)));
         Some(
             div()
                 .absolute()
-                .bottom(px(STATUS_H + 12.))
+                .bottom(px(STATUS_H + if git_tab { 190. } else { 12. }))
                 .left_0()
                 .right_0()
                 .flex()

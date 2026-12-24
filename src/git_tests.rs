@@ -601,6 +601,11 @@ fn the_git_tab_stages_commits_amends_and_moves_by_keyboard(cx: &mut gpui::TestAp
     assert_eq!(git_out(&dir, &["log", "-1", "--format=%s"]), "Two files");
     assert_eq!(git_out(&dir, &["status", "--porcelain"]), "", "all committed");
 
+    // The message with Undo isn't over the box a second commit is made in.
+    at(cx, "git-commit");
+    let (toast, box_top) = (cx.debug_bounds("undo-toast").expect("Undo is offered"), cx.debug_bounds("git-commit-msg").unwrap().top());
+    assert!(toast.bottom() <= box_top, "{toast:?} is over the commit box ({box_top:?})");
+
     // Amend starts from the last message and folds the new change in.
     std::fs::write(dir.join("a.txt"), "c\n").unwrap();
     settle(&ws, cx);
