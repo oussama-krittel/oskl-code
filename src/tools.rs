@@ -219,6 +219,7 @@ fn run(cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path) -> ToolOutpu
 
 /// `run`, ended when it takes longer than `limit`.
 /// Runs a program for so long at most; whether it ended well.
+#[cfg(target_os = "macos")]
 pub fn done_within(cmd: Command, limit: std::time::Duration) -> bool {
     run_within(cmd, String::new(), None, &std::env::temp_dir(), Some(limit)).ok
 }
