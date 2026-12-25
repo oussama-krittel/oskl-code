@@ -15,7 +15,7 @@ summary: To-dos, pages, diagrams, pictures and videos beside your code, and the 
 - **+** (or `:note`) makes a new note: type its name, press Enter, write.
 - The folder button makes a folder. What's new goes in the folder you've selected, or beside the note you've selected; click under the list to select nothing. Drag notes into it; right-click for a new note in it, rename and delete (to the Trash).
 
-The tabs at the top choose whose notes you see: **Everywhere**, the ones that follow you in every project, or the **project's** own. The box under them searches names and text.
+The switch at the top chooses whose notes you see: **Everywhere**, the ones that follow you in every project, or the **project's** own. With several folders in the workspace it's a list to open, with each one's name. The box under them searches names and text.
 
 ## Write
 

@@ -9,8 +9,10 @@ use crate::{list_keys, theme};
 use gpui::prelude::*;
 use chrono::{Datelike, Months, NaiveDate};
 use gpui::*;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// A note or folder held by the mouse.
 #[derive(Clone)]
@@ -40,6 +42,9 @@ pub struct NotesPanel {
     selected: Option<PathBuf>,
     renaming: Option<(PathBuf, Entity<Editor>, Subscription)>,
     menu: Option<PopMenu<Self>>,
+    /// Where the button that lists the projects is, and whether its list was open when it was pressed.
+    places_at: Rc<Cell<Bounds<Pixels>>>,
+    places_open: bool,
     scroll: ScrollHandle,
     _load: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -81,6 +86,8 @@ impl NotesPanel {
             selected: None,
             renaming: None,
             menu: None,
+            places_at: Default::default(),
+            places_open: false,
             scroll: ScrollHandle::new(),
             _load: None,
             _subs: subs,
@@ -328,6 +335,72 @@ impl NotesPanel {
         }
     }
 
+    fn show(&mut self, place: usize, cx: &mut Context<Self>) {
+        self.shown = place;
+        self.reload(cx);
+    }
+
+    /// Whose notes are listed: a switch between two, a list to open when there are more.
+    fn render_places(&self, cx: &mut Context<Self>) -> AnyElement {
+        let names: Vec<String> = ["Everywhere".to_string()].into_iter().chain(self.projects.iter().map(|p| p.0.clone())).collect();
+        let name = |label: String| div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label);
+        let bar = div().flex().flex_none().mx(px(12.)).mb(px(6.)).rounded(px(6.)).text_size(px(11.));
+        if names.len() > 2 {
+            let at = self.places_at.clone();
+            return bar
+                .id("notes-places")
+                .debug_selector(|| "notes-places".into())
+                .relative()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(8.))
+                .cursor_pointer()
+                .text_color(theme::fg_bright())
+                .bg(theme::ghost_fill())
+                .hover(|s| s.bg(theme::fg().opacity(0.16)))
+                .on_mouse_down(MouseButton::Left, cx.listener(|p, _, _, _| p.places_open = p.menu.is_some()))
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    // (Pressing it while its list is open only closes the list.)
+                    if std::mem::take(&mut p.places_open) {
+                        return;
+                    }
+                    let items = names.iter().enumerate().map(|(i, n)| {
+                        pop_item(n.clone(), "", move |p: &mut Self, _, cx| p.show(i, cx)).map(|it| it.checked(i == p.shown).sel(format!("notes-of-{i}")))
+                    });
+                    p.menu = Some(PopMenu::under(p.places_at.get(), items.collect()));
+                    cx.notify();
+                }))
+                .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                .child(name(self.shown.checked_sub(1).and_then(|i| self.projects.get(i)).map_or("Everywhere".into(), |p| p.0.clone())).flex_1())
+                .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
+                .into_any_element();
+        }
+        bar.bg(theme::hover())
+            .p(px(2.))
+            .gap(px(2.))
+            .children(names.into_iter().enumerate().map(|(i, label)| {
+                let on = i == self.shown;
+                div()
+                    .id(("notes-of", i))
+                    .debug_selector(move || format!("notes-of-{i}"))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(20.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(theme::bg_popup()).text_color(theme::fg_bright()).shadow_sm())
+                    .when(!on, |d| d.text_color(theme::fg_dim()).hover(|s| s.text_color(theme::fg_bright())))
+                    .child(name(label))
+                    .on_click(cx.listener(move |p, _, _, cx| p.show(i, cx)))
+            }))
+            .into_any_element()
+    }
+
     /// Today's page, and the calendar: a dot under each day with something written on it.
     fn render_days(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (home, today) = (self.home(), super::today());
@@ -556,7 +629,6 @@ impl Render for NotesPanel {
             });
         }
         let nothing = list.is_empty();
-        let tabs: Vec<(usize, String)> = ["Everywhere".to_string()].into_iter().chain(self.projects.iter().map(|p| p.0.clone())).enumerate().collect();
         let menu = self.menu.as_ref().map(|m| ui::pop_menu(m, |p| &mut p.menu, window, cx));
         let typing = self.renaming.is_some() || self.search.read(cx).focus_handle(cx).contains_focused(window, cx);
         div()
@@ -594,29 +666,7 @@ impl Render for NotesPanel {
                     .child(ui::icon_button("notes-new-folder", "new-folder").debug_selector(|| "notes-new-folder".into()).tooltip(ui::tooltip("New folder")).on_click(cx.listener(|p, _, w, cx| p.new_folder(None, w, cx))))
                     .child(ui::icon_button("notes-new", "plus").debug_selector(|| "notes-new".into()).tooltip(ui::tooltip("New note")).on_click(cx.listener(|p, _, _, cx| p.new_note(None, cx)))),
             )
-            .child(div().flex().flex_none().flex_wrap().mx(px(12.)).mb(px(6.)).p(px(2.)).gap(px(2.)).rounded(px(6.)).bg(theme::hover()).children(tabs.into_iter().map(|(i, label)| {
-                let on = i == self.shown;
-                div()
-                    .id(("notes-of", i))
-                    .debug_selector(move || format!("notes-of-{i}"))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(20.))
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .when(on, |d| d.bg(theme::bg_popup()).text_color(theme::fg_bright()).shadow_sm())
-                    .when(!on, |d| d.text_color(theme::fg_dim()).hover(|s| s.text_color(theme::fg_bright())))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.shown = i;
-                        p.reload(cx);
-                    }))
-            })))
+            .child(self.render_places(cx))
             .child(div().flex().flex_none().mx(px(12.)).mb(px(6.)).child(ui::field(self.search.clone(), self.search.read(cx).focus_handle(cx).contains_focused(window, cx)).flex_1()))
             .when(!searching, |d| d.child(self.render_days(cx)))
             .child(match nothing {

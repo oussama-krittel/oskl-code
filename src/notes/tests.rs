@@ -185,6 +185,53 @@ fn notes_link_move_and_are_kept_apart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn with_several_folders_the_projects_are_a_list_to_open(cx: &mut TestAppContext) {
+    let (ws, project, cx) = setup(cx);
+    // (Under their full names, as the workspace has them.)
+    let more = ["books-of-the-shop", "shelves"].map(|n| {
+        std::fs::create_dir_all(project.join(n)).unwrap();
+        crate::system::canonical(&project.join(n)).unwrap()
+    });
+    for (d, note) in more.iter().zip(["Covers", "Sizes"]) {
+        write(&of_project(d).join(format!("{note}.md")), "x\n").unwrap();
+    }
+    ws.update_in(cx, |ws, w, cx| ws.command("notes", w, cx));
+    draw(cx);
+    // Two to choose from: both are there to click.
+    at(cx, "notes-of-1");
+    assert!(cx.debug_bounds("notes-places").is_none());
+    for d in &more {
+        ws.update_in(cx, |ws, w, cx| ws.add_folder(d.clone(), w, cx));
+    }
+    ws.update_in(cx, |ws, w, cx| ws.command("notes", w, cx));
+    let button = at(cx, "notes-places");
+    assert!(cx.debug_bounds("notes-of-1").is_none(), "closed");
+    // It opens under its button, no wider and no narrower.
+    click(cx, "notes-places");
+    let (first, last) = (at(cx, "notes-of-0"), at(cx, "notes-of-3"));
+    assert!(first.top() >= button.bottom() && last.top() > first.top());
+    assert!(first.left() >= button.left() && first.right() <= button.right(), "{first:?} {button:?}");
+    click(cx, "notes-of-2");
+    at(cx, "note-row-Covers");
+    assert!(cx.debug_bounds("notes-of-2").is_none(), "picked: closed");
+    // With the keyboard too; and pressed again, it closes.
+    click(cx, "notes-places");
+    for k in ["down", "enter"] {
+        crate::keybindings::press(cx, k);
+    }
+    draw(cx);
+    assert!(cx.debug_bounds("notes-of-2").is_none());
+    click(cx, "notes-places");
+    at(cx, "notes-of-3");
+    click(cx, "notes-places");
+    assert!(cx.debug_bounds("notes-of-3").is_none(), "pressed again");
+    click(cx, "notes-places");
+    click(cx, "notes-of-3");
+    at(cx, "note-row-Sizes");
+    std::fs::remove_dir_all(base()).ok();
+}
+
+#[gpui::test]
 fn a_box_picks_whole_shapes_and_the_tools_go_when_clicked_away(cx: &mut TestAppContext) {
     let (ws, _, cx) = setup(cx);
     let f = everywhere().join("Plan.md");

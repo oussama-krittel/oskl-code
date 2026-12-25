@@ -422,6 +422,8 @@ pub struct PopMenu<V> {
     pub items: Vec<Option<PopItem<V>>>,
     /// Opens under the button it's drawn beside, by this corner, instead of at `at`.
     below: Option<Anchor>,
+    /// As wide as the button it opens under.
+    wide: Option<Pixels>,
     kit: std::cell::RefCell<Option<(Entity<gpui_kit::component::menu::PopupMenu>, Subscription)>>,
 }
 
@@ -662,9 +664,12 @@ pub fn pop_menu<V: Render>(open: &PopMenu<V>, slot: fn(&mut V) -> &mut Option<Po
         let items: Vec<Option<Row<V>>> =
             open.items.iter().map(|i| i.as_ref().map(|it| (it.label.clone(), it.keys.clone(), it.act.clone(), it.kind, it.checked, it.sel.clone()))).collect();
         // Long lists (branches, columns) scroll inside the window.
-        let max_h = window.viewport_size().height * 0.85;
+        let (max_h, wide) = (window.viewport_size().height * 0.85, open.wide);
         let menu = PopupMenu::build(window, cx, move |mut m, _, _| {
             m = m.max_h(max_h).scrollable(true);
+            if let Some(w) = wide {
+                m = m.min_w(w).max_w(w);
+            }
             for (ix, item) in items.into_iter().enumerate() {
                 let Some((label, keys, act, kind, checked, own)) = item else {
                     m = m.separator();
@@ -821,9 +826,13 @@ enum PopKind {
 impl<V> PopMenu<V> {
     /// At a point (where the right click was).
     pub fn new(at: Point<Pixels>, items: Vec<Option<PopItem<V>>>) -> Self {
-        Self { at, items, below: None, kit: Default::default() }
+        Self { at, items, below: None, wide: None, kit: Default::default() }
     }
 
+    /// Under a button, from its left edge and as wide as it is.
+    pub fn under(button: Bounds<Pixels>, items: Vec<Option<PopItem<V>>>) -> Self {
+        Self { wide: Some(button.size.width), ..Self::new(point(button.left(), button.bottom() + px(4.)), items) }
+    }
 }
 
 fn edge(id: impl Into<ElementId>, vertical: bool, dragging: bool, size: f32, line: bool) -> Stateful<Div> {
