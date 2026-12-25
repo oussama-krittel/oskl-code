@@ -23,15 +23,15 @@ These rules are for agents (Claude Code, Codex, Cursor and others), and they're 
 
 If a test fails, fix it and run it again; push only when all of them pass, and only what was asked for. A push that changes nothing but the docs needs no tests. A push builds and tests nothing on GitHub: the docs site updates by itself, and that's all.
 
-## When you're asked for a release: every system, before anything is built
+## When you're asked for a release: every system, while GitHub builds
 
 ```bash
-packaging/release.sh start      # tests on every system, then pushes the release's commit
+packaging/release.sh start      # GitHub builds, not public, while every system is tested here
 ```
 
-It runs `./dev everywhere` first: the tests and the app, for real, on each system this machine can reach (on a Mac: Apple Silicon, Intel through Rosetta, Linux in containers, Windows over ssh). It ends with what passed, what failed and what couldn't be tried.
+It pushes the release's commit to a branch named `release`, which GitHub builds into a draft nobody sees, and runs `./dev everywhere` meanwhile: the tests and the app, for real, on each system this machine can reach (on a Mac: Apple Silicon, Intel through Rosetta, Linux in containers, Windows over ssh). It ends with what passed, what failed and what couldn't be tried.
 
-1. If anything fails, nothing is pushed: fix it and start again.
+1. If anything fails, GitHub is stopped and `main` stays as it was: fix it and start again.
 2. Tell the person what couldn't be tried, in plain words. Don't call it tested.
 3. The rest is in [CONTRIBUTING.md](CONTRIBUTING.md). Publish only when asked to.
 

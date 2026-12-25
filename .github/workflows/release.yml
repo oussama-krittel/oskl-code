@@ -2,16 +2,16 @@
 # them in a draft release. The Mac ones, the checksums and publishing are packaging/release.sh, on a
 # Mac: GitHub's Macs keep a release waiting far longer than it takes to build.
 #
-# It runs when a push to main brings a commit titled "OSKL Code X.Y.Z", the version in Cargo.toml.
-# A run on main keeps its libraries for the next one (a run on a tag couldn't), so nothing else has
-# to build them. By hand, from the Actions tab: the same, and with "mac" the Mac app too.
+# It runs when packaging/release.sh pushes a commit titled "OSKL Code X.Y.Z", the version in
+# Cargo.toml, to the branch named release: while the tests still run on that Mac. The commit gets to
+# main, and the draft can be published, only once they passed. A run on that branch keeps its
+# libraries for the next one. By hand, from the Actions tab: the same, and with "mac" the Mac app too.
 # The docs site isn't here: GitHub serves docs/ as it is.
 name: Release
 
 on:
   push:
-    branches: [main]
-    paths: [Cargo.toml]
+    branches: [release]
   workflow_dispatch:
     inputs:
       mac:
@@ -24,7 +24,8 @@ permissions:
 
 concurrency:
   group: release
-  cancel-in-progress: false
+  # Started again after a fix: the build before it is of no use any more.
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -56,7 +57,7 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           target: ${{ matrix.target }}
-          save: ${{ github.ref == 'refs/heads/main' }}
+          save: ${{ github.ref == 'refs/heads/release' }}
       - name: Build
         run: cargo build --release --locked --bin oskl --target ${{ matrix.target }}
       - name: Package for Linux
@@ -116,7 +117,7 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           target: aarch64-apple-darwin
-          save: ${{ github.ref == 'refs/heads/main' }}
+          save: ${{ github.ref == 'refs/heads/release' }}
       - run: ./packaging/release.sh mac target/files
       - uses: actions/upload-artifact@v4
         with:

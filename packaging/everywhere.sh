@@ -74,7 +74,9 @@ linux() {
   mkdir -p "$OUT/docker"; echo "{\"auths\": {\"none.invalid\": {}}, \"cliPluginsExtraDirs\": [\"$HOME/.docker/cli-plugins\"]}" > "$OUT/docker/config.json"
   export DOCKER_CONFIG=$OUT/docker
   # An engine with enough memory to build in; else Colima's own machine for it.
-  if [ "$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)" -lt 5000000000 ]; then
+  # (With no engine it says 0, or nothing, as its versions go.)
+  local memory; memory=$(docker info --format '{{.MemTotal}}' 2> /dev/null | head -1)
+  if [ "${memory:-0}" -lt 5000000000 ]; then
     command -v colima > /dev/null || { cant "Linux" "Docker isn't running, or has less than 5 GB of memory"; return; }
     if ! colima status -p oskl-linux > /dev/null 2>&1; then
       echo "starting the Linux machine (Colima, oskl-linux)…"

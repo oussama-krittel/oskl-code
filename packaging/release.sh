@@ -1,10 +1,11 @@
 #!/bin/bash
 # The Mac's part of a release (GitHub builds the rest: .github/workflows/release.yml).
 #
-#   packaging/release.sh start             tests on every system (./dev everywhere); if nothing failed, pushes
-#                                          the release's commit, which starts GitHub's part
+#   packaging/release.sh start             GitHub builds its part (a branch named release, nothing public), and
+#                                          meanwhile the tests run on every system (./dev everywhere). If
+#                                          nothing failed the commit goes to main; else GitHub is stopped
 #   packaging/release.sh mac [folder]      builds both halves of the Mac app, joins them: the .dmg and the .zip
-#   packaging/release.sh finish [notes.md] after the push: builds the Mac files, waits for GitHub's, checks
+#   packaging/release.sh finish [notes.md] after that: builds the Mac files, waits for GitHub's, checks
 #                                          them all, and puts them in the draft release. Nothing is public yet
 #   packaging/release.sh publish           makes that draft the newest release, and checks its links
 #
@@ -60,13 +61,16 @@ check() {
   codesign --verify --deep --strict "$app"; hdiutil verify -quiet "$WORK/OSKL-Code-macOS.dmg"
   # With settings of its own: this person's aren't touched.
   local home; home=$(mktemp -d); mkdir -p "$home/.config/oskl"; echo "updates = off" > "$home/.config/oskl/settings"
+  local both=""
   for kind in arm64 x86_64; do
+    # (An Apple Silicon Mac runs the other half with Rosetta, which it may not have.)
+    arch -$kind /usr/bin/true 2> /dev/null || { both="; NOT TRIED: its $kind half can't run on this Mac"; continue; }
     HOME=$home arch -$kind "$app/Contents/MacOS/oskl-code" "$home" > "$WORK/opened-$kind.txt" 2>&1 & local p=$!
     sleep 8; kill -0 $p 2> /dev/null || { echo "✗ the $kind app ended"; tail -5 "$WORK/opened-$kind.txt"; exit 1; }
     kill $p; wait $p 2> /dev/null || true
   done
   rm -rf "$un" "$home"
-  echo "✓ every file is right, and the Mac app opens on both kinds of Mac"
+  echo "✓ every file is right, and the Mac app opens$both"
 }
 
 # The commit is the release's, and what's tested and built is what's in it.
@@ -75,12 +79,20 @@ ready() {
   [ -z "$(git status --porcelain)" ] || { echo "✗ there are changes that aren't committed"; exit 1; }
 }
 
+# What GitHub builds for a release that isn't one yet: stopped.
+stop() {
+  local run
+  for run in $(gh run list -w Release -b release -L 10 --json databaseId,status --jq '.[]|select(.status!="completed")|.databaseId'); do gh run cancel "$run" || true; done
+}
+
 start() {
   ready
-  ./dev everywhere || { echo "✗ not pushed: something failed"; exit 1; }
+  # (Again after something failed: the branch moves to the new commit, and that stops the old build.)
+  git push --force origin HEAD:refs/heads/release
+  ./dev everywhere || { stop; echo "✗ something failed: GitHub is stopped and main is as it was. Fix it, make the release's commit again, and start again"; exit 1; }
   ready
   git push origin HEAD:main
-  echo "✓ pushed: GitHub builds its part. Next: packaging/release.sh finish"
+  echo "✓ the tests passed, and it's on main. Next: packaging/release.sh finish"
 }
 
 finish() {
@@ -88,7 +100,7 @@ finish() {
   [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || echo true)" = true ] || { echo "✗ $TAG is published already"; exit 1; }
   local sha run; sha=$(git rev-parse HEAD)
   run=$(gh run list -w Release -L 20 --json databaseId,headSha --jq ".[]|select(.headSha==\"$sha\")|.databaseId" | head -1)
-  [ -n "$run" ] || { echo "✗ GitHub isn't building this commit: push it to main first"; exit 1; }
+  [ -n "$run" ] || { echo "✗ GitHub isn't building this commit: packaging/release.sh start"; exit 1; }
   mac "$WORK"
   echo "waiting for GitHub's part…"; gh run watch "$run" --exit-status --interval 20 > /dev/null || { gh run view "$run"; exit 1; }
   gh release download "$TAG" -D "$WORK" -p 'OSKL-Code-Windows-*' -p 'OSKL-Code-Linux-*' --clobber
@@ -97,11 +109,14 @@ finish() {
   check
   { if [ -n "${1:-}" ]; then cat "$1"; else git log -1 --format=%b; fi; echo; sed "s/{VERSION}/$VERSION/g" packaging/release-notes.md; } > "$WORK/notes.md"
   (cd "$WORK" && gh release upload "$TAG" OSKL-Code-macOS.dmg OSKL-Code-macOS.zip SHA256SUMS.txt --clobber)
-  gh release edit "$TAG" --title "OSKL Code $VERSION" --notes-file "$WORK/notes.md" > /dev/null
+  # (Its tag goes on this commit, also when the draft was made for an earlier try.)
+  gh release edit "$TAG" --target "$sha" --title "OSKL Code $VERSION" --notes-file "$WORK/notes.md" > /dev/null
   echo "✓ $TAG is a draft with every file: packaging/release.sh publish makes it public"
 }
 
 publish() {
+  # It gets to main only when the tests passed.
+  git fetch -q origin main; git merge-base --is-ancestor "$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)" origin/main || { echo "✗ its commit isn't on main: packaging/release.sh start"; exit 1; }
   [ "$(gh release view "$TAG" --json assets --jq '.assets|length')" = 6 ] || { echo "✗ the draft doesn't have its six files"; exit 1; }
   gh release edit "$TAG" --draft=false --latest > /dev/null
   local repo f; repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
@@ -109,11 +124,12 @@ publish() {
     [ "$(curl -sIL --retry 5 --retry-all-errors -o /dev/null -w '%{http_code}' "https://github.com/$repo/releases/latest/download/$f")" = 200 ] || { echo "✗ $f can't be downloaded"; exit 1; }
   done
   cmp <(curl -sL "https://github.com/$repo/releases/latest/download/SHA256SUMS.txt") "$WORK/SHA256SUMS.txt"
+  git push -q origin --delete release 2> /dev/null || true
   echo "✓ OSKL Code $VERSION is published, and every download works"
 }
 
 case "${1:-}" in
-  start | mac | check | publish) "$@" ;;
+  start | stop | mac | check | publish) "$@" ;;
   finish) shift; finish "$@" ;;
-  *) sed -n '2,14p' "$0" | cut -c3-; exit 2 ;;
+  *) sed -n '2,15p' "$0" | cut -c3-; exit 2 ;;
 esac

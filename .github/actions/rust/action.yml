@@ -1,12 +1,12 @@
 # Rust and the already built libraries, set up the same way for every workflow: a cache is only
-# found again when its key matches, so both workflows have to get it from here.
+# found again when its key matches, so every job has to get it from here.
 name: Rust and built libraries
 inputs:
   target:
     description: What to build for, such as aarch64-apple-darwin
     required: true
   save:
-    description: Keep the libraries built by this job for the next ones ("true" only on main)
+    description: Keep the libraries built by this job for the next ones ("true" only on the release branch)
     default: "false"
 outputs:
   cache-hit:
