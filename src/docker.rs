@@ -210,9 +210,91 @@ impl Starter {
     /// Starts it, and waits for what can be waited for.
     pub fn start(&self) -> Result<(), String> {
         match self {
-            Starter::Colima(bin) => run(quiet(crate::tools::command(bin)).arg("start"), 600).map(|_| ()).map_err(|e| e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Colima didn't start").to_string()),
+            Starter::Colima(bin) => run(quiet(beside(bin)).arg("start"), 600).map(|_| ()).map_err(|e| last_said(&e)),
             Starter::App(_, path) => crate::system::open(path).map_err(|e| e.to_string()),
         }
+    }
+}
+
+/// How an engine that runs is stopped: by the program that started it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopper {
+    pub name: String,
+    program: PathBuf,
+    args: Vec<String>,
+}
+
+impl Stopper {
+    #[cfg(all(test, unix))]
+    pub fn pretend(name: &str, line: &str) -> Self {
+        Stopper { name: name.into(), program: "/bin/sh".into(), args: vec!["-c".into(), line.into()] }
+    }
+
+    /// Stops it, and makes sure: some of these programs say all is well when they found nothing to stop.
+    pub fn stop(&self, engine: Option<&Engine>) -> Result<(), String> {
+        run(quiet(beside(&self.program)).args(&self.args), 300).map_err(|e| last_said(&e))?;
+        let Some(e) = engine else { return Ok(()) };
+        for _ in 0..20 {
+            if e.ask("GET", "/_ping", None, Duration::from_secs(2)).is_err() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Err("it still answers".into())
+    }
+}
+
+/// Which program an engine is of, known by where it answers: its name, the command that stops it,
+/// and that command's words. None: it can't be stopped from here (another computer's, or the
+/// system's own, which only an administrator stops).
+fn run_by(at: &std::path::Path) -> Option<(String, &'static str, Vec<String>)> {
+    let part = |n: usize| at.components().rev().nth(n).map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+    let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect();
+    Some(match (part(2).as_str(), part(1).as_str()) {
+        (".colima" | "colima", profile) => (if profile == "default" { "Colima".into() } else { format!("Colima ({profile})") }, "colima", words(&["stop", profile])),
+        (".orbstack", "run") => ("OrbStack".into(), "orbctl", words(&["stop"])),
+        (_, ".rd") => ("Rancher Desktop".into(), "rdctl", words(&["shutdown"])),
+        (".docker", "run" | "desktop") => ("Docker Desktop".into(), "docker", words(&["desktop", "stop"])),
+        _ => return None,
+    })
+}
+
+pub fn stopper(e: &Engine) -> Option<Stopper> {
+    let at = PathBuf::from(e.host.strip_prefix("unix://").unwrap_or_default());
+    // (`/var/run/docker.sock` is often a link to one of these.)
+    let at = std::fs::canonicalize(&at).unwrap_or(at);
+    let (name, program, args) = match run_by(&at) {
+        Some(x) => x,
+        // Windows' pipe: Docker Desktop makes it.
+        None if cfg!(windows) && e.host.starts_with("npipe:") => ("Docker Desktop".into(), "docker", vec!["desktop".into(), "stop".into()]),
+        None => return None,
+    };
+    let program = match program {
+        "docker" => self::program(),
+        "rdctl" => at.parent().and_then(|d| crate::tools::runs_from(&d.join("bin"), program)).or_else(|| find(program, &[])),
+        p => find(p, &["/opt/homebrew/bin", "/usr/local/bin", "/Applications/OrbStack.app/Contents/MacOS/bin"]),
+    }?;
+    Some(Stopper { name, program, args })
+}
+
+/// A program that looks for others of its own (Colima for `limactl`): they're beside it, whatever
+/// the PATH says.
+fn beside(bin: &std::path::Path) -> Command {
+    let mut c = crate::tools::command(bin);
+    let path = crate::tools::search_path().into_iter().chain(bin.parent().map(PathBuf::from));
+    if let Ok(p) = std::env::join_paths(path) {
+        c.env("PATH", p);
+    }
+    c
+}
+
+/// The last thing a program complained of, without what a log puts around it
+/// (`time="…" level=fatal msg="no space left"`).
+fn last_said(all: &str) -> String {
+    let line = all.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it didn't say why").trim();
+    match line.split_once("msg=\"") {
+        Some((_, m)) => m.strip_suffix('"').unwrap_or(m).replace("\\\"", "\""),
+        None => line.to_string(),
     }
 }
 
@@ -904,6 +986,47 @@ mod tests {
         if !cfg!(windows) {
             assert_eq!(build_line(None, std::path::Path::new("/work/My Shop/Dockerfile")), "docker build -t my-shop -f '/work/My Shop/Dockerfile' '/work/My Shop'");
         }
+    }
+
+    #[test]
+    fn who_runs_an_engine_is_known_by_its_socket() {
+        let of = |p: &str| run_by(std::path::Path::new(p)).map(|(n, c, a)| format!("{n}: {c} {}", a.join(" ")));
+        assert_eq!(of("/home/sam/.colima/default/docker.sock").unwrap(), "Colima: colima stop default");
+        assert_eq!(of("/home/sam/.config/colima/work/docker.sock").unwrap(), "Colima (work): colima stop work");
+        assert_eq!(of("/home/sam/.docker/run/docker.sock").unwrap(), "Docker Desktop: docker desktop stop");
+        assert_eq!(of("/home/sam/.orbstack/run/docker.sock").unwrap(), "OrbStack: orbctl stop");
+        assert_eq!(of("/home/sam/.rd/docker.sock").unwrap(), "Rancher Desktop: rdctl shutdown");
+        for other in ["/var/run/docker.sock", "/run/user/1000/podman/podman.sock", ""] {
+            assert_eq!(of(other), None, "{other}: not ours to stop");
+        }
+    }
+
+    #[test]
+    fn what_a_program_says_is_told_without_its_log() {
+        assert_eq!(last_said("time=\"2026-12-25T09:29:45Z\" level=info msg=starting\ntime=\"2026-12-25T09:29:45Z\" level=fatal msg=\"can't run \\\"limactl\\\"\"\n\n"), "can't run \"limactl\"");
+        assert_eq!(last_said("one\nno space left\n"), "no space left");
+        assert!(last_said("  \n").contains("didn't say"));
+    }
+
+    /// With a Colima profile made for this: `OSKL_COLIMA_LIVE=<profile>`. It's started and stopped.
+    #[test]
+    fn a_real_colima_starts_and_stops() {
+        let Ok(profile) = std::env::var("OSKL_COLIMA_LIVE") else { return };
+        let colima = find("colima", &["/opt/homebrew/bin", "/usr/local/bin"]).unwrap();
+        println!("PATH {:?}, TERM {:?}, shell asked: {}", std::env::var("PATH"), std::env::var("TERM"), crate::tools::shell_path_ready().is_some());
+        let without = run(quiet(crate::system::command(&colima)).arg("list"), 30);
+        println!("as it was: {:?}", without.map(|_| "works").map_err(|e| last_said(&e)));
+        run(quiet(beside(&colima)).args(["start", &profile, "--activate=false"]), 300).unwrap();
+        let home = std::env::var("HOME").unwrap();
+        let e = Engine { name: "live".into(), host: format!("unix://{home}/.colima/{profile}/docker.sock"), current: false, context: None };
+        assert!(info(&e).unwrap().cores > 0);
+        let s = stopper(&e).expect("Colima's");
+        assert_eq!(s.name, format!("Colima ({profile})"));
+        // Told of another place, Colima finds nothing to stop, and says all is well.
+        let nowhere = Stopper { args: vec!["stop".into(), "no-such-profile".into()], ..s.clone() };
+        assert_eq!(nowhere.stop(Some(&e)), Err("it still answers".into()));
+        s.stop(Some(&e)).unwrap();
+        assert!(e.ask("GET", "/_ping", None, Duration::from_secs(4)).is_err(), "it's off");
     }
 
     /// With a real engine made for this: `OSKL_DOCKER_LIVE=unix:///…/docker.sock`. It makes a

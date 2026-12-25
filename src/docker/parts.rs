@@ -48,6 +48,25 @@ pub fn ask_volume(store: &Entity<Store>, name: String, users: usize) -> Ask {
     ask(format!("Delete the volume {label}?"), if users > 0 { "Its containers still use it, so Docker will refuse: delete them first.".into() } else { "Everything in it is lost for good: a database's data, for example.".into() }, "Delete", move |cx| store.update(cx, |s, cx| s.remove_volume(name.clone(), cx)))
 }
 
+/// Stops the engine: at once when nothing runs in it, else after saying what stops with it.
+pub fn stop_engine<V: EventEmitter<Request> + 'static>(store: &Entity<Store>, cx: &mut Context<V>) {
+    let s = store.read(cx);
+    let Some(name) = s.stopper.as_ref().map(|w| w.name.clone()) else { return };
+    let on: Vec<String> = s.containers.iter().filter(|c| c.on()).map(|c| c.name.clone()).collect();
+    if on.is_empty() {
+        return store.update(cx, |s, cx| s.stop_engine(cx));
+    }
+    let (n, more) = (on.len(), on.len().saturating_sub(10));
+    let names = on.iter().take(10).cloned().collect::<Vec<_>>().join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() };
+    let store = store.clone();
+    cx.emit(Request::Ask(ask(
+        format!("Stop {name}?"),
+        format!("{} still running and will stop too:\n\n{names}\n\nNothing is deleted: they can be started again.", if n == 1 { "A container is".to_string() } else { format!("{n} containers are") }),
+        "Stop",
+        move |cx| store.update(cx, |s, cx| s.stop_engine(cx)),
+    )));
+}
+
 /// What is wrong, and how to put it right.
 pub fn why_not(down: &Down) -> (&'static str, String) {
     match down {
@@ -64,6 +83,9 @@ pub fn instead(store: &Entity<Store>, cx: &App) -> Option<AnyElement> {
     let s = store.read(cx);
     if let Some(e) = &s.starting {
         return Some(ui::empty_state("docker", format!("Starting {}…", e.name()), "It can take a minute. Everything shows here once it answers.").into_any_element());
+    }
+    if let Some(name) = &s.stopping {
+        return Some(ui::empty_state("docker", format!("Stopping {name}…"), "What runs in it is stopped first.").into_any_element());
     }
     let down = match &s.state {
         State::Up => return None,

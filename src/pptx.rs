@@ -146,7 +146,7 @@ fn read_deck(path: &Path, text: Arc<gpui::TextSystem>) -> Result<Pages, String> 
     if pages.is_empty() {
         return Err("there are no slides in it".into());
     }
-    Ok(Pages { pages, _media: deck.media, slides: true })
+    Ok(Pages { pages, _media: deck.media, slides: true, heads: Vec::new() })
 }
 
 fn placeholder(sp: &Node) -> Option<&Node> {
@@ -551,7 +551,7 @@ impl Deck {
                 Some(s) => s,
                 None => Spacing::Times(1. - tight),
             };
-            let style = Lines { align: look.align.unwrap_or(0), left: look.left.unwrap_or(0.), right: 0., first: look.first.unwrap_or(0.), spacing, tabs: look.tabs.clone().unwrap_or_default(), tab: 72., nowrap };
+            let style = Lines { align: look.align.unwrap_or(0), left: look.left.unwrap_or(0.), right: 0., first: look.first.unwrap_or(0.), spacing, tabs: look.tabs.clone().unwrap_or_default(), tab: 72., nowrap, around: 0. };
             self.line += 1;
             let mut read = Reading { line: self.line, piece: 0, join: "", aside: !around.own };
             for line in Breaker::new(&self.fonts, &rich, &style, &end).rest(width, &mut read) {

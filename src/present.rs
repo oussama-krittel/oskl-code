@@ -9,8 +9,6 @@ pub(super) struct Shown {
     ours: bool,
     /// It got there: leaving it from macOS leaves this too.
     there: bool,
-    /// Slides were being read down, not one at a time.
-    single: bool,
     note: Option<Task<()>>,
 }
 
@@ -24,7 +22,7 @@ impl Workspace {
             return self.flash("Full screen shows documents, sheets, slides, PDFs and pictures: open one first".into(), false, cx);
         };
         let view = view.clone();
-        let single = view.update(cx, |v, cx| v.set_bare(true, false, cx));
+        view.update(cx, |v, cx| v.set_bare(true, cx));
         let ours = !window.is_fullscreen();
         if ours {
             window.toggle_fullscreen();
@@ -40,13 +38,13 @@ impl Workspace {
             })
             .ok();
         });
-        self.shown = Some(Shown { view, ours, there: !ours, single, note: Some(note) });
+        self.shown = Some(Shown { view, ours, there: !ours, note: Some(note) });
         cx.notify();
     }
 
     pub(super) fn end_present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.shown.take() else { return };
-        s.view.update(cx, |v, cx| v.set_bare(false, s.single, cx));
+        s.view.update(cx, |v, cx| v.set_bare(false, cx));
         if s.ours && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
@@ -65,6 +63,7 @@ impl Workspace {
             cx.defer_in(window, |ws, window, cx| ws.end_present(window, cx));
         }
         let slides = s.view.read(cx).is_slides(cx);
+        let pages = s.view.read(cx).has_pages();
         let note = s.note.is_some().then(|| {
             div().absolute().bottom(px(28.)).left_0().right_0().flex().justify_center().child(
                 div()
@@ -75,7 +74,7 @@ impl Workspace {
                     .bg(gpui::black().opacity(0.72))
                     .text_size(px(13.))
                     .text_color(gpui::white())
-                    .child(if slides { "→ and ← go through the slides. Esc leaves." } else { "Esc leaves full screen." }),
+                    .child(if slides { "→ and ← go through the slides. Esc leaves." } else if pages { "→ and ← turn the pages. Esc leaves." } else { "Esc leaves full screen." }),
             )
         });
         let view = s.view.clone();

@@ -63,9 +63,15 @@ impl Workspace {
 
     /// Picture files dropped on a Markdown page (shown as text, or rendered beside its text) go
     /// into its `assets/` folder and into the text; whatever else was dropped is handed back.
-    pub(super) fn drop_pictures_on_page(&mut self, paths: Vec<PathBuf>, pane: usize, zone: DropZone, cx: &mut Context<Self>) -> Vec<PathBuf> {
+    pub(super) fn drop_pictures_on_page(&mut self, paths: Vec<PathBuf>, pane: usize, zone: DropZone, window: &mut Window, cx: &mut Context<Self>) -> Vec<PathBuf> {
         if zone != DropZone::Center || !paths.iter().any(|p| crate::md_write::is_picture(p)) {
             return paths;
+        }
+        // On a page alone in its tab: they go in its text, which shows where it was being read.
+        if let Some(ix) = self.pane(pane).and_then(|p| p.active).and_then(|t| self.tab_ix(t))
+            && self.md_page_alone(ix, cx)
+        {
+            self.md_text_instead(ix, window, cx);
         }
         let editor = self.pane(pane).and_then(|p| p.active).and_then(|t| self.tab_ix(t)).and_then(|ix| match &self.tabs[ix].kind {
             TabKind::Editor(e) => Some(e.clone()),

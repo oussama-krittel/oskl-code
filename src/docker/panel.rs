@@ -468,6 +468,7 @@ impl Render for DockerPanel {
         let s = self.store.read(cx);
         let (several, up) = (s.engines.len() > 1, s.state == State::Up);
         let engine = s.engine.as_ref().map(|e| e.name.clone());
+        let stop = s.stopper.as_ref().filter(|_| up && s.stopping.is_none()).map(|w| w.name.clone());
         let body = match parts::instead(&self.store, cx) {
             Some(off) => off,
             None => {
@@ -530,6 +531,9 @@ impl Render for DockerPanel {
                         )
                     })
                     .child(ui::icon_button("docker-board", "dashboard").debug_selector(|| "docker-board".into()).tooltip(ui::tooltip("Dashboard: everything in a tab, with live numbers")).on_click(cx.listener(|_, _, _, cx| cx.emit(Request::OpenDocker(Open::Board(Section::Containers))))))
+                    .children(stop.map(|name| {
+                        ui::icon_button("docker-stop-engine", "power").debug_selector(|| "docker-stop-engine".into()).tooltip(ui::tooltip_text(format!("Stop {name}"))).on_click(cx.listener(|p, _, _, cx| parts::stop_engine(&p.store, cx)))
+                    }))
                     .child(ui::icon_button("docker-refresh", "refresh").debug_selector(|| "docker-refresh".into()).tooltip(ui::tooltip("Refresh (r)")).on_click(cx.listener(|p, _, _, cx| p.store.update(cx, |s, cx| s.refresh(cx))))),
             )
             .when(up, |d| d.child(div().flex().flex_none().mx(px(12.)).mb(px(6.)).child(ui::field(self.filter.clone(), typing).flex_1())))

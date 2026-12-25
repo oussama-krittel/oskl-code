@@ -4,7 +4,7 @@
 //! engine's own news (`/events`) says when to read again, and the containers on screen are
 //! counted every two seconds. When nothing is drawn any more, all of it stops.
 
-use super::{Act, Container, Count, Disk, Down, Engine, Fail, Image, Info, NewContainer, Network, Rubbish, Starter, Volume};
+use super::{Act, Container, Count, Disk, Down, Engine, Fail, Image, Info, NewContainer, Network, Rubbish, Starter, Stopper, Volume};
 use super::compose::Project;
 use gpui::prelude::*;
 use gpui::*;
@@ -113,6 +113,9 @@ pub struct Store {
     /// Images, volumes and networks being deleted, and what is being cleaned.
     pub going: HashSet<String>,
     pub starting: Option<Starter>,
+    /// How the engine used is stopped, when it can be from here; and its name while it's stopping.
+    pub stopper: Option<Stopper>,
+    pub stopping: Option<String>,
     wanted: HashSet<Want>,
     /// In the last round: what is wanted and wasn't has just come on screen.
     before: HashSet<Want>,
@@ -239,7 +242,7 @@ impl Store {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
+        if self.reading || self.stopping.is_some() {
             self.news = true;
             return;
         }
@@ -249,12 +252,12 @@ impl Store {
         let (images, volumes, networks) = (has(Want::Images) || self.images.is_some(), has(Want::Volumes) || self.volumes.is_some(), has(Want::Networks) || self.networks.is_some());
         cx.spawn(async move |s, cx| {
             let read = cx.background_spawn(async move {
-                let (engine, info) = match engine {
+                let (engine, met) = match engine {
                     Some(e) => (e, None),
                     None => {
                         let e = super::choose(picked.as_ref())?;
-                        let i = super::info(&e).ok();
-                        (e, i)
+                        let met = (super::info(&e).ok(), super::stopper(&e));
+                        (e, Some(met))
                     }
                 };
                 let bad = |f: Fail| match f {
@@ -263,21 +266,26 @@ impl Store {
                 };
                 let all = super::containers(&engine).map_err(bad)?;
                 let get = |on: bool| on.then_some(&engine);
-                Ok((all, get(images).map(super::images), get(volumes).map(super::volumes), get(networks).map(super::networks), info, engine.clone()))
+                Ok((all, get(images).map(super::images), get(volumes).map(super::volumes), get(networks).map(super::networks), met, engine.clone()))
             });
             let read: Result<_, Down> = read.await;
             let engines = if first { cx.background_spawn(async { super::engine::engines() }).await } else { Vec::new() };
             s.update(cx, |s, cx| {
                 s.reading = false;
+                // Being stopped: what it said meanwhile doesn't matter.
+                if s.stopping.is_some() {
+                    return;
+                }
                 if first {
                     s.engines = engines;
                 }
                 match read {
-                    Ok((all, images, volumes, networks, info, engine)) => {
+                    Ok((all, images, volumes, networks, met, engine)) => {
                         s.usage.retain(|id, _| all.iter().any(|c| c.id == *id && c.on()));
                         (s.state, s.containers, s.engine, s.starting) = (State::Up, all, Some(engine), None);
-                        if let Some(i) = info {
-                            s.info = i;
+                        if let Some((info, stopper)) = met {
+                            s.info = info.unwrap_or_default();
+                            s.stopper = stopper;
                         }
                         // (One that couldn't be read this time stays as it was.)
                         s.images = images.and_then(Result::ok).or(s.images.take());
@@ -549,6 +557,40 @@ impl Store {
                 }
                 // (An app goes on starting after it's opened: asked until it answers.)
                 s.refresh(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stops the engine used, and with it all that runs in it.
+    pub fn stop_engine(&mut self, cx: &mut Context<Self>) {
+        let Some(with) = self.stopper.clone().filter(|_| self.stopping.is_none()) else { return };
+        self.stopping = Some(with.name.clone());
+        self.listening = None;
+        let engine = self.engine.clone();
+        cx.notify();
+        cx.spawn(async move |s, cx| {
+            let w = with.clone();
+            let how = cx.background_spawn(async move { w.stop(engine.as_ref()) }).await;
+            s.update(cx, |s, cx| {
+                s.stopping = None;
+                match how {
+                    Ok(()) => {
+                        // What it had is gone with it.
+                        (s.state, s.engine, s.stopper) = (State::Asking, None, None);
+                        (s.images, s.volumes, s.networks, s.disk) = (None, None, None, None);
+                        s.containers.clear();
+                        s.usage.clear();
+                        s.totals.clear();
+                        s.say(format!("{} is stopped", with.name), false, cx);
+                    }
+                    Err(e) => s.say(format!("{} didn't stop: {e}", with.name), true, cx),
+                }
+                if !super::off_stage() {
+                    s.refresh(cx);
+                }
                 cx.notify();
             })
             .ok();

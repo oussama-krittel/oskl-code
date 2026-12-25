@@ -22,6 +22,25 @@ impl PreviewView {
         }));
     }
 
+    /// The text is open in an editor now: the page follows what's typed there.
+    pub fn attach(&mut self, editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source.as_ref() == Some(&editor) {
+            return;
+        }
+        self._sub = Some(cx.observe_in(&editor, window, |view, _, window, cx| view.source_changed(window, cx)));
+        self.followed = Some(editor.read(cx).cursor_rc().0);
+        self.source = Some(editor);
+        self.kept = None;
+        self.rebuild(cx);
+    }
+
+    /// The text's tab is gone: from now on the page shows the file, and follows it on disk.
+    pub fn detach(&mut self, cx: &mut Context<Self>) {
+        (self.source, self._sub, self.refresh_task) = (None, None, None);
+        (self.followed, self.follow) = (None, None);
+        self.rebuild(cx);
+    }
+
     /// Re-reads the text (or picture) and redraws.
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.version = self.source.as_ref().map(|e| e.read(cx).buf.version());

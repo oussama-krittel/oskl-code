@@ -2,6 +2,7 @@
 //! screen are drawn, and the pictures of the others are let go of.
 
 use super::{Cmd, Item, Order, Page, Pages, Paint, Shape};
+use crate::headings::{self, Headings};
 use crate::theme;
 use crate::ui::px;
 use gpui::prelude::*;
@@ -13,6 +14,17 @@ use std::sync::Arc;
 
 /// Room around a page.
 const GAP: f32 = 16.;
+/// The least width the headings beside the pages leave them.
+const HEADS_PAGE_W: f32 = 660.;
+
+/// How it was before full screen, to go back to.
+struct Before {
+    zoom: f32,
+    hx: f32,
+    single: bool,
+    top: ListOffset,
+    at: usize,
+}
 
 pub struct PagesView {
     pages: Pages,
@@ -22,8 +34,11 @@ pub struct PagesView {
     /// One page at a time, filling the view.
     single: bool,
     at: usize,
-    /// Nothing but the page (full screen).
+    /// Nothing but the page (full screen), and what was before it.
     bare: bool,
+    before: Option<Before>,
+    /// How far a page bigger than the view is moved, when they show one at a time.
+    pan: (f32, f32),
     /// Scrolled sideways, when a page is wider than the view.
     hx: f32,
     sideways: Option<bool>,
@@ -35,6 +50,13 @@ pub struct PagesView {
     index: Vec<(Order, u32, u32)>,
     pub sel: crate::sel::Selection,
     pub area: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The whole view's width, the headings with it.
+    width: Rc<std::cell::Cell<f32>>,
+    headings: Headings,
+    small: std::cell::RefCell<super::small::Smaller>,
+    /// Copies of pictures to make, asked for while drawing.
+    to_make: std::cell::RefCell<Vec<(PathBuf, u32)>>,
+    sharp: std::cell::Cell<f32>,
 }
 
 fn index(pages: &Pages) -> Vec<(Order, u32, u32)> {
@@ -56,6 +78,8 @@ impl PagesView {
             single: false,
             at: 0,
             bare: false,
+            before: None,
+            pan: (0., 0.),
             hx: 0.,
             sideways: None,
             last_scroll: None,
@@ -65,6 +89,11 @@ impl PagesView {
             pages,
             sel: Default::default(),
             area: Default::default(),
+            width: Default::default(),
+            headings: Default::default(),
+            small: Default::default(),
+            to_make: Default::default(),
+            sharp: std::cell::Cell::new(2.),
         }
     }
 
@@ -78,6 +107,7 @@ impl PagesView {
         self.list.reset(pages.pages.len());
         self.index = index(&pages);
         self.pages = pages;
+        self.small.borrow_mut().clear();
         self.error = error;
         self.at = self.at.min(self.pages.pages.len().saturating_sub(1));
         self.sel.clear();
@@ -106,6 +136,8 @@ impl PagesView {
 
     pub fn show(&mut self, page: usize, cx: &mut Context<Self>) {
         self.at = page.min(self.len().saturating_sub(1));
+        // (A bigger one starts at its top.)
+        self.pan = (0., f32::MAX);
         self.list.scroll_to(ListOffset { item_ix: self.at, offset_in_item: gpui::px(0.) });
         cx.notify();
     }
@@ -122,15 +154,27 @@ impl PagesView {
         }
     }
 
+    /// Full screen: the page being read, whole, one at a time, whatever the zoom was. And back: as
+    /// it was, at the page got to.
     pub fn set_bare(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.bare = on;
+        if on == self.bare {
+            return;
+        }
         let at = self.current();
-        self.list.reset(self.len());
-        self.show(at, cx);
-    }
-
-    pub fn is_single(&self) -> bool {
-        self.single
+        self.bare = on;
+        if on {
+            self.before = Some(Before { zoom: self.zoom, hx: self.hx, single: self.single, top: self.list.logical_scroll_top(), at });
+            (self.zoom, self.hx, self.single) = (1., 0., true);
+            self.show(at, cx);
+        } else if let Some(b) = self.before.take() {
+            (self.zoom, self.hx, self.single) = (b.zoom, b.hx, b.single);
+            self.list.reset(self.len());
+            self.show(at, cx);
+            if at == b.at {
+                self.list.scroll_to(b.top);
+            }
+        }
+        cx.notify();
     }
 
     pub fn pinch(&mut self, magnify: f32, cx: &mut Context<Self>) {
@@ -189,6 +233,14 @@ impl PagesView {
         (widest + GAP * 2. - w).max(0.)
     }
 
+    /// How far a page shown alone can be moved each way.
+    fn loose(&self) -> (f32, f32) {
+        let area = self.area.get().size;
+        let Some(p) = self.pages.pages.get(self.at) else { return (0., 0.) };
+        let k = self.scale(p);
+        (((p.w * k - area.width / gpui::px(1.)) / 2.).max(0.), ((p.h * k - area.height / gpui::px(1.)) / 2.).max(0.))
+    }
+
     fn scroll(&mut self, ev: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let d = ev.delta.pixel_delta(window.line_height());
         let (dx, dy) = (d.x / gpui::px(1.), d.y / gpui::px(1.));
@@ -199,6 +251,13 @@ impl PagesView {
         }
         let fresh = self.sideways.is_none();
         let side = *self.sideways.get_or_insert(dx.abs() > dy.abs());
+        if self.single && self.zoom > 1.01 {
+            // Bigger than the view: moved around in it.
+            cx.stop_propagation();
+            let most = self.loose();
+            self.pan = ((self.pan.0 + dx).clamp(-most.0, most.0), (self.pan.1.min(most.1) + dy).clamp(-most.1, most.1));
+            return cx.notify();
+        }
         if self.single {
             cx.stop_propagation();
             // One swipe (or turn of the wheel), one slide.
@@ -239,6 +298,7 @@ impl PagesView {
             "space" if paged => self.step(!m.shift, cx),
             "pagedown" if paged => self.step(true, cx),
             "pageup" if paged => self.step(false, cx),
+            "escape" if self.headings.close() => cx.notify(),
             "home" => self.show(0, cx),
             "end" => self.show(self.len() - 1, cx),
             k @ ("down" | "up" | "pagedown" | "pageup" | "space") => {
@@ -277,10 +337,15 @@ impl PagesView {
                 Item::Shape { x, y, shape } => shapes.push((*x, *y, shape.clone())),
                 Item::Fill { x, y, w, h, color } => out = out.child(div().absolute().left(at(*x)).top(at(*y)).w(at(*w).max(gpui::px(0.5))).h(at(*h).max(gpui::px(0.5))).bg(theme::c(*color))),
                 Item::Image { x, y, w, h, path, crop } => {
-                    self.seen.borrow_mut().insert(path.clone());
                     let [l, t, r, b] = *crop;
                     let (fw, fh) = (w / (1. - l - r).max(0.01), h / (1. - t - b).max(0.01));
-                    let picture = img(path.clone()).absolute().left(at(-l * fw)).top(at(-t * fh)).w(at(fw)).h(at(fh)).object_fit(gpui::ObjectFit::Fill);
+                    // One much bigger than it shows here: its smaller copy.
+                    let (path, make) = self.small.borrow_mut().best(path, fw * k * self.sharp.get());
+                    if let Some(by) = make {
+                        self.to_make.borrow_mut().push((path.clone(), by));
+                    }
+                    self.seen.borrow_mut().insert(path.clone());
+                    let picture = img(path).absolute().left(at(-l * fw)).top(at(-t * fh)).w(at(fw)).h(at(fh)).object_fit(gpui::ObjectFit::Fill);
                     out = out.child(div().absolute().left(at(*x)).top(at(*y)).w(at(*w)).h(at(*h)).overflow_hidden().child(picture));
                 }
                 Item::Text(t) => {
@@ -310,9 +375,60 @@ impl PagesView {
         flush(&mut shapes, out).into_any_element()
     }
 
-    fn render_item(&mut self, ix: usize, _: &mut Context<Self>) -> AnyElement {
+    /// Makes the smaller copies of pictures asked for while drawing.
+    fn make_smaller(&mut self, cx: &mut Context<Self>) {
+        for (path, by) in self.to_make.take() {
+            cx.spawn(async move |v, cx| {
+                let from = path.clone();
+                let copy = cx.background_spawn(async move { super::small::make(&from, by) }).await;
+                v.update(cx, |v, cx| {
+                    v.small.borrow_mut().done(path, by, copy);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let last = ix + 1 == self.len();
-        div().w_full().pt(gpui::px(GAP)).when(last, |d| d.pb(gpui::px(GAP * 2.))).flex().justify_center().child(div().relative().left(gpui::px(-self.hx)).flex_none().child(self.page(ix))).into_any_element()
+        let page = self.page(ix);
+        self.make_smaller(cx);
+        div().w_full().pt(gpui::px(GAP)).when(last, |d| d.pb(gpui::px(GAP * 2.))).flex().justify_center().child(div().relative().left(gpui::px(-self.hx)).flex_none().child(page)).into_any_element()
+    }
+}
+
+/// The headings, beside the pages.
+impl PagesView {
+    /// Which heading is being read: the last one at or above the top of the view.
+    fn reading(&self) -> usize {
+        let top = self.list.logical_scroll_top();
+        let Some(p) = self.pages.pages.get(top.item_ix) else { return 0 };
+        // (A little under the top: the one just gone to.)
+        let y = (top.offset_in_item / gpui::px(1.) - GAP + 48.) / self.scale(p);
+        self.pages.heads.iter().rposition(|h| (h.page, h.y) <= (top.item_ix, y)).unwrap_or(0)
+    }
+
+    fn go(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(h) = self.pages.heads.get(ix) else { return };
+        let k = self.pages.pages.get(h.page).map_or(1., |p| self.scale(p));
+        self.list.scroll_to(ListOffset { item_ix: h.page, offset_in_item: gpui::px((GAP + h.y * k - 24.).max(0.)) });
+        cx.notify();
+    }
+
+    /// The headings, in the empty space beside the pages or opened over them.
+    fn render_heads(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // (How wide the view is isn't known before it's first drawn.)
+        if self.bare || self.single || self.pages.slides || self.error.is_some() || self.width.get() <= 0. {
+            self.headings.close();
+            return None;
+        }
+        let heads = self.pages.heads.iter().map(|h| (h.level, h.text.clone())).collect();
+        let room = self.width.get() >= HEADS_PAGE_W + headings::width() / gpui::px(1.);
+        let kind = headings::Kind { name: "doc-outline", title: "In this document", ink: headings::Ink::paper() };
+        let here = self.reading();
+        self.headings.render(kind, heads, here, room, |v| &mut v.headings, |v, i, cx| v.go(i, cx), cx)
     }
 }
 
@@ -375,6 +491,7 @@ impl Render for PagesView {
             self.loaded.remove(&gone);
         }
         self.loaded.extend(seen);
+        self.sharp.set(window.scale_factor());
         self.sel.begin_frame();
         let most = self.wide() / 2.;
         self.hx = self.hx.clamp(-most, most);
@@ -383,12 +500,19 @@ impl Render for PagesView {
         let count = self.len();
         let body: AnyElement = match &self.error {
             Some(e) => div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child(format!("Can't show this file: {e}.")).into_any_element(),
-            None if self.single => div().size_full().flex().items_center().justify_center().overflow_hidden().child(self.page(self.at)).into_any_element(),
+            None if self.single => {
+                let most = self.loose();
+                self.pan = (self.pan.0.clamp(-most.0, most.0), self.pan.1.clamp(-most.1, most.1));
+                div().size_full().flex().items_center().justify_center().overflow_hidden().child(div().relative().flex_none().left(gpui::px(self.pan.0)).top(gpui::px(self.pan.1)).child(self.page(self.at))).into_any_element()
+            }
             None => list(self.list.clone(), cx.processor(|v: &mut PagesView, ix: usize, _, cx| v.render_item(ix, cx))).size_full().into_any_element(),
         };
+        let heads = self.render_heads(cx);
+        self.make_smaller(cx);
         let sel = self.sel.clone();
         let bar = !self.bare && count > 0;
         let back = match (self.bare && (self.single || self.pages.slides), self.pages.slides || self.bare) {
+            (true, _) if !self.pages.slides => 0x3a3d41,
             (true, _) => 0x000000,
             (_, true) => 0x3a3d41,
             _ => 0xE3E4E6,
@@ -407,12 +531,27 @@ impl Render for PagesView {
             .size_full()
             .flex()
             .flex_col()
-            .child(
+            .child(div().flex().flex_1().min_h_0().relative().bg(theme::c(back)).child(
+                gpui::canvas(
+                    {
+                        let width = self.width.clone();
+                        move |b, window, _| {
+                            let now = b.size.width / gpui::px(1.);
+                            if (width.replace(now) - now).abs() > 0.5 {
+                                window.refresh();
+                            }
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            ).child(
                 div()
                     .relative()
                     .flex_1()
-                    .min_h_0()
-                    .bg(theme::c(back))
+                    .min_w_0()
+                    .h_full()
                     .child(
                         gpui::canvas(
                             move |b, window, _| {
@@ -437,7 +576,7 @@ impl Render for PagesView {
                         .size_full(),
                     )
                     .child(body),
-            )
+            ).children(heads))
             .when(bar, |d| {
                 let name = if self.pages.slides { "Slide" } else { "Page" };
                 d.child(
@@ -467,3 +606,113 @@ impl Render for PagesView {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::Head;
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+
+    fn view(cx: &mut TestAppContext, w: f32) -> (Entity<PagesView>, &mut VisualTestContext) {
+        cx.update(crate::keybindings::init_kit);
+        let head = |i: usize| Head { level: 1 + (i % 2) as u8, text: format!("{}. Shelf", i + 1).into(), page: i, y: 100. };
+        let pages = Pages { pages: (0..6).map(|_| Page { w: 600., h: 800., items: Vec::new() }).collect(), heads: (0..6).map(head).collect(), ..Default::default() };
+        let (v, cx) = cx.add_window_view(|_, _| PagesView::new(Ok(pages)));
+        cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(700.)));
+        draw(cx);
+        (v, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, _| w.refresh());
+        }
+        cx.run_until_parked();
+    }
+
+    fn at(cx: &mut VisualTestContext, sel: &'static str) -> gpui::Point<Pixels> {
+        cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel} on screen")).center()
+    }
+
+    #[gpui::test]
+    fn full_screen_is_the_page_being_read_and_goes_back_as_it_was(cx: &mut TestAppContext) {
+        let (v, cx) = view(cx, 1200.);
+        v.update(cx, |v, cx| {
+            v.pinch(1., cx);
+            v.list.scroll_to(ListOffset { item_ix: 3, offset_in_item: gpui::px(120.) });
+        });
+        draw(cx);
+        let was = v.read_with(cx, |v, _| (v.zoom, v.list.logical_scroll_top()));
+        assert_eq!(was.0, 2.);
+        v.update(cx, |v, cx| v.set_bare(true, cx));
+        draw(cx);
+        assert_eq!(v.read_with(cx, |v, _| (v.current(), v.zoom, v.single)), (3, 1., true), "that page, whole");
+        let page = cx.debug_bounds("page-3").unwrap();
+        assert!((page.size.height - gpui::px(700.)).abs() < gpui::px(1.), "as tall as the screen: {page:?}");
+        assert!(cx.debug_bounds("doc-outline").is_none() && cx.debug_bounds("doc-outline-show").is_none());
+        // Not moved: back to the very same place and zoom.
+        v.update(cx, |v, cx| v.set_bare(false, cx));
+        draw(cx);
+        let now = v.read_with(cx, |v, _| (v.zoom, v.list.logical_scroll_top()));
+        assert_eq!((now.0, now.1.item_ix, now.1.offset_in_item), (was.0, was.1.item_ix, was.1.offset_in_item));
+        // The arrows turn pages, and it goes back to the one got to.
+        v.update(cx, |v, cx| {
+            v.set_bare(true, cx);
+            v.step(true, cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("page-4").is_some());
+        v.update(cx, |v, cx| v.set_bare(false, cx));
+        draw(cx);
+        assert_eq!(v.read_with(cx, |v, _| (v.current(), v.zoom, v.single)), (4, 2., false));
+    }
+
+    #[gpui::test]
+    fn headings_are_in_the_space_beside_the_pages_or_open_over_them(cx: &mut TestAppContext) {
+        let (v, cx) = view(cx, 1200.);
+        let shown = |cx: &mut VisualTestContext| (cx.debug_bounds("doc-outline").is_some(), cx.debug_bounds("doc-outline-show").is_some());
+        let click = |cx: &mut VisualTestContext, sel: &'static str| {
+            let to = at(cx, sel);
+            cx.simulate_click(to, Modifiers::none());
+            draw(cx);
+        };
+        assert_eq!(shown(cx), (true, false), "there's room");
+        let (page, list) = (cx.debug_bounds("page-0").unwrap(), cx.debug_bounds("doc-outline").unwrap());
+        assert!(list.left() > page.right(), "beside the page, not on it: {list:?} {page:?}");
+        click(cx, "doc-outline-3");
+        assert_eq!(v.read_with(cx, |v, _| (v.list.logical_scroll_top().item_ix, v.reading())), (3, 3));
+        // Closed and opened again, and the page takes the room meanwhile.
+        click(cx, "doc-outline-hide");
+        assert_eq!(shown(cx), (false, true));
+        assert!(cx.debug_bounds("page-3").unwrap().center().x > page.center().x + gpui::px(100.));
+        click(cx, "doc-outline-show");
+        assert_eq!(shown(cx), (true, false));
+
+        // No room: only the button, over the page; the list opens there and the page doesn't move.
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(700.)));
+        draw(cx);
+        assert_eq!(shown(cx), (false, true));
+        let page = cx.debug_bounds("page-3").unwrap();
+        click(cx, "doc-outline-show");
+        assert_eq!(shown(cx), (true, false));
+        assert_eq!(cx.debug_bounds("page-3").unwrap(), page);
+        // A heading goes there and closes it; so does a click anywhere else, Esc, and the cross.
+        click(cx, "doc-outline-1");
+        assert_eq!((v.read_with(cx, |v, _| v.reading()), shown(cx)), (1, (false, true)));
+        click(cx, "doc-outline-show");
+        cx.simulate_click(point(gpui::px(100.), gpui::px(400.)), Modifiers::none());
+        draw(cx);
+        assert_eq!((v.read_with(cx, |v, _| v.reading()), shown(cx)), (1, (false, true)));
+        click(cx, "doc-outline-show");
+        click(cx, "doc-outline-hide");
+        assert_eq!(shown(cx), (false, true));
+        click(cx, "doc-outline-show");
+        let esc = KeyDownEvent { keystroke: gpui::Keystroke::parse("escape").unwrap(), is_held: false, prefer_character_input: false };
+        assert!(v.update(cx, |v, cx| v.key(&esc, cx)) && !v.update(cx, |v, cx| v.key(&esc, cx)), "once: then it's for others");
+        draw(cx);
+        // With room again it's beside the page, as it was left there.
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        draw(cx);
+        assert_eq!(shown(cx), (true, false));
+    }
+}

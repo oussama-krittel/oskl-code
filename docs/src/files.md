@@ -40,10 +40,10 @@ In a file, ⌘F finds and ⌥⌘F replaces. With several lines selected, the sea
 ## Previews
 
 - **Pictures** (PNG, JPEG, GIF, WebP and more) open as pictures with their size; a click switches the background between dark and light.
-- **Markdown and SVG:** ⇧⌘V shows the page in place, ⌃⌘V beside the text, following as you type.
+- **Markdown and SVG:** ⇧⌘V shows the page in place, ⌃⌘V beside the text, following as you type. A page's headings are listed beside it, with the one you're reading marked; a click goes there. When there's no room, a small button at the top opens them over the page, until you click.
 - **PDF** pages, with their text selectable.
-- **Word** (.docx) shows as real pages: fonts, tables, pictures, headers, footers and page numbers.
+- **Word** (.docx) shows as real pages: fonts, tables, pictures, headers, footers and page numbers. Its headings are listed the same way as a Markdown page's.
 - **PowerPoint** (.pptx) shows its slides, with their shapes, charts, tables and pictures. **One at a time** fits a slide to the split; the arrow keys go through them.
 - **Excel** (.xlsx, and the older .xls) shows a table per sheet, big files included; **CSV** a table.
-- **Full screen:** ⌘Enter, `:present` or the button in the split's bar shows a document, a sheet, slides or a picture on the whole screen. The arrows turn pages, Esc comes back.
+- **Full screen:** ⌘Enter, `:present` or the button in the split's bar shows a document, a sheet, slides or a picture on the whole screen. It opens at the page you were on, each page as high as the screen; the arrows turn pages, and Esc comes back with the zoom you had.
 - **`.env` files** show their values as dots except on the cursor's line, here and in diffs and search results, so sharing your screen is safe.

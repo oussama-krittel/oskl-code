@@ -216,7 +216,7 @@ impl Workspace {
         // updated isn't allowed).
         let me = cx.entity();
         let (mut unsaved, mut busy) = self.in_the_way(cx);
-        let others: Vec<Entity<Workspace>> = WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).filter(|w| *w != me).collect());
+        let others: Vec<Entity<Workspace>> = ws_windows::WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).filter(|w| *w != me).collect());
         for ws in others {
             let (n, running) = ws.read(cx).in_the_way(cx);
             unsaved += n;

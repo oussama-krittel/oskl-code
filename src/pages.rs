@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod small;
 mod view;
 pub use view::PagesView;
 
@@ -47,9 +48,10 @@ pub struct Face {
 
 /// (asked, shown in, its size for the same width, line height)
 const STAND_INS: &[(&str, &str, f32, f32)] = &[
-    ("calibri", "Helvetica Neue", 0.9, 1.22),
-    ("calibri light", "Helvetica Neue", 0.9, 1.22),
-    ("carlito", "Helvetica Neue", 0.9, 1.22),
+    // (Carlito comes with the app: `carlito`.)
+    ("calibri", "Carlito", 1., 1.2207),
+    ("calibri light", "Carlito", 1., 1.2207),
+    ("carlito", "Carlito", 1., 1.2207),
     ("aptos", "Helvetica Neue", 0.97, 1.22),
     ("aptos display", "Helvetica Neue", 0.95, 1.22),
     ("aptos narrow", "Arial Narrow", 1.05, 1.22),
@@ -121,6 +123,9 @@ impl Fonts {
             };
             Face { family: family.into(), scale: 0.97, line: 1.2 }
         };
+        if face.family == "Carlito" && !theme::has_font("Carlito") {
+            carlito(&self.text);
+        }
         #[cfg(not(target_os = "macos"))]
         let face = there(face);
         self.faces.borrow_mut().insert(name.clone(), face.clone());
@@ -137,6 +142,27 @@ impl Fonts {
         };
         (font, l.size * f.scale * if l.raise != 0 { 0.65 } else { 1. }, l.size * f.line)
     }
+}
+
+/// Carlito (SIL Open Font License: assets/fonts/carlito), made as wide as Calibri letter by letter,
+/// so that a document breaks its lines and pages where Word does. Read, and in memory, only once a
+/// document asks for it.
+fn carlito(text: &TextSystem) {
+    static ONCE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+    let me = text as *const TextSystem as usize;
+    let mut done = ONCE.lock().unwrap_or_else(|e| e.into_inner());
+    if done.contains(&me) {
+        return;
+    }
+    done.push(me);
+    macro_rules! font {
+        ($name:literal) => {
+            include_bytes!(concat!("../assets/fonts/carlito/Carlito-", $name, ".ttf.z")).as_slice()
+        };
+    }
+    let fonts = [font!("Regular"), font!("Bold"), font!("Italic"), font!("BoldItalic")];
+    let fonts = fonts.iter().filter_map(|z| miniz_oxide::inflate::decompress_to_vec_zlib(z).ok()).map(std::borrow::Cow::Owned).collect();
+    text.add_fonts(fonts).ok();
 }
 
 /// The Mac fonts above by what there is outside macOS: the first installed (the last comes with the
@@ -228,6 +254,15 @@ pub struct Page {
     pub items: Vec<Item>,
 }
 
+/// A heading: how deep it is (from 1), its text, and where it stands (its page, points from its top).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    pub level: u8,
+    pub text: SharedString,
+    pub page: usize,
+    pub y: f32,
+}
+
 /// Pages ready to show, with the pictures they use (their files go when it does).
 #[derive(Default)]
 pub struct Pages {
@@ -235,6 +270,7 @@ pub struct Pages {
     pub _media: crate::office::Media,
     /// One at a time (slides), rather than read down.
     pub slides: bool,
+    pub heads: Vec<Head>,
 }
 
 // ---------------------------------------------------------------- text into lines
@@ -246,6 +282,8 @@ pub struct Object {
     pub h: f32,
     pub path: PathBuf,
     pub crop: [f32; 4],
+    /// Its outline: how wide, and its color.
+    pub edge: Option<(f32, u32)>,
 }
 
 /// In a paragraph's text: a line break, a page break, a column break, an object.
@@ -321,11 +359,27 @@ pub struct Lines {
     pub tab: f32,
     /// Lines never break by themselves.
     pub nowrap: bool,
+    /// Room left on each side of a picture in the text (Google Docs does), whose size is then of
+    /// whole pixels, and which stands on the line like a letter.
+    pub around: f32,
+}
+
+impl Lines {
+    /// The room around a picture, with its outline.
+    fn around(&self, o: &Object) -> f32 {
+        self.around + if self.around > 0. && o.edge.is_some() { 1.125 } else { 0. }
+    }
+
+    /// A picture's size on the line.
+    fn object(&self, o: &Object) -> (f32, f32) {
+        let whole = |v: f32| if self.around > 0. { ((v / 0.75).round() * 0.75).max(0.75) } else { v };
+        (whole(o.w), whole(o.h))
+    }
 }
 
 impl Default for Lines {
     fn default() -> Self {
-        Lines { align: 0, left: 0., right: 0., first: 0., spacing: Spacing::Times(1.), tabs: Vec::new(), tab: 36., nowrap: false }
+        Lines { align: 0, left: 0., right: 0., first: 0., spacing: Spacing::Times(1.), tabs: Vec::new(), tab: 36., nowrap: false, around: 0. }
     }
 }
 
@@ -481,7 +535,7 @@ impl<'a> Breaker<'a> {
                 _ => What::Word,
             };
             if what != What::Word {
-                let w = if let What::Object(o) = what { rich.objects.get(o).map_or(0., |o| o.w) } else { 0. };
+                let w = if let What::Object(o) = what { rich.objects.get(o).map_or(0., |o| style.object(o).0 + 2. * style.around(o)) } else { 0. };
                 b.tokens.push(Token { range: i..i + c.len_utf8(), what, w, full: w });
                 i += c.len_utf8();
                 continue;
@@ -666,7 +720,7 @@ impl<'a> Breaker<'a> {
                         p += 1;
                     }
                 }
-                What::Object(o) => objects_h = objects_h.max(self.rich.objects.get(o).map_or(0., |o| o.h)),
+                What::Object(o) => objects_h = objects_h.max(self.rich.objects.get(o).map_or(0., |o| self.style.object(o).1 + self.style.around(o))),
                 _ => {}
             }
         }
@@ -676,7 +730,7 @@ impl<'a> Breaker<'a> {
             up = up.max(p.up);
             down = down.max(p.line - p.up);
         }
-        if pieces.is_empty() && objects_h == 0. {
+        if pieces.is_empty() && (objects_h == 0. || self.style.around > 0.) {
             (up, down) = (self.empty.1, self.empty.0 - self.empty.1);
         }
         h = h.max(up + down);
@@ -742,7 +796,15 @@ impl<'a> Breaker<'a> {
                 }
                 What::Object(o) => {
                     if let Some(o) = self.rich.objects.get(o) {
-                        items.push(Item::Image { x, y: base - o.h, w: o.w, h: o.h, path: o.path.clone(), crop: o.crop });
+                        let (w, h) = self.style.object(o);
+                        let room = self.style.around(o);
+                        // (With room around it, that's over the line's foot too.)
+                        let (x, y) = (x + room, base - h - (room - self.style.around));
+                        items.push(Item::Image { x, y, w, h, path: o.path.clone(), crop: o.crop });
+                        if let Some((e, color)) = o.edge {
+                            let fill = |x, y, w, h| Item::Fill { x, y, w, h, color };
+                            items.extend([fill(x - e, y - e, w + 2. * e, e), fill(x - e, y + h, w + 2. * e, e), fill(x - e, y, e, h), fill(x + w, y, e, h)]);
+                        }
                     }
                     x += t.full;
                 }

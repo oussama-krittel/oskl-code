@@ -20,8 +20,9 @@ pub fn init_shell_path() {
 fn shell_path() -> Option<&'static String> {
     SHELL_PATH
         .get_or_init(|| {
-            // (Windows gives every app the whole PATH.)
-            if cfg!(windows) || std::env::var_os("TERM").is_some() {
+            // (Windows gives every app the whole PATH, and a terminal its shell's. `TERM` alone doesn't
+            // say it was one: opened again after an update, the app had it from its own terminals.)
+            if cfg!(windows) || (std::env::var_os("TERM").is_some() && !bare(&std::env::var("PATH").unwrap_or_default())) {
                 return None;
             }
             let shell = std::env::var("SHELL").unwrap_or_else(|_| crate::system::SHELL.into());
@@ -42,6 +43,11 @@ fn shell_path() -> Option<&'static String> {
             (!path.is_empty()).then_some(path)
         })
         .as_ref()
+}
+
+/// Only the system's own folders: what the Dock, or a desktop's menu, starts an app with.
+fn bare(path: &str) -> bool {
+    std::env::split_paths(path).all(|d| ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin", "/usr/games", "/usr/local/games", "/snap/bin"].iter().any(|s| d == Path::new(s)))
 }
 
 /// The Docker the shell is set to (`DOCKER_HOST`), when the app itself doesn't have it.
@@ -494,6 +500,15 @@ pub fn run_tool(bin: &Path, args: &[&str], cwd: &Path) -> (bool, String, String)
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_of_the_systems_alone_is_not_a_shells() {
+        for p in ["/usr/bin:/bin:/usr/sbin:/sbin", "/usr/local/bin:/usr/bin:/bin"] {
+            assert!(super::bare(p), "{p}: the shell is asked");
+        }
+        assert!(!super::bare("/opt/homebrew/bin:/usr/bin:/bin") && !super::bare("/home/sam/.cargo/bin:/usr/bin"));
+    }
     use super::{CommentStyle::*, comment_style};
     use std::path::Path;
 

@@ -81,11 +81,13 @@ struct ParaProps {
     /// Its list, and the level in it.
     list: Option<String>,
     level: Option<usize>,
+    /// How deep a heading it is, from 1; 0: it's text.
+    heading: Option<u8>,
 }
 
 impl ParaProps {
     fn over(&self, under: &Self) -> Self {
-        let mut p = over!(self, under, align, shade, before, after, line, left, right, first, keep_next, keep_lines, new_page, widows, contextual, tabs, borders, list, level);
+        let mut p = over!(self, under, align, shade, before, after, line, left, right, first, keep_next, keep_lines, new_page, widows, contextual, tabs, borders, list, level, heading);
         // Tab stops add up (one put at a place already taken replaces it).
         if let (Some(a), Some(b)) = (&self.tabs, &under.tabs) {
             let mut all = a.clone();
@@ -219,6 +221,8 @@ struct Document {
     parts: HashMap<String, Vec<Block>>,
     notes: HashMap<String, Vec<Block>>,
     even_differs: bool,
+    /// Written by Google Docs: laid out with its rules where they aren't Word's.
+    google: bool,
     media: Media,
 }
 
@@ -499,6 +503,7 @@ impl Reader {
                     p.first = twips(e, "hanging").map(|v| -v).or_else(|| twips(e, "firstLine"));
                 }
                 "keepNext" => p.keep_next = Some(e.on()),
+                "outlineLvl" => p.heading = e.num("val").or_else(|| e.val().and_then(|v| v.parse().ok())).map(|v| if v < 9. { v as u8 + 1 } else { 0 }),
                 "keepLines" => p.keep_lines = Some(e.on()),
                 "pageBreakBefore" => p.new_page = Some(e.on()),
                 "widowControl" => p.widows = Some(e.on()),
@@ -565,6 +570,12 @@ impl Reader {
                 room: cell_room(n.at(&["tblPr", "tblCellMar"])),
                 parts: n.all("tblStylePr").map(|p| (p.attr("type").unwrap_or("").to_string(), look(p, "tblBorders"))).collect(),
             };
+            // (Word's own headings are known by their name too.)
+            let mut style = style;
+            let named = n.kid("name").and_then(|n| n.val()).map(|n| n.to_lowercase());
+            if let Some(l) = named.as_deref().and_then(|n| n.strip_prefix("heading ")).and_then(|l| l.trim().parse::<u8>().ok()).filter(|l| (1..=9).contains(l)) {
+                style.para.heading = style.para.heading.or(Some(l));
+            }
             self.styles.insert(id, style);
         }
     }
@@ -925,7 +936,11 @@ impl Reader {
         let blip = fill.kid("blip")?;
         let target = &rels.get(blip.attr("r:embed")?)?.1;
         let (path, ..) = self.media.picture(&mut self.zip, target)?;
-        Some(Object { w: frame.w, h: frame.h, path, crop: crop(fill) })
+        let edge = n.at(&["spPr", "ln"]).and_then(|l| match self.colors.fill(l, None) {
+            Some(Some(crate::pages::Paint::Solid(c, a))) if a > 0. => Some((crate::shapes::emu(l.num("w").unwrap_or(9525.)).clamp(0.25, 12.), c)),
+            _ => None,
+        });
+        Some(Object { w: frame.w, h: frame.h, path, crop: crop(fill), edge })
     }
 
     /// Pictures the older way (VML).
@@ -940,7 +955,7 @@ impl Reader {
             Some(if v.ends_with("in") { number * 72. } else if v.ends_with("px") { number * 0.75 } else { number })
         };
         let (w, h) = (get("width").unwrap_or(pw * 0.75), get("height").unwrap_or(ph * 0.75));
-        out.rich.objects.push(Object { w, h, path, crop: [0.; 4] });
+        out.rich.objects.push(Object { w, h, path, crop: [0.; 4], edge: None });
         out.rich.push(&OBJECT.to_string(), look);
     }
 
@@ -1198,6 +1213,8 @@ fn read_docx(path: &Path) -> Result<Document, String> {
     if let Some(l) = &lists {
         r.read_lists(l);
     }
+    // (It marks every paragraph as never revised, and says nothing of the program that wrote it.)
+    let google = String::from_utf8_lossy(&x[..x.len().min(1 << 16)]).contains("rsidDel=\"00000000\"") && r.zip.read("docProps/app.xml").is_none();
     let doc = Node::parse(&x);
     drop(x);
     let body = doc.at(&["document", "body"]).ok_or("no document in this file")?;
@@ -1255,7 +1272,7 @@ fn read_docx(path: &Path) -> Result<Document, String> {
         }
     }
     let even_differs = settings.as_ref().and_then(|s| s.at(&["settings", "evenAndOddHeaders"])).is_some_and(|e| e.on());
-    Ok(Document { sections, parts, notes, even_differs, media: r.media })
+    Ok(Document { sections, parts, notes, even_differs, google, media: r.media })
 }
 
 #[cfg(test)]
@@ -1372,5 +1389,59 @@ mod tests {
         assert!(d.pages.iter().all(|p| all(p).starts_with("Name|r")), "its first row on every page");
         let read: Vec<String> = d.pages.iter().flat_map(|p| texts(p)).map(|t| t.0).filter(|t| t.starts_with('r')).collect();
         assert_eq!(read, (0..20).map(|i| format!("r{i}")).collect::<Vec<_>>(), "every row once, in order");
+    }
+
+    #[test]
+    fn a_page_break_and_a_new_section_make_one_page() {
+        let (line, turn) = (r#"<w:p><w:r><w:t>Line</w:t></w:r></w:p>"#, r#"<w:r><w:br w:type="page"/></w:r>"#);
+        // As Google Docs ends a cover: both in the same paragraph.
+        let cover = format!(r#"<w:p><w:pPr><w:sectPr>{PAGE}</w:sectPr></w:pPr>{turn}</w:p>"#);
+        let count = |name: &str, body: String| made(name, &format!("{body}<w:sectPr>{PAGE}</w:sectPr>"), &[]).pages.iter().map(all).collect::<Vec<_>>();
+        assert_eq!(count("cover", format!("{line}{cover}{line}")), ["Line", "Line"], "no empty page between");
+        assert_eq!(count("break", format!("{line}<w:p>{turn}</w:p>{line}")), ["Line", "Line"]);
+        assert_eq!(count("two", format!("{line}<w:p>{turn}</w:p><w:p>{turn}</w:p>{line}")), ["Line", "", "Line"], "an empty page asked for is there");
+        assert_eq!(count("middle", format!(r#"<w:p><w:r><w:t>One</w:t></w:r>{turn}<w:r><w:t>Two</w:t></w:r></w:p>"#)), ["One", "Two"]);
+        assert_eq!(count("last", format!("{line}<w:p>{turn}</w:p>")), ["Line"], "nothing after it: no page for that");
+    }
+
+    #[test]
+    fn a_heading_waits_for_the_three_lines_that_stay_together() {
+        // Three lines can't leave one alone: with room for two of them, the heading goes along.
+        let line = r#"<w:p><w:r><w:t>Line</w:t></w:r></w:p>"#;
+        let room = texts(&made("fit3", &format!("{}<w:sectPr>{PAGE}</w:sectPr>", line.repeat(30)), &[]).pages[0]).len();
+        let three = r#"<w:p><w:r><w:t>a</w:t><w:br/><w:t>b</w:t><w:br/><w:t>c</w:t></w:r></w:p>"#;
+        let d = made("three", &format!(r#"{}<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>{three}<w:sectPr>{PAGE}</w:sectPr>"#, line.repeat(room - 3)), &[]);
+        assert!(all(&d.pages[1]).starts_with("Heading|a|b|c"), "{}", all(&d.pages[1]));
+    }
+
+    /// Measured on documents that Google Docs made into PDFs.
+    #[test]
+    fn a_document_of_google_docs_is_spaced_as_there() {
+        let para = |t: &str, before: u32, after: u32, more: &str| format!(r#"<w:p MARK><w:pPr>{more}<w:spacing w:before="{before}" w:after="{after}"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+        let line = r#"<w:pBdr><w:bottom w:val="single" w:sz="10" w:space="6" w:color="0000FF"/></w:pBdr>"#;
+        let body = format!("{}{}{}{}<w:sectPr>{PAGE}</w:sectPr>", para("One", 0, 200, ""), para("Two", 120, 100, ""), para("Three", 240, 0, line), para("Four", 0, 0, ""));
+        let gaps = |name: &str, mark: &str, more: &[(&str, &str)]| {
+            let y: Vec<f32> = texts(&made(name, &body.replace("MARK", mark), more).pages[0]).iter().map(|t| t.2).collect();
+            let h = y[3] - y[2];
+            (y[1] - y[0], y[2] - y[1], h)
+        };
+        let word = gaps("word", "", &[]);
+        let google = gaps("google", r#"w:rsidDel="00000000""#, &[]);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        // After 10 and before 6: 16 in Word, 10 there. After 5 and before 12: 17, and 12.
+        assert!(near(word.0 - google.0, 6.) && near(word.1 - google.1, 5.), "{word:?} {google:?}");
+        // The line under a heading has its own room: 6, and its width in whole pixels.
+        assert!(near(google.2 - word.2, 7.5), "{word:?} {google:?}");
+        // One that Word wrote after is Word's.
+        assert_eq!(gaps("both", r#"w:rsidDel="00000000""#, &[("docProps/app.xml", "<Properties/>")]), word);
+    }
+
+    #[test]
+    fn headings_are_listed_with_their_places() {
+        let head = |style: &str, t: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+        let styles = r#"<w:styles><w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/></w:style><w:style w:type="paragraph" w:styleId="H3"><w:name w:val="heading 3"/></w:style><w:style w:type="paragraph" w:styleId="Mine"><w:name w:val="Shelf"/><w:basedOn w:val="H1"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style></w:styles>"#;
+        let d = made("toc", &format!(r#"{}<w:p><w:r><w:t>text</w:t></w:r></w:p>{}{}<w:p><w:r><w:br w:type="page"/></w:r></w:p>{}<w:sectPr>{PAGE}</w:sectPr>"#, head("H1", "1. Books"), head("Mine", "Atlases"), head("H1", " "), head("H3", "1.1. Maps")), &[("word/styles.xml", styles)]);
+        assert_eq!(d.heads.iter().map(|h| (h.level, h.text.as_ref(), h.page)).collect::<Vec<_>>(), [(1, "1. Books", 0), (2, "Atlases", 0), (3, "1.1. Maps", 1)], "by their style's name or its level; not an empty one");
+        assert!(d.heads[1].y > d.heads[0].y && (d.heads[2].y - 50.).abs() < 1.);
     }
 }

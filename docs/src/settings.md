@@ -50,6 +50,16 @@ After an import, **Undo import** puts the shortcuts from before it back.
 | `update` | Look for a new version now |
 | `keys` | The shortcuts |
 
+## From a terminal
+
+| Command | What it does |
+|---|---|
+| `oskl` | Opens the folder you're in |
+| `oskl <folder>` | Opens it as a project. When a window has it already, on a Mac that window comes to the front |
+| `oskl <file>` | Shows only that file: on a Mac as a tab in a window that's open (the one whose project it's in, else the one in front), otherwise in an empty window |
+
+On a Mac, opening a file or a folder from the Finder or on the Dock icon does the same.
+
 ## Updates
 
 OSKL Code looks for a new version a little after it starts, then once a day. When one is out, **Update to …** shows at the end of the status bar. Click it for what's new and:

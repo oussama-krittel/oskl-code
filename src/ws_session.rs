@@ -165,11 +165,11 @@ impl Workspace {
 /// Saves every window's tabs, spaces and splits, and which windows are open: before the app is
 /// closed to be replaced by a newer one.
 pub(super) fn save_every_window(cx: &mut App) {
-    let all: Vec<Entity<Workspace>> = WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).collect());
+    let all: Vec<Entity<Workspace>> = ws_windows::WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).collect());
     for ws in all {
         ws.update(cx, |ws, cx| ws.save_session(cx));
     }
-    crate::session::save_windows(&open_project_roots(cx));
+    ws_windows::save_windows(cx);
 }
 
 #[cfg(test)]

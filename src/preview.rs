@@ -6,7 +6,7 @@
 use crate::editor::Editor;
 use crate::highlight::{self, LineSpans};
 use crate::request::Request;
-use crate::{theme, ui};
+use crate::{headings, theme, ui};
 use gpui::prelude::*;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui::*;
@@ -133,6 +133,9 @@ pub struct PreviewView {
     pub kind: Kind,
     /// The editor a Markdown / SVG preview follows; None shows the file on disk.
     pub source: Option<Entity<Editor>>,
+    /// The text's editor this page took the tab of: Code puts it back, with what it can undo.
+    /// (The page itself reads the file.)
+    pub kept: Option<Entity<Editor>>,
     version: Option<u64>,
     blocks: Rc<Vec<Block>>,
     /// The Markdown page's text, headings and numbering, and how tall its blocks were drawn.
@@ -148,11 +151,9 @@ pub struct PreviewView {
     /// The editor's cursor row last looked at, and the one the page scrolls to once it's read again.
     followed: Option<usize>,
     follow: Option<usize>,
-    /// The width of the whole view (the outline shows when there's room), and the outline's scroll.
+    /// The width of the whole view (the headings show beside the page when there's room).
     view_w: Rc<std::cell::Cell<f32>>,
-    outline_scroll: UniformListScrollHandle,
-    /// The heading marked in it last: it scrolls along when another one is.
-    outline_at: std::cell::Cell<usize>,
+    headings: headings::Headings,
     /// What the picture shows: the file, or a snapshot of the SVG being edited (a temp file,
     /// so it's drawn as sharply as files are).
     shown: PathBuf,
@@ -228,26 +229,28 @@ impl PreviewView {
         self.doc.as_ref().map_or(0, |d| d.read(cx).current())
     }
 
-    /// Only what is shown, without the bars around it. Slides go one at a time meanwhile: says
-    /// whether they already did, to be handed back at the end.
-    pub fn set_bare(&mut self, on: bool, single: bool, cx: &mut Context<Self>) -> bool {
+    /// Whether it's made of pages, that the arrows turn in full screen.
+    pub fn has_pages(&self) -> bool {
+        self.doc.is_some() || self.pdf.is_some()
+    }
+
+    /// Only what is shown, without the bars around it: a page at a time, whole. And back, as it was.
+    pub fn set_bare(&mut self, on: bool, cx: &mut Context<Self>) {
         if let Some(p) = &self.pdf {
             p.update(cx, |p, cx| p.set_bare(on, cx));
         }
-        let Some(d) = &self.doc else { return false };
-        d.update(cx, |d, cx| {
-            let was = d.is_single();
-            if d.is_slides() {
-                d.set_single(on || single, cx);
-            }
-            d.set_bare(on, cx);
-            was
-        })
+        if let Some(d) = &self.doc {
+            d.update(cx, |d, cx| d.set_bare(on, cx));
+        }
     }
 
     /// Keys that move through pages and slides.
     fn page_key(&mut self, ev: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let done = match self.kind {
+            Kind::Markdown if ev.keystroke.key == "escape" && self.headings.close() => {
+                cx.notify();
+                true
+            }
             Kind::Doc => self.doc.as_ref().is_some_and(|d| d.update(cx, |d, cx| d.key(ev, cx))),
             Kind::Pdf => self.pdf.as_ref().is_some_and(|p| p.update(cx, |p, cx| p.key(ev, cx))),
             _ => false,
@@ -293,6 +296,7 @@ impl PreviewView {
             rev: None,
             kind,
             source,
+            kept: None,
             version: None,
             blocks: Rc::default(),
             index: Rc::default(),
@@ -304,8 +308,7 @@ impl PreviewView {
             followed: None,
             follow: None,
             view_w: Default::default(),
-            outline_scroll: UniformListScrollHandle::new(),
-            outline_at: Default::default(),
+            headings: Default::default(),
             snapshot: None,
             light: false,
             stale: false,
@@ -789,10 +792,9 @@ const PAGE_PAD_X: f32 = 40.;
 const PAGE_PAD_Y: f32 = 40.;
 /// The size of the code on the page at its normal size (its other sizes are relative to it).
 const PAGE_CODE: f32 = 13.;
-/// The outline beside the page: its width, and the least text width it leaves the page.
-const OUTLINE_W: f32 = 232.;
+/// The least text width the headings beside the page leave it.
 const OUTLINE_PAGE_W: f32 = 640.;
-const OUTLINE_KEY: &str = "md-outline";
+const OUTLINE: &str = "md-outline";
 /// How far the page zooms in (100% is the least).
 const PAGE_ZOOM_MAX: f32 = 4.;
 /// How far a picture can be magnified past its fitted size.

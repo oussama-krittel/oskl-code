@@ -36,6 +36,7 @@ mod git;
 mod git_panel;
 mod graph;
 mod grow;
+mod headings;
 mod highlight;
 mod icons;
 mod java;
@@ -106,7 +107,7 @@ use gpui::prelude::*;
 use gpui::*;
 use futures::StreamExt;
 use std::path::PathBuf;
-use workspace::Workspace;
+use workspace::{Workspace, ws_windows};
 
 actions!(oskl, [QuitApp, NewWindow, OpenFolderApp]);
 
@@ -131,8 +132,52 @@ pub fn open_window(root: PathBuf, cx: &mut App) {
     open_window_with(root, None, cx);
 }
 
-/// Opens a project window, optionally showing a file right away (`oskl <folder> <file>` / `oskl <file>`).
+/// What `oskl <path>`, the Finder and the Dock open. A folder: its project, in the window that has
+/// it already, or a new one. A file: only that file, as when it's dropped on a window: in one that's
+/// open, or an empty one.
+pub fn open_path(path: PathBuf, cx: &mut App) {
+    let path = crate::system::canonical(&path).unwrap_or(path);
+    // (Once whoever asked is done: windows are looked at.)
+    cx.defer(move |cx| {
+        if path.is_dir() {
+            let there = ws_windows::window_with(&path, cx).is_some_and(|w| w.update(cx, |_, window, _| window.activate_window()).is_ok());
+            return if !there { open_window(path, cx) };
+        }
+        let shown = ws_windows::window_for(&path, cx).is_some_and(|w| {
+            w.update(cx, |ws, window, cx| {
+                ws.open_file(path.clone(), None, false, window, cx);
+                window.activate_window();
+            })
+            .is_ok()
+        });
+        if !shown {
+            open_window_with(workspace::no_project_dir(), Some(path), cx);
+        }
+    });
+}
+
+/// Opens a project window, optionally showing a file right away (`oskl <folder> <file>`).
+///
+/// A project that has a window already is shown there: two would write over each other's tabs.
 pub fn open_window_with(root: PathBuf, file: Option<PathBuf>, cx: &mut App) {
+    // (Once whoever asked is done: it may be a window, and they are looked at.)
+    cx.defer(move |cx| {
+        let shown = ws_windows::window_of(&root, cx).is_some_and(|w| {
+            w.update(cx, |ws, window, cx| {
+                if let Some(file) = file.clone() {
+                    ws.open_file(file, None, false, window, cx);
+                }
+                window.activate_window();
+            })
+            .is_ok()
+        });
+        if !shown {
+            new_window(root, file, cx);
+        }
+    });
+}
+
+fn new_window(root: PathBuf, file: Option<PathBuf>, cx: &mut App) {
     // Where this project's window was last time: same display, size, maximized or full screen.
     let place = (root != workspace::no_project_dir()).then(|| session::load(&root)).flatten().and_then(|s| s.window);
     let display = place.as_ref().and_then(|p| p.display.as_ref()).and_then(|uuid| {
@@ -173,7 +218,13 @@ pub fn open_window_with(root: PathBuf, file: Option<PathBuf>, cx: &mut App) {
         // Bring back this project's splits, files and terminals.
         ws.update(cx, |ws, cx| ws.restore_session(window, cx));
         if let Some(file) = file {
-            ws.update(cx, |ws, cx| ws.open_file(file, None, false, window, cx));
+            ws.update(cx, |ws, cx| {
+                // Only to look at it: nothing beside it.
+                if !ws.has_project() {
+                    ws.hide_sidebar(cx);
+                }
+                ws.open_file(file, None, false, window, cx);
+            });
         }
         if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) {
             ws.update(cx, |ws, cx| ws.show_welcome(window, cx));
@@ -202,14 +253,12 @@ fn main() {
     FIRST.store(workspace::welcome::first_launch(), std::sync::atomic::Ordering::Relaxed);
     tune_allocator();
     let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
-    // `oskl <file>` opens the file's repo (or folder); `oskl <folder> [file]` opens the folder.
+    // `oskl <file>` opens only the file; `oskl <folder> [file]` opens the folder.
     // With no arguments: from a terminal, the current folder; from the Dock/Finder, the
     // project windows that were open last time (or the start screen).
     let launch: Option<(PathBuf, Option<PathBuf>)> = match args.as_slice() {
         [a, ..] if a.is_file() => {
-            let file = crate::system::canonical(&a).unwrap_or(a.clone());
-            let dir = file.parent().map(PathBuf::from).unwrap_or_default();
-            Some((git::repo_root(&dir).unwrap_or(dir), Some(file)))
+            Some((workspace::no_project_dir(), Some(a.clone())))
         }
         [a, f, ..] if a.is_dir() => Some((a.clone(), Some(a.join(f)).filter(|p| p.is_file()).or(Some(f.clone()).filter(|p| p.is_file())))),
         [a] if a.is_dir() => Some((a.clone(), None)),
@@ -291,7 +340,7 @@ fn main() {
         cx.set_dock_menu(vec![MenuItem::action("New Window", NewWindow), MenuItem::action("Open Folder…", OpenFolderApp)]);
         // Remember which project windows were open, to reopen them next launch.
         cx.on_app_quit(|cx| {
-            session::save_windows(&workspace::open_project_roots(cx));
+            ws_windows::save_windows(cx);
             async {}
         })
         .detach();
@@ -317,13 +366,7 @@ fn main() {
                 cx.update(|cx| {
                     for url in urls {
                         if let Some(path) = url_to_path(&url) {
-                            let (root, file) = if path.is_file() {
-                                let dir = path.parent().map(PathBuf::from).unwrap_or_default();
-                                (git::repo_root(&dir).unwrap_or(dir), Some(path))
-                            } else {
-                                (path, None)
-                            };
-                            open_window_with(crate::system::canonical(&root).unwrap_or(root), file, cx);
+                            open_path(path, cx);
                         }
                     }
                     cx.activate(true);

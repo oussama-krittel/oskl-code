@@ -51,7 +51,7 @@ The interface (⌘⇧+ and ⌘⇧−) and the code text (⌘+ and ⌘−) zoom s
 
 ## Window colours
 
-To tell project windows apart, give each a colour for its top and bottom bars: click the project's name at the top and pick one, or type a hex colour. `:window-color #rrggbb` does it from the command line. The project keeps it.
+To tell project windows apart, give each a colour for its top and bottom bars: click the project's name at the top (the rest of the bar moves the window) and pick one, or type a hex colour. `:window-color #rrggbb` does it from the command line. The project keeps it.
 
 ## Zen and narrow windows
 

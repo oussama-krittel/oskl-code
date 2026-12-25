@@ -102,7 +102,8 @@ fn found(dir: &Path, home: &Path, set: Option<String>, context: Option<String>) 
     }
     // The sockets of the programs people have. Only those that are there.
     let mut sockets: Vec<(String, PathBuf)> = vec![("Docker Desktop".into(), home.join(".docker/run/docker.sock")), ("Docker Desktop".into(), home.join(".docker/desktop/docker.sock")), ("OrbStack".into(), home.join(".orbstack/run/docker.sock")), ("Rancher Desktop".into(), home.join(".rd/docker.sock"))];
-    let mut colima: Vec<PathBuf> = std::fs::read_dir(home.join(".colima")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    // (Colima keeps its machines in one of two places.)
+    let mut colima: Vec<PathBuf> = [home.join(".colima"), home.join(".config/colima")].iter().flat_map(std::fs::read_dir).flatten().flatten().map(|e| e.path()).collect();
     colima.sort();
     sockets.extend(colima.into_iter().map(|p| {
         let profile = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

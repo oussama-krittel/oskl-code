@@ -275,7 +275,7 @@ fn narrow_window_lays_the_sidebar_over_the_editor_and_stacks_splits(cx: &mut Tes
 fn window_color_is_picked_in_the_switcher_typed_as_hex_and_kept_with_the_project(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, repo);
     cx.run_until_parked();
-    click(cx, "title-project");
+    open_project_menu(cx);
     assert!(shown(cx, "window-color-none") && shown(cx, "window-color-other"));
     click(cx, "window-color-teal");
     assert_eq!(ws.read_with(cx, |ws, _| ws.shell.color), Some(0x3f8f8a));
@@ -297,14 +297,14 @@ fn window_color_is_picked_in_the_switcher_typed_as_hex_and_kept_with_the_project
     assert_eq!(ws.read_with(cx, |ws, _| ws.shell.color), Some(0x123456), "the bars preview it while typing");
     emit(&ws, cx, crate::editor::EditorEvent::Cancel);
     assert_eq!(ws.read_with(cx, |ws, _| ws.shell.color), Some(0x3f8f8a), "Esc puts the old color back");
-    click(cx, "title-project");
+    open_project_menu(cx);
     click(cx, "window-color-other");
     input(&ws, cx).update(cx, |e, cx| e.set_text("#a1b2c3", cx));
     emit(&ws, cx, crate::editor::EditorEvent::Submit);
     assert_eq!(ws.read_with(cx, |ws, _| ws.shell.color), Some(0xa1b2c3));
     assert!(ws.read_with(cx, |ws, _| ws.shell.color_input.is_none()), "Enter keeps it and closes the field");
     assert_eq!(crate::session::load(&root).and_then(|s| s.window_color), Some(0xa1b2c3));
-    click(cx, "title-project");
+    open_project_menu(cx);
     assert!(shown(cx, "window-color-custom"), "a custom color gets its own swatch");
     ws.update_in(cx, |ws, window, cx| ws.run_command("window-color nope", window, cx));
     assert_eq!(ws.read_with(cx, |ws, _| ws.shell.color), Some(0xa1b2c3), "a bad color changes nothing");
@@ -558,4 +558,66 @@ fn documents_and_pictures_go_full_screen(cx: &mut TestAppContext) {
     open(&ws, cx, "notes.md");
     ws.update_in(cx, |ws, window, cx| ws.run_command("fullscreen", window, cx));
     assert!(ws.read_with(cx, |ws, _| ws.shown.is_none()));
+}
+
+/// Only the project's name opens its menu: the rest of the bar over the sidebar is the window's.
+/// The menu is under the name, and as wide.
+#[gpui::test]
+fn the_project_menu_opens_from_its_name_and_right_under_it(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, repo);
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, _| w.refresh());
+        }
+        cx.run_until_parked();
+    };
+    for (nav_top, over_main) in [(true, true), (true, false), (false, false)] {
+        ws.update(cx, |ws, cx| {
+            ws.settings.nav_top = nav_top;
+            ws.settings.sidebar_right = nav_top && !over_main;
+            ws.side_w = 440.;
+            cx.notify();
+        });
+        draw(cx);
+        let name = cx.debug_bounds("title-project").unwrap();
+        if over_main {
+            let (bar, end) = (cx.debug_bounds("side-top").unwrap(), cx.debug_bounds("title-sidebar").unwrap());
+            assert!(end.left() - name.right() > gpui::px(60.), "room to take the window by: {name:?} in {bar:?}");
+            let empty = gpui::point((name.right() + end.left()) / 2., bar.center().y);
+            ws.update(cx, |ws, _| ws.shell.bar_doubled = false);
+            for n in 1..=2 {
+                cx.simulate_event(gpui::MouseDownEvent { position: empty, modifiers: Modifiers::none(), button: gpui::MouseButton::Left, click_count: n, first_mouse: false });
+                cx.simulate_event(gpui::MouseUpEvent { position: empty, modifiers: Modifiers::none(), button: gpui::MouseButton::Left, click_count: n });
+            }
+            draw(cx);
+            assert!(!shown(cx, "project-menu") && ws.read_with(cx, |ws, _| ws.shell.bar_doubled), "the window's");
+        }
+        // (With a hand that shakes a little.)
+        let at = name.center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at + gpui::point(gpui::px(2.), gpui::px(1.)), gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at + gpui::point(gpui::px(2.), gpui::px(1.)), gpui::MouseButton::Left, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        draw(cx);
+        let (menu, now) = (cx.debug_bounds("project-menu").unwrap(), cx.debug_bounds("title-project").unwrap());
+        assert!((menu.left() - name.left()).abs() < gpui::px(1.) && menu.top() >= name.bottom(), "under it: {menu:?} {name:?}");
+        assert_eq!(now.left(), name.left(), "the name stays where it was");
+        assert!(cx.debug_bounds("project-new-window").unwrap().bottom() <= menu.bottom(), "all of it");
+        if over_main {
+            assert!((now.size.width - menu.size.width).abs() < gpui::px(1.), "as wide: {now:?} {menu:?}");
+        }
+        click(cx, "title-project");
+        draw(cx);
+        assert!(!shown(cx, "project-menu"));
+        assert_eq!(cx.debug_bounds("title-project").unwrap(), name);
+    }
+}
+
+/// Opens the project menu, and lets it come down.
+fn open_project_menu(cx: &mut VisualTestContext) {
+    click(cx, "title-project");
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
 }

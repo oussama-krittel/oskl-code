@@ -60,6 +60,8 @@ mod ws_update;
 mod ws_docker;
 #[path = "ws_session.rs"]
 mod ws_session;
+#[path = "ws_windows.rs"]
+pub mod ws_windows;
 #[path = "ws_sync.rs"]
 pub mod ws_sync;
 #[path = "ws_views.rs"]
@@ -855,6 +857,8 @@ pub struct Workspace {
     extra_subs: Vec<Subscription>,
     /// The view ⌥⌘1–6 went to last, and the tab each one had in front.
     views: ws_views::Views,
+    /// While a session is put back: the Markdown files whose page is in it.
+    md_saved: HashSet<PathBuf>,
     /// Each pane's row of tabs: its scroll, and the tab last scrolled into view.
     /// The row of spaces' scroll, and the space it was last scrolled to.
     pill_row: std::cell::RefCell<(ScrollHandle, Option<(usize, usize)>)>,
@@ -1037,6 +1041,7 @@ impl Workspace {
             drop_hint: None,
             extra_subs: Vec::new(),
             views: Default::default(),
+            md_saved: HashSet::new(),
             pill_row: Default::default(),
             tab_rows: Default::default(),
         };
@@ -1071,7 +1076,7 @@ impl Workspace {
         // box): the window takes it, so shortcuts go on working without a click.
         ws.extra_subs.push(cx.on_focus_lost(window, |ws, window, cx| window.focus(&ws.focus, cx)));
         ws.extra_subs.push(cx.observe_pending_input(window, |ws, window, cx| ws.chord_changed(window, cx)));
-        register_workspace(cx.entity().downgrade());
+        ws_windows::register(cx.entity().downgrade(), has_project);
         window.focus(&ws.tree.read(cx).focus_target(cx), cx);
         ws
     }
@@ -1885,7 +1890,7 @@ impl Workspace {
             }
             Request::OpenDiagram(path, src) => self.open_diagram(path.clone(), src.clone(), window, cx),
             Request::OpenAt { path, line, cols } => {
-                self.open_file(path.clone(), None, true, window, cx);
+                self.open_file(path.clone(), Some(line + 1), true, window, cx);
                 if let Some(ed) = self.active_editor() {
                     let (line, cols) = (*line, cols.clone());
                     ed.update(cx, |ed, cx| {
@@ -2260,6 +2265,7 @@ impl Workspace {
         }
         if let Some(old) = old_preview {
             self.drop_tab(old);
+            self.free_pages(cx);
         }
         self.sync_active();
         if let Some(ix) = self.active {
@@ -2724,7 +2730,8 @@ impl Workspace {
     /// Rebuilds a saved layout into the shown space (which has one empty pane): splits,
     /// files (cursor positions) and terminals.
     fn restore_layout(&mut self, layout: &crate::session::LayoutState, panes: &[crate::session::PaneState], focused: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::session::LayoutState;
+        use crate::session::{ItemState, LayoutState};
+        self.md_saved = panes.iter().flat_map(|p| &p.items).filter_map(|i| if let ItemState::Page { path, rev: None } = i { Some(path.clone()) } else { None }).collect();
         // Fresh pane ids for every saved pane (the first reuses the existing one).
         let first = self.panes[0].id;
         let mut ids = vec![first];
@@ -2759,6 +2766,10 @@ impl Workspace {
                 pane.active = Some(tid);
                 pane.back.clear();
             }
+        }
+        // Pages whose text is open too follow it, as they did.
+        for path in std::mem::take(&mut self.md_saved) {
+            self.md_follow_text(&path, window, cx);
         }
         self.focused_pane = ids.get(focused).copied().unwrap_or(first);
     }
@@ -2814,6 +2825,7 @@ impl Workspace {
             }
             self.drop_tab(t);
         }
+        self.free_pages(cx);
         if self.panes.len() > 1 {
             self.layout.remove_pane(id);
             self.panes.retain(|p| p.id != id);
@@ -3124,7 +3136,7 @@ impl Workspace {
     /// or a new one beside it), the rest in the same place; folders join the workspace.
     fn drop_paths(&mut self, paths: Vec<PathBuf>, pane: usize, zone: DropZone, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_hint = None;
-        let paths = self.drop_pictures_on_page(paths, pane, zone, cx);
+        let paths = self.drop_pictures_on_page(paths, pane, zone, window, cx);
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.is_dir());
         let mut target = (pane, zone);
         for f in files {
@@ -3300,58 +3312,79 @@ impl Workspace {
             if !path.exists() {
                 return self.flash(format!("No such file: {}", path.display()), true, cx);
             }
-            let owner = self.repo_for(&path, cx);
-            let root = owner.read(cx).root.clone();
-            let (font_size, blame, email) = (self.font_size, self.blame_default, owner.read(cx).user_email.clone());
-            let editor = cx.new(|cx| {
-                let mut ed = Editor::open(path.clone(), Some(root), cx);
-                ed.font_size = font_size;
-                ed.blame_gutter = blame;
-                ed.user_email = email;
-                ed
-            });
-            let sub = cx.subscribe_in(&editor, window, |ws, editor, ev: &EditorEvent, window, cx| match ev {
-                EditorEvent::Changed => {
-                    if let Some(tab) = ws.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Editor(e) if e == editor)) {
-                        tab.preview = false;
-                    }
-                    ws.schedule_autosave(editor.clone(), cx);
-                    ws.check_data_file(editor.clone(), Duration::from_millis(250), cx);
-                    cx.notify();
+            // A Markdown file that opens as its page is that page, in one tab. (Asked for a line: its text.)
+            if line.is_none() && self.md_open_page(&path, preview, window, cx) {
+                return;
+            }
+            match self.md_page_of(&path, cx) {
+                // Its page is what's open: the text takes its place.
+                Some(page) => self.md_text_instead(page, window, cx),
+                None => {
+                    let editor = self.open_text(path, preview, window, cx);
+                    self.md_open_as(editor, window, cx);
                 }
-                EditorEvent::OpenCommit(sha) => ws.open_commit(sha.clone(), window, cx),
-                EditorEvent::Saved => {
-                    if let Some(p) = editor.read(cx).path.clone() {
-                        ws.check_file(p, cx);
-                    }
-                    ws.after_save(editor, cx);
-                }
-                EditorEvent::CompareConflict => {
-                    if let Some(p) = editor.read(cx).path.clone() {
-                        ws.compare_conflict(p, window, cx);
-                    }
-                }
-                EditorEvent::OpenMergeEditor => {
-                    if let Some(p) = editor.read(cx).path.clone() {
-                        ws.open_merge_editor(p, window, cx);
-                    }
-                }
-                EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
-                EditorEvent::FindUsages(pos) => ws.find_usages(editor, *pos, window, cx),
-                EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
-                EditorEvent::OpenDiff => ws.open_changes_of(editor, window, cx),
-                EditorEvent::Cancel if ws.shell.zen => ws.set_zen(false, window, cx),
-                _ => {}
-            });
-            self.add_tab(TabKind::Editor(editor.clone()), sub, preview, window, cx);
-            self.push_diagnostics(cx);
-            self.check_file(path.clone(), cx);
-            self.check_data_file(editor.clone(), Duration::ZERO, cx);
-            self.md_open_as(editor, window, cx);
+            }
         }
         if let (Some(line), Some(ed)) = (line, self.active_editor()) {
             ed.update(cx, |ed, cx| ed.go_to(line.saturating_sub(1), 0, cx));
         }
+    }
+
+    /// A file's text, in a tab.
+    fn open_text(&mut self, path: PathBuf, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
+        let owner = self.repo_for(&path, cx);
+        let root = owner.read(cx).root.clone();
+        let (font_size, blame, email) = (self.font_size, self.blame_default, owner.read(cx).user_email.clone());
+        let editor = cx.new(|cx| {
+            let mut ed = Editor::open(path.clone(), Some(root), cx);
+            ed.font_size = font_size;
+            ed.blame_gutter = blame;
+            ed.user_email = email;
+            ed
+        });
+        self.add_editor_tab(editor.clone(), path, preview, window, cx);
+        editor
+    }
+
+    /// A tab for a file's editor, that is saved, checked and followed.
+    fn add_editor_tab(&mut self, editor: Entity<Editor>, path: PathBuf, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.subscribe_in(&editor, window, |ws, editor, ev: &EditorEvent, window, cx| match ev {
+            EditorEvent::Changed => {
+                if let Some(tab) = ws.tabs.iter_mut().find(|t| matches!(&t.kind, TabKind::Editor(e) if e == editor)) {
+                    tab.preview = false;
+                }
+                ws.schedule_autosave(editor.clone(), cx);
+                ws.check_data_file(editor.clone(), Duration::from_millis(250), cx);
+                cx.notify();
+            }
+            EditorEvent::OpenCommit(sha) => ws.open_commit(sha.clone(), window, cx),
+            EditorEvent::Saved => {
+                if let Some(p) = editor.read(cx).path.clone() {
+                    ws.check_file(p, cx);
+                }
+                ws.after_save(editor, cx);
+            }
+            EditorEvent::CompareConflict => {
+                if let Some(p) = editor.read(cx).path.clone() {
+                    ws.compare_conflict(p, window, cx);
+                }
+            }
+            EditorEvent::OpenMergeEditor => {
+                if let Some(p) = editor.read(cx).path.clone() {
+                    ws.open_merge_editor(p, window, cx);
+                }
+            }
+            EditorEvent::OpenAt(t) => ws.open_definition(t.clone(), window, cx),
+            EditorEvent::FindUsages(pos) => ws.find_usages(editor, *pos, window, cx),
+            EditorEvent::Notice(msg) => ws.flash(msg.clone(), false, cx),
+            EditorEvent::OpenDiff => ws.open_changes_of(editor, window, cx),
+            EditorEvent::Cancel if ws.shell.zen => ws.set_zen(false, window, cx),
+            _ => {}
+        });
+        self.add_tab(TabKind::Editor(editor.clone()), sub, preview, window, cx);
+        self.push_diagnostics(cx);
+        self.check_file(path, cx);
+        self.check_data_file(editor, Duration::ZERO, cx);
     }
 
     /// ⇧⌘V: the rendered Markdown / SVG in this pane, or back to its text from a preview.
@@ -3364,11 +3397,12 @@ impl Workspace {
                     return self.flash("Preview is for Markdown and SVG files".into(), false, cx);
                 };
                 // Settings can make it beside the text (and close it again).
-                if self.md_eye_beside(&e, window, cx) {
+                if self.md_eye_beside(&e, window, cx) || self.md_page_instead(ix, window, cx) {
                     return;
                 }
                 self.open_preview(path, Some(e), false, false, window, cx);
             }
+            TabKind::Preview(v) if v.read(cx).source.is_none() => self.md_text_instead(ix, window, cx),
             TabKind::Preview(v) => {
                 // The text opens where the page was being read.
                 let line = (v.read(cx).kind == preview::Kind::Markdown).then(|| v.read(cx).top_line());
@@ -3427,7 +3461,15 @@ impl Workspace {
 
     fn open_preview(&mut self, path: PathBuf, source: Option<Entity<Editor>>, side: bool, preview_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.focused_pane;
-        if let Some(ix) = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Preview(v) if v.read(cx).path == path && v.read(cx).source == source)) {
+        // (A Markdown file has one page: it follows the text from now on, if it's open.)
+        let same = |v: &PreviewView| v.path == path && (v.source == source || (v.source.is_none() && v.kind == preview::Kind::Markdown && v.rev.is_none()));
+        if let Some(ix) = self.tabs.iter().position(|t| matches!(&t.kind, TabKind::Preview(v) if same(v.read(cx)))) {
+            if !preview_tab {
+                self.tabs[ix].preview = false;
+            }
+            if let (Some(ed), TabKind::Preview(v)) = (&source, &self.tabs[ix].kind) {
+                v.clone().update(cx, |v, cx| v.attach(ed.clone(), window, cx));
+            }
             self.activate(ix, window, cx);
             if side {
                 self.set_focused_pane(from);
@@ -3537,7 +3579,7 @@ impl Workspace {
                 pane.fwd.clear();
             }
         }
-        self.open_file(t.path, None, false, window, cx);
+        self.open_file(t.path, Some(t.row + 1), false, window, cx);
         if let Some(ed) = self.active_editor() {
             ed.update(cx, |ed, cx| ed.go_to(t.row, t.col, cx));
         }
@@ -3827,6 +3869,7 @@ impl Workspace {
         // A database stays connected when its tabs close (Disconnect in the panel, or closing
         // the window, ends it).
         self.drop_tab(id);
+        self.free_pages(cx);
         if let Some(p) = pane {
             if self.pane(p).is_some_and(|p| p.items.is_empty()) && self.panes.len() > 1 {
                 return self.close_pane(p, window, cx);
@@ -4173,6 +4216,12 @@ impl Workspace {
     fn show_git(&mut self, _: &ShowGit, window: &mut Window, cx: &mut Context<Self>) {
         self.side = Side::Git;
         self.focus_sidebar(window, cx);
+    }
+
+    /// Nothing beside what's shown.
+    pub fn hide_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.side_visible = false;
+        cx.notify();
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
@@ -4970,6 +5019,11 @@ impl Workspace {
         }
         let dir = crate::system::canonical(&dir).unwrap_or(dir);
         window.defer(cx, move |window, cx| {
+            // Another window has it: that one.
+            if let Some(w) = ws_windows::window_of(&dir, cx).filter(|w| w.window_id() != window.window_handle().window_id()) {
+                w.update(cx, |_, window, _| window.activate_window()).ok();
+                return;
+            }
             window.replace_root(cx, |window, cx| Workspace::new(dir, window, cx));
         });
     }
@@ -8357,8 +8411,8 @@ impl Workspace {
             // The bar over the main area only: the sidebar goes up to the window's top, the window
             // buttons and the sidebar's button on its first strip.
             let lights = (self.bar_over_main() && !right).then(|| {
-                let name = if self.has_project { self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { "No folder".into() };
                 self.moves_window(div(), cx)
+                    .debug_selector(|| "side-top".into())
                     .flex()
                     .flex_none()
                     .items_center()
@@ -8372,35 +8426,9 @@ impl Workspace {
                     .border_color(self.chrome_border())
                     // Beside the window buttons: the project, which opens the project switcher.
                     .pl(if shell::lights(window) { gpui::px(LIGHTS_W) } else { px(9.) })
-                    .child(
-                        div()
-                            .id("title-project")
-                            .debug_selector(|| "title-project".into())
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(5.))
-                            .h(px(24.))
-                            .px(px(6.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::fg_bright())
-                            .hover(|s| s.bg(theme::hover()))
-                            .tooltip(ui::tooltip("Projects and windows"))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                            .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
-                            .on_click(cx.listener(|ws, _, w, cx| {
-                                ws.shell.project_menu = !ws.shell.project_menu;
-                                if !ws.shell.project_menu && ws.cancel_color_input(cx) {
-                                    ws.focus_active(w, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
+                    .child(self.project_button(false, true, cx))
+                    // Empty: it moves the window.
+                    .child(div().flex_1())
                     .children(self.pin_button(cx))
                     .child(
                         div()
@@ -8738,7 +8766,7 @@ impl Workspace {
             .children(self.render_live_menu(cx))
             .children(self.render_cmd_popup(cx))
             .children(self.render_chord_hints(window))
-            .children(self.render_project_menu(window, cx))
+            .children(self.render_project_menu(cx))
             .children(self.render_update_card(cx))
             .children(self.render_zen_note())
             .children(self.render_pin_over(cx))
@@ -13099,32 +13127,6 @@ No change in `admin`, `app`, `custody`, `infra`, `trading`, and none in `pricing
         assert!(crate::db::engine::connected(&c.id), "closing the last tab keeps it connected");
         assert!(cx.debug_bounds("db-connect-0").is_none(), "Connect isn't shown");
     }
-}
-
-thread_local! {
-    static WORKSPACES: std::cell::RefCell<Vec<WeakEntity<Workspace>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-fn register_workspace(ws: WeakEntity<Workspace>) {
-    WORKSPACES.with(|w| w.borrow_mut().push(ws));
-}
-
-/// Roots of the project windows currently open (for reopening them next launch).
-/// The open project windows, back to front (reopening them in this order stacks them the same).
-pub fn open_project_roots(cx: &App) -> Vec<PathBuf> {
-    let stack = cx.window_stack().unwrap_or_default();
-    let mut roots: Vec<(usize, PathBuf)> = WORKSPACES.with(|w| {
-        w.borrow()
-            .iter()
-            .filter_map(|ws| ws.upgrade())
-            .map(|ws| ws.read(cx))
-            .filter(|ws| ws.has_project())
-            .map(|ws| (stack.iter().position(|h| *h == ws.window_handle).unwrap_or(usize::MAX), ws.repo.read(cx).root.clone()))
-            .collect()
-    });
-    // The stack is front to back; unknown windows go to the back.
-    roots.sort_by_key(|(pos, _)| std::cmp::Reverse(*pos));
-    roots.into_iter().map(|(_, r)| r).collect()
 }
 
 fn window_place(window: &Window, cx: &App) -> crate::session::WindowPlace {

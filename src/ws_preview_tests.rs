@@ -165,6 +165,23 @@ fn a_very_long_page_draws_what_is_near_and_still_copies_searches_and_jumps(cx: &
     click_on(cx, "md-outline-show");
     settle(cx);
     assert!(cx.debug_bounds("md-outline").is_some());
+
+    // In a narrow window: a button over the page, that opens them until one is clicked.
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(800.)));
+    settle(cx);
+    assert!(cx.debug_bounds("md-outline").is_none());
+    click_on(cx, "md-outline-show");
+    settle(cx);
+    assert!(cx.debug_bounds("md-outline").is_some());
+    click_on(cx, "md-outline-3");
+    settle(cx);
+    assert!(cx.debug_bounds("md-outline").is_none() && cx.debug_bounds("md-outline-show").is_some());
+    let (para, page) = (cx.debug_bounds("md-para-3").expect("part 3"), cx.debug_bounds("preview-markdown").unwrap());
+    assert!(para.top() > page.top() && para.top() < page.top() + gpui::px(140.), "part 3 at the top: {para:?} in {page:?}");
+    click_on(cx, "md-outline-show");
+    crate::keybindings::press(cx, "escape");
+    settle(cx);
+    assert!(cx.debug_bounds("md-outline").is_none());
 }
 
 #[gpui::test]

@@ -337,7 +337,8 @@ pub fn replace(app: &Path, new: &Path) -> Result<(), String> {
 pub fn reopen_after_quit(app: &Path) {
     let program = app.join(PROGRAM).to_string_lossy().replace('\'', "''");
     let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process -FilePath '{program}'", std::process::id());
-    crate::system::command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).spawn().ok();
+    // (Not what the terminals of this one set for themselves: the new one would think it's in one.)
+    crate::system::command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).env_remove("TERM").env_remove("COLORTERM").spawn().ok();
 }
 
 /// Opens `app` again once this process has quit.
@@ -345,7 +346,9 @@ pub fn reopen_after_quit(app: &Path) {
 pub fn reopen_after_quit(app: &Path) {
     let start = if cfg!(target_os = "macos") { "/usr/bin/open \"$0\"".to_string() } else { format!("exec \"$0/{PROGRAM}\"") };
     let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; {start}", std::process::id());
-    Command::new("/bin/sh").args(["-c", &script]).arg(app).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+    // (Not what the terminals of this one set for themselves: the new one would think it's in one,
+    // and not ask the shell where its programs are.)
+    Command::new("/bin/sh").args(["-c", &script]).arg(app).env_remove("TERM").env_remove("COLORTERM").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
 }
 
 /// Release notes as plain lines for the card: no Markdown marks, at most `max` lines.

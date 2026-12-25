@@ -40,9 +40,11 @@ pub struct PdfView {
     sharp_zoom: f32,
     settle: Option<Task<()>>,
     pub area: Rc<std::cell::Cell<Bounds<Pixels>>>,
-    /// Nothing but the pages (full screen).
+    /// Nothing but the pages (full screen), each as tall as the screen; and the zoom and place before it.
     bare: bool,
+    before: Option<(f32, usize, f32)>,
     width: f32,
+    tall: f32,
     scale: f32,
     /// The text, read by PDFKit on the first press (selecting, copying).
     text: Option<crate::pdf_text::PdfText>,
@@ -71,7 +73,9 @@ impl PdfView {
             settle: None,
             area: Default::default(),
             bare: false,
+            before: None,
             width: 0.,
+            tall: 0.,
             scale: 2.,
             text: None,
             picked: None,
@@ -175,17 +179,12 @@ impl PdfView {
         cx.notify();
     }
 
-    /// How wide a page is shown (points), at the zoom.
-    fn page_w(&self) -> f32 {
-        self.width_for(self.zoom)
-    }
-
     /// Pinch: magnifies from the fitted size (half to five times), sharp once it pauses.
     pub fn pinch(&mut self, magnify: f32, cx: &mut Context<Self>) {
-        let old = self.zoom;
+        let (old, was) = (self.zoom, self.first_tall());
         self.zoom = (old * (1. + magnify)).clamp(0.5, 5.);
         if (self.zoom - old).abs() > 1e-4 {
-            self.relayout();
+            self.relayout(was);
             self.settle = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
                 this.update(cx, |v, cx| {
@@ -198,9 +197,37 @@ impl PdfView {
         cx.notify();
     }
 
+    /// The page being read: the next one when the first on screen is mostly scrolled away.
+    pub fn current(&self) -> usize {
+        let top = self.list.logical_scroll_top();
+        let past = top.offset_in_item / gpui::px(1.) > self.shown(top.item_ix, self.zoom).1 * 0.6;
+        (top.item_ix + past as usize).min(self.sizes.len().saturating_sub(1))
+    }
+
+    /// Full screen: the page being read, whole, whatever the zoom was. And back: as it was, at the
+    /// page got to.
     pub fn set_bare(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.bare = on;
-        self.relayout();
+        if on == self.bare {
+            return;
+        }
+        let at = self.current();
+        let top = self.list.logical_scroll_top();
+        // (Measured before anything changes.)
+        let mut to = ListOffset { item_ix: at, offset_in_item: gpui::px(0.) };
+        if on {
+            // (Where on its page, as a part of it: the view may be another size on the way back.)
+            self.before = Some((self.zoom, top.item_ix, top.offset_in_item / gpui::px(1.) / self.shown(top.item_ix, self.zoom).1.max(1.)));
+            (self.zoom, self.bare) = (1., true);
+        } else if let Some((zoom, page, part)) = self.before.take() {
+            (self.zoom, self.bare) = (zoom, false);
+            // The same page: the same place on it.
+            if page == at || page + 1 == at && part > 0.6 {
+                to = ListOffset { item_ix: page, offset_in_item: gpui::px(part * self.shown(page, zoom).1) };
+            }
+        }
+        self.sharp_zoom = self.zoom;
+        self.list.reset(self.sizes.len());
+        self.list.scroll_to(to);
         cx.notify();
     }
 
@@ -214,6 +241,9 @@ impl PdfView {
         let screen = self.area.get().size.height * 0.9;
         let go = |v: &mut Self, n: usize| v.list.scroll_to(ListOffset { item_ix: n.min(v.sizes.len() - 1), offset_in_item: gpui::px(0.) });
         match ev.keystroke.key.as_str() {
+            // Whole pages, one after another.
+            "down" | "pagedown" | "space" | "enter" if self.bare && !m.shift => go(self, at + 1),
+            "up" | "pageup" | "space" | "backspace" if self.bare => go(self, at.saturating_sub(1)),
             "right" => go(self, at + 1),
             "left" => go(self, at.saturating_sub(1)),
             "home" => go(self, 0),
@@ -229,16 +259,23 @@ impl PdfView {
         true
     }
 
-    fn relayout(&mut self) {
+    /// Pages are another size now (`was`: how tall the first on screen was): the same place stays.
+    fn relayout(&mut self, was: f32) {
         let top = self.list.logical_scroll_top();
+        let now = self.shown(top.item_ix, self.zoom).1;
         self.list.reset(self.sizes.len());
-        self.list.scroll_to(ListOffset { item_ix: top.item_ix, offset_in_item: gpui::px(0.) });
+        self.list.scroll_to(ListOffset { item_ix: top.item_ix, offset_in_item: if self.bare || was <= 0. { gpui::px(0.) } else { top.offset_in_item * (now / was) } });
+    }
+
+    /// How tall the first page on screen is.
+    fn first_tall(&self) -> f32 {
+        self.shown(self.list.logical_scroll_top().item_ix, self.zoom).1
     }
 
     /// Draws page `n` off the main thread, at the width it's shown (on this screen's pixels).
     fn draw(&mut self, n: usize, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.clone() else { return };
-        let px_w = (self.width_for(self.sharp_zoom) * self.scale).min(MAX_PX).round() as u32;
+        let px_w = (self.shown(n, self.sharp_zoom).0 * self.scale).min(MAX_PX).round() as u32;
         if self.drawing.contains(&n) || self.drawn.get(&n).is_some_and(|(w, _)| (*w as f32 - px_w as f32).abs() < 4.) {
             return;
         }
@@ -263,22 +300,22 @@ impl PdfView {
         .detach();
     }
 
-    fn width_for(&self, zoom: f32) -> f32 {
-        let widest = match self.sizes.first() {
-            // Full screen, a wide page (slides made into a PDF) fills the screen.
-            Some((w, h)) if self.bare && w > h => ((self.area.get().size.height / gpui::px(1.) - 16.) * w / h).max(900.),
-            _ if self.bare => 1100.,
-            _ => 900.,
-        };
-        (self.width - 48.).clamp(200., widest.max(200.)) * zoom
+    /// How big page `n` is shown, at a zoom: as wide as the view leaves; in full screen, whole.
+    fn shown(&self, n: usize, zoom: f32) -> (f32, f32) {
+        let (pw, ph) = self.sizes.get(n).copied().unwrap_or((612., 792.));
+        let w = if self.bare {
+            let area = self.area.get().size;
+            ((area.height / gpui::px(1.)) * pw / ph).min(area.width / gpui::px(1.)).max(200.)
+        } else {
+            (self.width - 48.).clamp(200., 900.)
+        } * zoom;
+        (w, w * ph / pw)
     }
 
     fn render_page(&mut self, n: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.on_screen.borrow_mut().push(n);
-        let (pw, ph) = self.sizes.get(n).copied().unwrap_or((612., 792.));
-        let w = self.page_w();
-        let h = w * ph / pw;
-        if self.drawn.get(&n).is_none_or(|(dw, _)| (*dw as f32 - (self.width_for(self.sharp_zoom) * self.scale).min(MAX_PX)).abs() >= 4.) {
+        let (w, h) = self.shown(n, self.zoom);
+        if self.drawn.get(&n).is_none_or(|(dw, _)| (*dw as f32 - (self.shown(n, self.sharp_zoom).0 * self.scale).min(MAX_PX)).abs() >= 4.) {
             self.draw(n, cx);
         }
         let pic = self.drawn.get(&n).map(|(_, p)| p.clone());
@@ -289,7 +326,8 @@ impl PdfView {
             .w_full()
             .flex()
             .justify_center()
-            .py(px(8.))
+            .when(!self.bare, |d| d.py(px(8.)))
+            .when(self.bare, |d| d.items_center().min_h(self.area.get().size.height))
             .child(
                 div()
                     .debug_selector(move || format!("pdf-page-{n}"))
@@ -328,10 +366,13 @@ impl Render for PdfView {
         }
         self.scale = window.scale_factor();
         let width = self.area.get().size.width / gpui::px(1.);
-        if (width - self.width).abs() > 1. && width > 0. {
+        let tall = self.area.get().size.height / gpui::px(1.);
+        if ((width - self.width).abs() > 1. || self.bare && (tall - self.tall).abs() > 1.) && width > 0. {
+            let was = if self.width > 0. { self.first_tall() } else { 0. };
             self.width = width;
-            self.relayout();
+            self.relayout(was);
         }
+        self.tall = tall;
         if let Some(e) = &self.error {
             return div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child(format!("Can't show this PDF: {e}."));
         }

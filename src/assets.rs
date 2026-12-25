@@ -62,6 +62,7 @@ fn icon_body(name: &str) -> Option<&'static str> {
         "dashboard" => r#"<rect x="2.5" y="2.5" width="4.6" height="6" rx="1"/><rect x="2.5" y="10.6" width="4.6" height="2.9" rx="1"/><rect x="9" y="2.5" width="4.5" height="2.9" rx="1"/><rect x="9" y="7.5" width="4.5" height="6" rx="1"/>"#,
         "box" => r#"<path d="M8 1.8l5.6 3v6.4L8 14.2l-5.6-3V4.8z"/><path d="M2.6 4.9L8 7.8l5.4-2.9M8 7.8v6.2"/>"#,
         "stack" => r#"<path d="M8 2l6 3-6 3-6-3z"/><path d="M2 8l6 3 6-3"/><path d="M2 11l6 3 6-3"/>"#,
+        "power" => r#"<path d="M8 2v5.5"/><path d="M4.7 4.3a5 5 0 1 0 6.6 0"/>"#,
         "graph" => r#"<path d="M2.5 2.5v11h11"/><path d="M4.8 10.2l2.4-3 2.2 1.8 3.6-4.6"/>"#,
         "docker" => r#"<path d="M1.6 8.6h12.8c0 3-2.3 4.9-6.2 4.9-3.7 0-6.6-1.6-6.6-4.9z"/><path d="M3.4 8.4V6.2h2.3v2.2M5.7 8.4V6.2H8v2.2M8 8.4V6.2h2.3v2.2M5.7 6V3.8H8V6M8 6V3.8h2.3V6"/>"#,
         "note" => r#"<path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3M5.5 8h5M5.5 10.5h3.5"/>"#,

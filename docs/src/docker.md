@@ -68,4 +68,6 @@ When there are several, the name at the top of the list chooses one. If the usua
 
 When Docker isn't running, the list offers to start what is installed: Colima, Docker Desktop, OrbStack or Rancher Desktop. It never starts one by itself.
 
+The power button at the top of the list stops it. If containers are running, it says which ones first. A Docker that belongs to the system (Docker Engine on Linux) or to another computer isn't stopped from here.
+
 Docker is asked only while something of it is on screen. Otherwise nothing runs.

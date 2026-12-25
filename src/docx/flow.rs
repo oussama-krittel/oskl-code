@@ -51,15 +51,22 @@ struct Flow<'a> {
     notes_h: f32,
     line: u64,
     heads: HashMap<(String, bool), f32>,
+    /// A paragraph ended with a page break: what comes next starts the page (a section does so by
+    /// itself: one page, not two; and nothing next, none).
+    turn: bool,
+    /// Laying what's in a table's cell.
+    in_cell: bool,
+    toc: Vec<crate::pages::Head>,
 }
 
 pub fn pages(doc: Document, text: Arc<gpui::TextSystem>) -> Pages {
-    let mut flow = Flow { doc: &doc, fonts: Fonts::new(text), sheets: Vec::new(), sec: 0, col: 0, y: 0., top: 0., bottom: 0., col_top: 0., lowest: 0., around: Vec::new(), notes: Vec::new(), notes_h: 0., line: 0, heads: HashMap::new() };
+    let mut flow = Flow { doc: &doc, fonts: Fonts::new(text), sheets: Vec::new(), sec: 0, col: 0, y: 0., top: 0., bottom: 0., col_top: 0., lowest: 0., around: Vec::new(), notes: Vec::new(), notes_h: 0., line: 0, heads: HashMap::new(), turn: false, in_cell: false, toc: Vec::new() };
     for i in 0..doc.sections.len() {
         flow.section(i);
     }
+    let heads = std::mem::take(&mut flow.toc);
     let out = flow.finish();
-    Pages { pages: out, _media: doc.media, slides: false }
+    Pages { pages: out, _media: doc.media, slides: false, heads }
 }
 
 fn push_all(to: &mut Vec<Item>, items: Vec<Item>, x: f32, y: f32) {
@@ -87,8 +94,8 @@ fn with_numbers(r: &Rich, n: &Numbers) -> Option<Rich> {
     Some(out)
 }
 
-fn lines_of(p: &ParaProps) -> Lines {
-    Lines { align: p.align.unwrap_or(0), left: p.left.unwrap_or(0.), right: p.right.unwrap_or(0.), first: p.first.unwrap_or(0.), spacing: p.line.unwrap_or(Spacing::Times(1.)), tabs: p.tabs.clone().unwrap_or_default(), tab: 36., nowrap: false }
+fn lines_of(p: &ParaProps, google: bool) -> Lines {
+    Lines { align: p.align.unwrap_or(0), left: p.left.unwrap_or(0.), right: p.right.unwrap_or(0.), first: p.first.unwrap_or(0.), spacing: p.line.unwrap_or(Spacing::Times(1.)), tabs: p.tabs.clone().unwrap_or_default(), tab: 36., nowrap: false, around: if google { 1.5 } else { 0. } }
 }
 
 /// The lines around a paragraph or a cell: which sides (top, left, bottom, right).
@@ -143,7 +150,20 @@ impl<'a> Flow<'a> {
     /// The room above a paragraph, after what's before it.
     fn above(&self, p: &Para, before: Option<&Para>) -> f32 {
         let joined = before.is_some_and(|b| p.props.contextual == Some(true) && b.style == p.style);
-        if joined { 0. } else { p.props.before.unwrap_or(0.) }
+        let room = if joined { 0. } else { p.props.before.unwrap_or(0.) };
+        // Google Docs leaves the larger of the two rooms between paragraphs, where Word leaves both.
+        match before.filter(|_| self.doc.google) {
+            Some(b) => (room - self.below(b, Some(p))).max(0.),
+            None => room,
+        }
+    }
+
+    /// The room a paragraph's lines above and under it take: none in Word, which draws them in the
+    /// room between paragraphs.
+    fn ruled(&self, p: &Para, before: Option<&Para>, after: Option<&Para>) -> (f32, f32) {
+        let Some(b) = p.props.borders.as_ref().filter(|_| self.doc.google) else { return (0., 0.) };
+        let room = |i: usize, joined: bool| b[i].flatten().filter(|_| !joined).map_or(0., |l| l.space + ((l.w / 0.75).round() * 0.75).max(0.75));
+        (room(0, before.is_some_and(|q| same_box(&q.props, &p.props))), room(2, after.is_some_and(|q| same_box(&p.props, &q.props))))
     }
 
     fn below(&self, p: &Para, after: Option<&Para>) -> f32 {
@@ -161,10 +181,11 @@ impl<'a> Flow<'a> {
                 Block::Para(p) => {
                     let (before, after) = (i.checked_sub(1).and_then(|i| next_to(blocks, i)), next_to(blocks, i + 1));
                     // The empty paragraph Word keeps after a table in a cell takes no room.
-                    if p.rich.text.is_empty() && p.floats.is_empty() && i > 0 && i + 1 == blocks.len() && matches!(blocks[i - 1], Block::Table(_)) {
+                    if self.in_cell && p.rich.text.is_empty() && p.floats.is_empty() && i > 0 && i + 1 == blocks.len() && matches!(blocks[i - 1], Block::Table(_)) {
                         continue;
                     }
-                    y += self.above(p, before);
+                    let ruled = self.ruled(p, before, after);
+                    y += self.above(p, before) + ruled.0;
                     for f in &p.floats {
                         let (mut under, mut items, h) = self.float_here(f, width, numbers);
                         let push = f.wrap == Wrap::Below;
@@ -177,7 +198,7 @@ impl<'a> Flow<'a> {
                         }
                     }
                     let made = with_numbers(&p.rich, numbers);
-                    let style = lines_of(&p.props);
+                    let style = lines_of(&p.props, self.doc.google);
                     if i > 0 && read.join.is_empty() && read.piece > 0 {
                         read.join = " ";
                     }
@@ -189,7 +210,7 @@ impl<'a> Flow<'a> {
                         y += l.h;
                         out.push(c);
                     }
-                    y += self.below(p, after);
+                    y += ruled.1 + self.below(p, after);
                 }
                 Block::Table(t) => {
                     for r in self.table(t, width, read, numbers) {
@@ -300,7 +321,9 @@ impl<'a> Flow<'a> {
                     if i > 0 && !read.aside {
                         read.join = "\t";
                     }
+                    let was = std::mem::replace(&mut self.in_cell, true);
                     (chunks, h) = self.stack(&cell.blocks, inner, read, numbers);
+                    self.in_cell = was;
                 }
                 let full = h + cell.room[0] + cell.room[2];
                 match cell.merge {
@@ -327,6 +350,10 @@ impl<'a> Flow<'a> {
                 Some((h, true)) => row.h = h,
                 Some((h, false)) => row.h = row.h.max(h),
                 None => {}
+            }
+            if self.doc.google && r.height.is_none_or(|h| !h.1) {
+                // (Its lines, half a pixel of each.)
+                row.h += 0.375;
             }
             out.push(row);
         }
@@ -378,6 +405,7 @@ impl<'a> Flow<'a> {
     }
 
     fn new_page(&mut self) {
+        self.turn = false;
         self.end_notes();
         let s = self.sect();
         let before = self.sheets.last();
@@ -479,7 +507,7 @@ impl<'a> Flow<'a> {
             let b = &self.doc.sections[b.section].0;
             (b.w, b.h) == (s.w, s.h)
         });
-        if s.goes_on && i > 0 && same_paper {
+        if s.goes_on && i > 0 && same_paper && !self.turn {
             // On the same page, under everything before it.
             self.y = self.lowest.max(self.y);
             (self.col, self.col_top, self.lowest) = (0, self.y, self.y);
@@ -488,6 +516,9 @@ impl<'a> Flow<'a> {
         }
         let blocks = &self.doc.sections[i].1;
         for (k, b) in blocks.iter().enumerate() {
+            if self.turn {
+                self.new_page();
+            }
             match b {
                 Block::Para(p) => self.para(p, blocks, k),
                 Block::Table(t) => self.place_table(t),
@@ -506,15 +537,17 @@ impl<'a> Flow<'a> {
             match b {
                 Block::Para(p) => {
                     let keeps = p.props.keep_next == Some(true);
-                    let style = lines_of(&p.props);
+                    let style = lines_of(&p.props, self.doc.google);
                     let lines = Breaker::new(&self.fonts, &p.rich, &style, &p.mark).rest(w, &mut aside);
                     if k > from {
                         h += self.above(p, next_to(blocks, k - 1));
                     }
                     if !keeps {
-                        return h + lines.iter().take(2).map(|l| l.h).sum::<f32>();
+                        // Two lines of it at least; all of three, which can't leave one alone.
+                        let least = if lines.len() == 3 && p.props.widows != Some(false) { 3 } else { 2 };
+                        return h + lines.iter().take(least).map(|l| l.h).sum::<f32>();
                     }
-                    h += lines.iter().map(|l| l.h).sum::<f32>() + self.below(p, next_to(blocks, k + 1));
+                    h += lines.iter().map(|l| l.h).sum::<f32>() + self.ruled(p, next_to(blocks, k.wrapping_sub(1)), next_to(blocks, k + 1)).1 + self.below(p, next_to(blocks, k + 1));
                 }
                 Block::Table(t) => {
                     return h + self.table(t, w, &mut aside, &numbers).first().map_or(0., |r| r.h);
@@ -544,6 +577,8 @@ impl<'a> Flow<'a> {
         if !(self.at_top() && self.sheets.len() > 1 && !self.sheets.last().is_some_and(|s| s.first) && p.props.new_page != Some(true)) {
             self.y += gap;
         }
+        let ruled = self.ruled(p, before, after);
+        self.y += ruled.0;
         self.line += 1;
         let mut read = Reading { line: self.line, piece: 0, join: "", aside: false };
         for f in &p.floats {
@@ -552,7 +587,7 @@ impl<'a> Flow<'a> {
         let numbers = self.numbers();
         let made = with_numbers(&p.rich, &numbers);
         let rich = made.as_ref().unwrap_or(&p.rich);
-        let style = lines_of(&p.props);
+        let style = lines_of(&p.props, self.doc.google);
         let dress = [before.map(|b| &b.props), after.map(|a| &a.props)];
         if self.beside() {
             // Each line has the room the drawings beside it leave.
@@ -580,7 +615,7 @@ impl<'a> Flow<'a> {
             let lines = Breaker::new(&self.fonts, rich, &style, &p.mark).rest(w, &mut read);
             self.place_lines(p, lines, dress);
         }
-        self.y += self.below(p, after);
+        self.y += ruled.1 + self.below(p, after);
     }
 
     /// Whether the page is so full that Word's own break is the right one.
@@ -594,6 +629,13 @@ impl<'a> Flow<'a> {
         let (mut under, mut items) = (Vec::new(), l.items);
         self.dress(&p.props, dress[0], dress[1], w, first, last, l.h, &mut under, &mut items);
         let y = self.y;
+        if first && let Some(level) = p.props.heading.filter(|l| *l > 0) {
+            let text: String = p.rich.text.chars().map(|c| if matches!(c, '\t' | crate::pages::BREAK) { ' ' } else { c }).filter(|c| !c.is_control() && *c != crate::pages::OBJECT).collect();
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                self.toc.push(crate::pages::Head { level, text: text.into(), page: self.sheets.len().saturating_sub(1), y });
+            }
+        }
         if let Some(s) = self.sheets.last_mut() {
             push_all(&mut s.under, under, x, y);
             push_all(&mut s.items, items, x, y);
@@ -651,7 +693,9 @@ impl<'a> Flow<'a> {
                 self.put_line(p, l, dress, i == 0, i + 1 == n);
                 i += 1;
             }
-            if broke && ends[i - 1] == End::Page {
+            if broke && ends[i - 1] == End::Page && i == n {
+                self.turn = true;
+            } else if broke && ends[i - 1] == End::Page {
                 self.new_page();
             } else if i < n || broke {
                 self.next_column();

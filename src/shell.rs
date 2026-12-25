@@ -14,6 +14,8 @@ pub(super) fn own_double_click(ev: &MouseDownEvent, _: &mut Window, cx: &mut App
         cx.stop_propagation();
     }
 }
+/// The project switcher's width.
+const PROJECT_MENU_W: f32 = 260.;
 /// Below this width (interface pixels) the sidebar lies over the editor instead of beside it.
 const OVERLAY_W: f32 = 860.;
 /// Below this width side-by-side splits stack.
@@ -30,12 +32,13 @@ pub(super) struct Shell {
     /// The window is narrow enough for the sidebar to lie over the editor / for splits to stack.
     pub overlay: bool,
     pub stack: bool,
-    /// The mouse is down on a bar that moves the window, not moved yet.
-    bar_pressed: bool,
+    /// Where the mouse went down on a bar that moves the window, not moved yet.
+    bar_pressed: Option<gpui::Point<gpui::Pixels>>,
     /// A double click just went to the window.
     pub bar_doubled: bool,
-    /// The project switcher is open.
+    /// The project switcher is open, and where its button is: it opens under it.
     pub project_menu: bool,
+    project_at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// The bottom panel shows the problems instead of a command's output.
     pub problems: bool,
     /// ⌘K has waited long enough for its hints to show.
@@ -246,7 +249,7 @@ impl Workspace {
     /// bar's double click does (zoom, fill, minimize or nothing).
     pub(super) fn moves_window(&self, bar: Div, cx: &mut Context<Self>) -> Div {
         bar.on_mouse_down(MouseButton::Left, cx.listener(|ws, ev: &MouseDownEvent, window, _| {
-            ws.shell.bar_pressed = ev.click_count == 1 && !window.is_fullscreen();
+            ws.shell.bar_pressed = (ev.click_count == 1 && !window.is_fullscreen()).then_some(ev.position);
             ws.shell.bar_doubled = ev.click_count == 2;
             if ev.click_count == 2 && !window.is_fullscreen() {
                 #[cfg(target_os = "macos")]
@@ -256,9 +259,14 @@ impl Workspace {
                 crate::window_frame::zoom(window);
             }
         }))
-        .on_mouse_up(MouseButton::Left, cx.listener(|ws, _, _, _| ws.shell.bar_pressed = false))
+        .on_mouse_up(MouseButton::Left, cx.listener(|ws, _, _, _| ws.shell.bar_pressed = None))
         .on_mouse_move(cx.listener(|ws, ev: &MouseMoveEvent, window, _| {
-            if std::mem::take(&mut ws.shell.bar_pressed) && ev.dragging() {
+            // (A click that shook a little is still a click: the project's name is one.)
+            let far = ws.shell.bar_pressed.is_some_and(|at| (ev.position - at).magnitude() > 4.);
+            if !ev.dragging() {
+                ws.shell.bar_pressed = None;
+            } else if far {
+                ws.shell.bar_pressed = None;
                 #[cfg(windows)]
                 crate::system::windows::move_window(window);
                 #[cfg(not(windows))]
@@ -272,7 +280,6 @@ impl Workspace {
             return None;
         }
         let compact = self.shell.stack;
-        let name = if self.has_project { self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { "No folder".into() };
         let button = |id: &'static str, icon: &'static str, tip: &'static str, on: bool| {
             div()
                 .id(id)
@@ -291,7 +298,7 @@ impl Workspace {
         };
         let find_label = shortcut("FindFile", "⌘P");
         if self.settings.nav_top {
-            return Some(self.render_top_bar(window, name, compact, cx));
+            return Some(self.render_top_bar(window, compact, cx));
         }
         Some(
             self.moves_window(div(), cx)
@@ -311,35 +318,7 @@ impl Workspace {
                 .text_size(px(12.))
                 .child(button("title-sidebar", "sidebar", "Show or hide the sidebar (⌘B)", self.side_visible).on_click(cx.listener(|ws, _, w, cx| ws.toggle_sidebar(&ToggleSidebar, w, cx))))
                 .children(self.side_visible.then(|| self.pin_button(cx)).flatten())
-                .child(
-                    div()
-                        .id("title-project")
-                        .debug_selector(|| "title-project".into())
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(24.))
-                        .px(px(8.))
-                        .min_w_0()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::fg_bright())
-                        .hover(|s| s.bg(theme::hover()))
-                        .tooltip(ui::tooltip("Projects and windows"))
-                        // The click that opens the menu is not an outside click.
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(ui::small_icon("folder", theme::fg_muted()))
-                        .child(div().max_w(px(if compact { 90. } else { 220. })).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                        .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
-                        .on_click(cx.listener(|ws, _, w, cx| {
-                            ws.shell.project_menu = !ws.shell.project_menu;
-                            if !ws.shell.project_menu && ws.cancel_color_input(cx) {
-                                ws.focus_active(w, cx);
-                            }
-                            cx.notify();
-                        })),
-                )
+                .child(self.project_button(true, false, cx))
                 .child(
                     div().flex().flex_1().min_w_0().justify_center().child(
                         div()
@@ -375,7 +354,7 @@ impl Workspace {
 
     /// The title bar with the views as tabs (Settings › Layout › Title bar): the tabs, the
     /// project's name in the middle, the file finder and the window's buttons.
-    fn render_top_bar(&self, window: &Window, name: String, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_top_bar(&self, window: &Window, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let changes: usize = self.repos.iter().map(|r| r.read(cx).status.change_count()).sum();
         let tab = |id: &'static str, label: &'static str, side: Side, tip: &'static str, count: usize, ws: &Self, cx: &mut Context<Self>| {
             let on = ws.side_visible && (ws.side == side || (side == Side::Files && matches!(ws.side, Side::Search | Side::Outline | Side::Usages)) || (side == Side::Settings && matches!(ws.side, Side::Keys | Side::Sync)));
@@ -450,33 +429,7 @@ impl Workspace {
             // opens the project switcher.
             .when(docked, |d| d.child(div().flex_1()))
             .when(!docked, |d| d.child(
-                div().flex().flex_grow(1.).min_w_0().justify_center().child(
-                    div()
-                        .id("title-project")
-                        .debug_selector(|| "title-project".into())
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(24.))
-                        .px(px(8.))
-                        .min_w_0()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::fg_bright())
-                        .hover(|s| s.bg(theme::hover()))
-                        .tooltip(ui::tooltip("Projects and windows"))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().max_w(px(260.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                        .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
-                        .on_click(cx.listener(|ws, _, w, cx| {
-                            ws.shell.project_menu = !ws.shell.project_menu;
-                            if !ws.shell.project_menu && ws.cancel_color_input(cx) {
-                                ws.focus_active(w, cx);
-                            }
-                            cx.notify();
-                        })),
-                ),
+                div().flex().flex_grow(1.).min_w_0().justify_center().child(self.project_button(false, false, cx)),
             ))
             .child(
                 // Short of room, the box gives its own first, then the project's name.
@@ -514,13 +467,63 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The project switcher: this project, the recent ones, and the ways to open another.
-    pub(super) fn render_project_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The project's name, which opens the project switcher. Only the name is the button: the bar
+    /// around it moves the window, and so does the name when it's dragged. `grows`: while the menu
+    /// is open it's as wide as the menu, where the bar has nothing else to push.
+    pub(super) fn project_button(&self, folder: bool, grows: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = if self.has_project { self.root(cx).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { "No folder".into() };
+        let (open, at) = (self.shell.project_menu, self.shell.project_at.clone());
+        div()
+            .id("title-project")
+            .debug_selector(|| "title-project".into())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(24.))
+            // (The name is over the first letters of the menu's rows.)
+            .px(px(12.) - gpui::px(1.))
+            .min_w_0()
+            .max_w(px(PROJECT_MENU_W))
+            .when(open && grows, |d| d.w(px(PROJECT_MENU_W)))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::fg_bright())
+            .hover(|s| s.bg(theme::hover()))
+            // Open, it's drawn like the menu under it.
+            .border_1()
+            .border_color(if open { theme::border_input() } else { gpui::transparent_black() })
+            .when(open, |d| d.bg(theme::bg_popup()))
+            .tooltip(ui::tooltip("Projects and windows"))
+            .on_mouse_down(MouseButton::Left, cx.listener(|ws, ev: &MouseDownEvent, window, cx| {
+                ws.shell.bar_pressed = (ev.click_count == 1 && !window.is_fullscreen()).then_some(ev.position);
+                // The click that opens the menu is not an outside click.
+                cx.stop_propagation();
+            }))
+            .on_click(cx.listener(|ws, _, w, cx| {
+                ws.shell.project_menu = !ws.shell.project_menu;
+                if !ws.shell.project_menu && ws.cancel_color_input(cx) {
+                    ws.focus_active(w, cx);
+                }
+                cx.notify();
+            }))
+            .child(gpui::canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .when(folder, |d| d.child(ui::small_icon("folder", theme::fg_muted())))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+            .child(ui::small_icon("chevron-down", theme::fg_muted()).size(px(10.)))
+            .into_any_element()
+    }
+
+    /// The project switcher: this project, the recent ones, and the ways to open another. It comes
+    /// down from under the project's name.
+    pub(super) fn render_project_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.shell.project_menu || self.shell.zen {
             return None;
         }
         let home = std::env::var("HOME").unwrap_or_default();
-        let heading = |text: &str| div().px(px(10.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(theme::fg_muted()).child(text.to_string());
+        let heading = |text: &str| div().px(px(7.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(theme::fg_muted()).child(text.to_string());
         let row = |id: SharedString, icon: &'static str, label: String, detail: String| {
             div()
                 .id(id.clone())
@@ -529,7 +532,7 @@ impl Workspace {
                 .items_center()
                 .gap(px(8.))
                 .h(px(26.))
-                .px(px(10.))
+                .px(px(7.))
                 .rounded(px(4.))
                 .cursor_pointer()
                 .text_color(theme::fg())
@@ -543,49 +546,55 @@ impl Workspace {
         let (open, new_window) = (shortcut("OpenFolder", "⌘O"), shortcut("OpenFolderNewWindow", "⌘⇧N"));
         let tail = |label: &str, keys: String| (label.to_string(), keys);
         let (open_row, new_row) = (tail("Open folder…", open), tail("New window…", new_window));
-        Some(
-            div()
-                .id("project-menu")
-                .debug_selector(|| "project-menu".into())
-                .occlude()
-                .absolute()
-                .top(px(TITLE_H - 4.))
-                // Under the project's name: centered with the views in the title bar.
-                .when(self.settings.nav_top && !(self.bar_over_main() && !self.settings.sidebar_right), |d| d.left(relative(0.5)).ml(px(-150.)))
-                .when(!self.settings.nav_top || (self.bar_over_main() && !self.settings.sidebar_right), |d| d.left(if !lights(window) { px(8. + 30.) } else { gpui::px(LIGHTS_W) + px(30.) }))
-                .w(px(300.))
-                .max_w(relative(0.96))
-                .flex()
-                .flex_col()
-                .p(px(4.))
-                .bg(theme::bg_popup())
-                .border_1()
-                .border_color(theme::border_input())
-                .rounded(px(8.))
-                .shadow_lg()
-                .text_size(px(12.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .when(self.has_project, |d| d.child(heading("This window")).child(row("project-current".into(), "folder", name, "open now".into())).child(self.render_color_row(cx)))
-                .when(!recent.is_empty(), |d| d.child(heading("Recent projects")))
-                .children(recent.into_iter().enumerate().map(|(i, dir)| {
-                    let label = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    let parent = dir.parent().map(|p| p.to_string_lossy().replacen(&home, "~", 1)).unwrap_or_default();
-                    row(SharedString::from(format!("project-recent-{i}")), "folder", label, parent).on_click(cx.listener(move |ws, _, w, cx| {
-                        ws.shell.project_menu = false;
-                        ws.switch_project(dir.clone(), w, cx);
-                    }))
+        let under = self.shell.project_at.get();
+        let full = 80. + 24. + 26. * recent.len() as f32 + if self.has_project { 110. } else { 0. } + if self.shell.color_input.is_some() { 30. } else { 0. };
+        // (Its rows keep their height while it comes down: they are uncovered, not squeezed.)
+        let rows = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .p(px(4.))
+            .when(self.has_project, |d| d.child(heading("This window")).child(row("project-current".into(), "folder", name, "open now".into())).child(self.render_color_row(cx)))
+            .when(!recent.is_empty(), |d| d.child(heading("Recent projects")))
+            .children(recent.into_iter().enumerate().map(|(i, dir)| {
+                let label = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let parent = dir.parent().map(|p| p.to_string_lossy().replacen(&home, "~", 1)).unwrap_or_default();
+                row(SharedString::from(format!("project-recent-{i}")), "folder", label, parent).on_click(cx.listener(move |ws, _, w, cx| {
+                    ws.shell.project_menu = false;
+                    ws.switch_project(dir.clone(), w, cx);
                 }))
-                .child(div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(theme::border()))
-                .child(row("project-open".into(), "open", open_row.0, open_row.1).on_click(cx.listener(|ws, _, w, cx| {
-                    ws.shell.project_menu = false;
-                    ws.open_folder(&OpenFolder, w, cx);
-                })))
-                .child(row("project-new-window".into(), "plus", new_row.0, new_row.1).on_click(cx.listener(|ws, _, w, cx| {
-                    ws.shell.project_menu = false;
-                    ws.pick_folder(true, w, cx);
-                })))
-                .into_any_element(),
-        )
+            }))
+            .child(div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(theme::border()))
+            .child(row("project-open".into(), "open", open_row.0, open_row.1).on_click(cx.listener(|ws, _, w, cx| {
+                ws.shell.project_menu = false;
+                ws.open_folder(&OpenFolder, w, cx);
+            })))
+            .child(row("project-new-window".into(), "plus", new_row.0, new_row.1).on_click(cx.listener(|ws, _, w, cx| {
+                ws.shell.project_menu = false;
+                ws.pick_folder(true, w, cx);
+            })));
+        let menu = div()
+            .id("project-menu")
+            .debug_selector(|| "project-menu".into())
+            .occlude()
+            .w(px(PROJECT_MENU_W))
+            .flex()
+            .flex_col()
+            .bg(theme::bg_popup())
+            .border_1()
+            .border_color(theme::border_input())
+            .rounded(px(8.))
+            .shadow_lg()
+            .text_size(px(12.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(rows)
+            // It rolls down from the bar: (about) its height, uncovered from the top.
+            .with_animation("project-menu-open", gpui::Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), move |d, t| {
+                if t < 1. { d.overflow_hidden().max_h(px(full * t)).opacity(0.4 + 0.6 * t) } else { d }
+            });
+        // (Over the spaces' strip too, which is drawn late. What's measured is inside the border.)
+        let menu = gpui::anchored().position(gpui::point(under.left() - gpui::px(1.), under.bottom() + px(4.))).snap_to_window_with_margin(px(8.)).child(menu);
+        Some(gpui::deferred(menu).with_priority(4).into_any_element())
     }
 
     /// The title bar's and status bar's background: the window color mixed in, if there is one.
@@ -700,7 +709,7 @@ impl Workspace {
             .flex_wrap()
             .items_center()
             .gap(px(4.))
-            .px(px(10.))
+            .px(px(7.))
             .py(px(4.))
             .child(div().flex_none().mr(px(4.)).text_color(theme::fg_muted()).text_size(px(11.)).child("Color"))
             .child(swatch("window-color-none".into(), None, "No color".into()))

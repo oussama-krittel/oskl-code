@@ -43,86 +43,25 @@ impl PreviewView {
         }));
     }
 
-    /// The page's headings beside it (when there are a few and there's room), the one being read
-    /// marked; a click goes there.
-    pub(super) fn outline(&self, tops: &[f32], cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The page's headings, the one being read marked; a click goes there.
+    fn outline(&mut self, tops: &[f32], cx: &mut Context<Self>) -> Option<AnyElement> {
         let heads: Vec<(u8, usize, SharedString)> = self.index.heads.iter().filter(|h| h.level <= 3).map(|h| (h.level, h.block, h.text.clone().into())).collect();
-        // Room beside a page that stays comfortable to read.
-        let least = OUTLINE_PAGE_W * self.text_scale() + 2. * PAGE_PAD_X + ui::px(OUTLINE_W) / gpui::px(1.);
-        if heads.len() < 3 || self.view_w.get() < least {
-            return None;
-        }
-        if ui::is_folded(OUTLINE_KEY) {
-            return Some(
-                div()
-                    .flex_none()
-                    .p(ui::px(8.))
-                    .child(ui::icon_button("md-outline-show", "outline").debug_selector(|| "md-outline-show".into()).tooltip(ui::tooltip("Show the outline")).on_click(cx.listener(|_, _, _, cx| {
-                        ui::toggle_fold(OUTLINE_KEY);
-                        cx.notify();
-                    })))
-                    .into_any_element(),
-            );
-        }
-        let count = heads.len();
-        let least = heads.iter().map(|h| h.0).min().unwrap_or(1);
         let read = -f32::from(self.scroll.offset().y) + 40.;
         let end = f32::from(self.scroll.max_offset().y);
         // At the end of the page: its last heading, even when it can't reach the top.
-        let here = if end > 0. && read - 40. >= end - 1. { heads.len() - 1 } else { heads.iter().rposition(|h| tops[h.1] <= read).unwrap_or(0) };
-        if self.outline_at.replace(here) != here {
-            self.outline_scroll.scroll_to_item(here, ScrollStrategy::Center);
-        }
-        let view = cx.entity().downgrade();
-        let row = move |i: usize| {
-            let (level, block, text) = heads[i].clone();
-            let (on, view) = (i == here, view.clone());
-            div()
-                .w_full()
-                .id(("md-outline", i))
-                .debug_selector(move || format!("md-outline-{i}"))
-                .pl(ui::px(12. + 12. * (level - least) as f32))
-                .pr(ui::px(8.))
-                .py(ui::px(4.))
-                .border_l(gpui::px(2.))
-                .border_color(if on { theme::accent() } else { theme::border().opacity(0.6) })
-                .text_color(if on { theme::fg_bright() } else { theme::fg_muted() })
-                .hover(|s| s.text_color(theme::fg_bright()))
-                .cursor_pointer()
-                .truncate()
-                .child(text)
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |v, cx| v.jump_to_block(block, cx)).ok();
-                })
-        };
-        Some(
-            div()
-                .flex_none()
-                .w(ui::px(OUTLINE_W))
-                .h_full()
-                .pt(ui::px(28.))
-                .pr(ui::px(16.))
-                .flex()
-                .flex_col()
-                .gap(ui::px(8.))
-                .font_family(PROSE_FONT)
-                .text_size(theme::text_sm())
-                .line_height(relative(1.4))
-                .debug_selector(|| "md-outline".into())
-                .child(
-                    div().flex().items_center().justify_between().text_color(theme::fg_dim()).child("On this page").child(
-                        ui::icon_button("md-outline-hide", "close").debug_selector(|| "md-outline-hide".into()).tooltip(ui::tooltip("Hide the outline")).on_click(cx.listener(|_, _, _, cx| {
-                            ui::toggle_fold(OUTLINE_KEY);
-                            cx.notify();
-                        })),
-                    ),
-                )
-                .child(uniform_list("md-outline-list", count, move |range, _, _| range.map(&row).collect::<Vec<_>>()).track_scroll(&self.outline_scroll).flex_1().min_h_0().mb(ui::px(16.))).child(ui::scrollbar(&self.outline_scroll))
-                .into_any_element(),
-        )
+        let here = if end > 0. && read - 40. >= end - 1. { heads.len().saturating_sub(1) } else { heads.iter().rposition(|h| tops[h.1] <= read).unwrap_or(0) };
+        let blocks: Vec<usize> = heads.iter().map(|h| h.1).collect();
+        let kind = headings::Kind { name: OUTLINE, title: "On this page", ink: headings::Ink::theme() };
+        let room = self.outline_room();
+        self.headings.render(kind, heads.into_iter().map(|h| (h.0, h.2)).collect(), here, room, |v| &mut v.headings, move |v, i, cx| v.jump_to_block(blocks[i], cx), cx)
     }
 
-    pub(super) fn render_markdown(&self, cx: &mut Context<Self>) -> (AnyElement, Vec<PathBuf>, Vec<(PathBuf, f32, Vec<PathBuf>)>) {
+    /// Whether the headings fit beside a page that stays comfortable to read.
+    fn outline_room(&self) -> bool {
+        self.view_w.get() >= OUTLINE_PAGE_W * self.text_scale() + 2. * PAGE_PAD_X + headings::width() / gpui::px(1.)
+    }
+
+    pub(super) fn render_markdown(&mut self, cx: &mut Context<Self>) -> (AnyElement, Vec<PathBuf>, Vec<(PathBuf, f32, Vec<PathBuf>)>) {
         let blocks = self.blocks.clone();
         // Every size on the page follows the zoom while it's built (see `px`).
         let text_scale = self.text_scale();
@@ -345,6 +284,7 @@ impl PreviewView {
             )
             .into_any_element();
         PAGE_SCALE.with(|s| s.set(1.));
+        let beside = self.outline_room() && !ui::is_folded(OUTLINE);
         let el = div()
             .relative()
             .flex_1()
@@ -361,7 +301,8 @@ impl PreviewView {
                         .debug_selector(|| "preview-zoom".into())
                         .absolute()
                         .top(ui::px(8.))
-                        .right(ui::px(16.))
+                        // (Beside the headings' button, when that's over the page.)
+                        .right(ui::px(if beside { 16. } else { 46. }))
                         .px(ui::px(8.))
                         .py(ui::px(2.))
                         .rounded(theme::r_sm())

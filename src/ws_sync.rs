@@ -42,7 +42,7 @@ impl Connecting {
 
 /// Every window's.
 fn windows(cx: &mut App, f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
-    let all: Vec<Entity<Workspace>> = WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).collect());
+    let all: Vec<Entity<Workspace>> = ws_windows::WORKSPACES.with(|w| w.borrow().iter().filter_map(|w| w.upgrade()).collect());
     for ws in all {
         let handle = ws.read(cx).window_handle;
         handle.update(cx, |_, window, cx| ws.update(cx, |ws, cx| f(ws, window, cx))).ok();

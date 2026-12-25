@@ -343,6 +343,57 @@ mod tests {
         assert!(!shown(cx, "docker-down"));
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn stopping_the_engine_asks_when_something_runs(cx: &mut TestAppContext) {
+        use crate::docker::Stopper;
+        use crate::docker::store::State;
+        let (ws, cx) = setup_with(cx, |dir| std::fs::write(dir.join("a.txt"), "").unwrap());
+        let stopped = ws.read_with(cx, |ws, cx| ws.root(cx)).join("stopped");
+        let store = fill(cx);
+        ws.update_in(cx, |ws, w, cx| ws.select_side(Side::Docker, w, cx));
+        assert!(!shown(cx, "docker-stop-engine"), "one that can't be stopped from here has no button");
+        store.update(cx, |s, cx| {
+            s.stopper = Some(Stopper::pretend("Colima", &format!("echo done > '{}'", stopped.display())));
+            cx.notify();
+        });
+        // Two run (one is paused): it says which, and does nothing yet.
+        click(cx, "docker-stop-engine");
+        assert!(shown(cx, "dialog-card"));
+        let said = ws.read_with(cx, |ws, _| ws.ask.as_ref().map(|a| (a.ask.title.clone(), a.ask.detail.clone()))).unwrap();
+        assert_eq!(said.0, "Stop Colima?");
+        assert!(said.1.starts_with("2 containers are still running") && said.1.contains("shop-db, lone") && !said.1.contains("shop-web"), "{}", said.1);
+        crate::keybindings::press(cx, "escape");
+        assert!(!shown(cx, "dialog-card") && !stopped.exists());
+        // Nothing runs: at once.
+        store.update(cx, |s, cx| s.show(Ok(vec![container("shop-web", Some("shop"), Run::Stopped)]), cx));
+        click(cx, "docker-stop-engine");
+        for _ in 0..100 {
+            cx.run_until_parked();
+            if store.read_with(cx, |s, _| s.stopping.is_none()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(stopped.exists() && !shown(cx, "dialog-card"));
+        assert!(store.read_with(cx, |s, _| s.state == State::Asking && s.containers.is_empty() && s.stopper.is_none()));
+        // One that wouldn't: its reason, and everything is still there.
+        store.update(cx, |s, cx| {
+            s.show(Ok(vec![container("shop-web", Some("shop"), Run::Stopped)]), cx);
+            s.stopper = Some(Stopper::pretend("Colima", "echo 'level=fatal msg=\"it is busy\"' >&2; exit 1"));
+        });
+        click(cx, "docker-stop-engine");
+        for _ in 0..100 {
+            cx.run_until_parked();
+            if store.read_with(cx, |s, _| s.stopping.is_none()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(ws.read_with(cx, |ws, _| ws.message.clone()), Some(("Colima didn't stop: it is busy".into(), true)));
+        assert!(shown(cx, "docker-stop-engine") && store.read_with(cx, |s, _| s.containers.len() == 1));
+    }
+
     #[gpui::test]
     fn the_dashboard_has_every_section_and_a_clean_up_that_asks(cx: &mut TestAppContext) {
         let (ws, cx) = setup_with(cx, |_| {});
