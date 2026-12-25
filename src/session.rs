@@ -143,6 +143,9 @@ pub struct Session {
     pub picked: Vec<PathBuf>,
     #[serde(default)]
     pub front: Option<PathBuf>,
+    /// What the Docs tab lists, when it's not only Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<String>,
 }
 
 /// A space besides the first: its name and color, its splits and their items, its sidebar.
@@ -292,6 +295,7 @@ mod tests {
             closed: vec![("/p/gone.ts".into(), Some((4, 2, 80.))), ("/p/plan.md".into(), None)],
             picked: vec!["/p/api".into(), "/p/web".into()],
             front: Some("/p/web".into()),
+            docs: Some("md docx".into()),
         };
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Session>(&text).unwrap(), s);

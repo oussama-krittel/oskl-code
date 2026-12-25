@@ -158,8 +158,12 @@ impl NotePage {
 
     fn picture(part: &Board, cx: &App) -> Option<Vec<u8>> {
         let (svg, ..) = part.svg(dark(), if cfg!(target_os = "macos") { "Helvetica Neue, Helvetica, Arial, sans-serif" } else { theme::UI_FONT });
-        let svg = crate::assets::drawable(svg);
-        let drawn = cx.svg_renderer().render_single_frame(svg.as_bytes(), 1.).ok()?;
+        Self::png_of(&crate::assets::drawable(svg), 1., cx)
+    }
+
+    /// A drawing as a picture, `scale` times its size.
+    pub(super) fn png_of(svg: &str, scale: f32, cx: &App) -> Option<Vec<u8>> {
+        let drawn = cx.svg_renderer().render_single_frame(svg.as_bytes(), scale).ok()?;
         let size = drawn.size(0);
         let mut px = drawn.as_bytes(0)?.to_vec();
         for p in px.chunks_exact_mut(4) {
@@ -218,6 +222,11 @@ impl NotePage {
     fn save_picture(&mut self, b: usize, cx: &mut Context<Self>) {
         let Some(x) = self.board(b).filter(|x| !x.shapes.is_empty()) else { return };
         let Some(png) = Self::picture(x, cx) else { return };
+        self.save_png(png, cx);
+    }
+
+    /// Asks where, and saves a picture there.
+    pub(super) fn save_png(&self, png: Vec<u8>, cx: &mut Context<Self>) {
         let dir = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join("Downloads");
         let ask = cx.prompt_for_new_path(&dir, Some(&format!("{}.png", self.label())));
         cx.spawn(async move |p, cx| {

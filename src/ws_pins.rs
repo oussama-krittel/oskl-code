@@ -57,7 +57,7 @@ impl Pin {
             Side::Prs => Some(Pin::Prs),
             Side::Databases => Some(Pin::Data),
             Side::Api => Some(Pin::Api),
-            Side::Notes => Some(Pin::Notes),
+            Side::Notes | Side::Docs => Some(Pin::Notes),
             Side::Docker => Some(Pin::Docker),
             Side::Files | Side::Search | Side::Outline | Side::Usages | Side::Keys | Side::Sync | Side::Settings => None,
         }

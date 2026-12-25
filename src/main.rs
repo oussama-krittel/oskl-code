@@ -26,6 +26,7 @@ mod composefile;
 mod diagnostics;
 mod diff_edit;
 mod diff_view;
+mod docs;
 mod docx;
 mod editor;
 mod emmet;
@@ -100,6 +101,8 @@ mod tools;
 mod tserror;
 mod ui;
 mod util;
+#[cfg(target_os = "macos")]
+mod video_mac;
 mod workspace;
 mod xlsx;
 

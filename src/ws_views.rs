@@ -30,7 +30,7 @@ impl Workspace {
             Side::Files | Side::Search | Side::Outline | Side::Usages => Some(View::Code),
             Side::Databases => Some(View::Data),
             Side::Api => Some(View::Api),
-            Side::Notes => Some(View::Notes),
+            Side::Notes | Side::Docs => Some(View::Notes),
             Side::Docker => Some(View::Docker),
             Side::Prs | Side::Settings | Side::Keys | Side::Sync => None,
         }
@@ -42,7 +42,7 @@ impl Workspace {
             View::Review | View::History => Side::Git,
             View::Data => Side::Databases,
             View::Api => Side::Api,
-            View::Notes => Side::Notes,
+            View::Notes => self.notes_side(),
             View::Docker => Side::Docker,
         };
         // A pinned space stays on its view (and says so).

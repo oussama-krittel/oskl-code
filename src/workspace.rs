@@ -60,6 +60,8 @@ mod ws_update;
 mod ws_docker;
 #[path = "ws_session.rs"]
 mod ws_session;
+#[path = "ws_docs.rs"]
+mod ws_docs;
 #[path = "ws_windows.rs"]
 pub mod ws_windows;
 #[path = "ws_sync.rs"]
@@ -291,6 +293,8 @@ enum Side {
     Api,
     /// Notes: the project's and the ones for everywhere.
     Notes,
+    /// The project's documents, beside its notes.
+    Docs,
     /// Containers, running or not.
     Docker,
     /// The repository's pull requests (`gh`), reviewed in their own tab.
@@ -520,6 +524,7 @@ fn side_name(s: Side) -> &'static str {
         Side::Databases => "databases",
         Side::Api => "api",
         Side::Notes => "notes",
+        Side::Docs => "docs",
         Side::Docker => "docker",
         Side::Prs => "prs",
         Side::Settings => "settings",
@@ -536,6 +541,7 @@ fn side_of(name: &str) -> Side {
         "databases" => Side::Databases,
         "api" => Side::Api,
         "notes" => Side::Notes,
+        "docs" => Side::Docs,
         "docker" => Side::Docker,
         "prs" => Side::Prs,
         "keys" => Side::Keys,
@@ -728,6 +734,9 @@ pub struct Workspace {
     db_panel: Entity<crate::db_panel::DbPanel>,
     api_panel: Entity<crate::api_panel::ApiPanel>,
     notes_panel: Entity<crate::notes::panel::NotesPanel>,
+    docs: ws_docs::Docs,
+    /// Notes or Docs: the one shown last.
+    notes_tab: std::cell::Cell<Side>,
     docker_panel: Entity<crate::docker::panel::DockerPanel>,
     pr_panel: Entity<crate::pr_panel::PrPanel>,
     search: Entity<SearchPanel>,
@@ -937,6 +946,8 @@ impl Workspace {
             db_panel,
             api_panel,
             notes_panel,
+            docs: Default::default(),
+            notes_tab: std::cell::Cell::new(Side::Notes),
             docker_panel,
             pr_panel,
             usages,
@@ -1159,6 +1170,7 @@ impl Workspace {
         let extra: Vec<PathBuf> = self.folders.iter().map(|f| f.read(cx).root.clone()).collect();
         let repos = self.repos.clone();
         self.tree.update(cx, |t, cx| t.set_workspace(extra, repos, cx));
+        self.push_docs(cx);
         cx.notify();
     }
 
@@ -1878,6 +1890,9 @@ impl Workspace {
                 self.open_file(path.clone(), None, true, window, cx);
                 self.keep_focus = false;
             }
+            Request::ShowDoc { path, looking } => self.open_doc(path.clone(), *looking, window, cx),
+            Request::ShowInExplorer(path) => self.show_in_explorer(path, window, cx),
+            Request::DocRules(rules) => self.set_doc_rules(rules, cx),
             Request::ShowRendered(path, anchor) => {
                 self.open_preview(path.clone(), None, false, false, window, cx);
                 let page = match self.active.and_then(|a| self.tabs.get(a)).map(|t| &t.kind) {
@@ -2639,6 +2654,7 @@ impl Workspace {
             closed: self.closed_tabs.clone(),
             picked: self.picked.clone(),
             front: Some(self.git.read(cx).root.clone()),
+            docs: self.docs.rules.clone(),
             side_w: self.side_w,
             folders: self.folders.iter().map(|f| f.read(cx).root.clone()).collect(),
             window: self.place.clone(),
@@ -2678,6 +2694,7 @@ impl Workspace {
         }
         let Some(saved) = crate::session::load(&self.root(cx)) else { return };
         self.shell.color = saved.window_color;
+        self.docs.rules = saved.docs.clone();
         self.closed_tabs = saved.closed.iter().rev().take(30).rev().cloned().collect();
         // The repositories picked, in their order, the one in front as before.
         if let Some(front) = saved.front.as_ref().and_then(|p| self.repos.iter().find(|r| r.read(cx).root == *p)).cloned() {
@@ -4190,6 +4207,7 @@ impl Workspace {
             Side::Databases => window.focus(&self.db_panel.read(cx).focus_target(cx), cx),
             Side::Api => window.focus(&self.api_panel.read(cx).focus_target(cx), cx),
             Side::Notes => window.focus(&self.notes_panel.read(cx).focus_target(cx), cx),
+            Side::Docs => self.focus_docs(window, cx),
             Side::Docker => window.focus(&self.docker_panel.read(cx).focus_target(cx), cx),
             Side::Prs => window.focus(&self.pr_panel.read(cx).focus_target(cx), cx),
             Side::Outline => window.focus(&self.focus, cx),
@@ -4573,8 +4591,25 @@ impl Workspace {
         self.code_tab.get()
     }
 
+    /// Which of Notes and Docs the sidebar item opens: the one in use, else Notes.
+    fn notes_side(&self) -> Side {
+        if matches!(self.side, Side::Notes | Side::Docs) {
+            self.notes_tab.set(self.side);
+        }
+        self.notes_tab.get()
+    }
+
     /// Files | Search | Outline over the panel shown, in the same style as Settings' tabs.
     fn with_code_tabs(&self, panel: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let mut tabs = vec![("side-tab-files", "Files", Side::Files), ("side-tab-search", "Search", Side::Search), ("side-tab-outline", "Outline", Side::Outline)];
+        // Only once something was looked for.
+        if self.usages.read(cx).used() {
+            tabs.push(("side-tab-usages", "Usages", Side::Usages));
+        }
+        self.with_side_tabs(tabs, panel, cx)
+    }
+
+    fn with_side_tabs(&self, tabs: Vec<(&'static str, &'static str, Side)>, panel: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let tab = |id: &'static str, label: &'static str, side: Side, ws: &Self, cx: &mut Context<Self>| {
             let on = ws.side == side;
             div()
@@ -4607,11 +4642,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .border_b_1()
                     .border_color(theme::border())
-                    .child(tab("side-tab-files", "Files", Side::Files, self, cx))
-                    .child(tab("side-tab-search", "Search", Side::Search, self, cx))
-                    .child(tab("side-tab-outline", "Outline", Side::Outline, self, cx))
-                    // Only once something was looked for.
-                    .children(self.usages.read(cx).used().then(|| tab("side-tab-usages", "Usages", Side::Usages, self, cx))),
+                    .children(tabs.into_iter().map(|(id, label, side)| tab(id, label, side, self, cx)).collect::<Vec<_>>()),
             )
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()
@@ -6473,7 +6504,10 @@ impl Workspace {
         }
         if worktree {
             // File lists (Go to File) of the project and added folders.
-            for f in std::iter::once(self.repo.clone()).chain(self.folders.clone()) {
+            let own: Vec<Entity<Repo>> = std::iter::once(self.repo.clone()).chain(self.folders.clone()).collect();
+            // (And of the repositories inside them, which the Docs tab lists too.)
+            let nested = touched.iter().filter(|r| self.docs_shown() && !own.contains(r)).cloned();
+            for f in own.iter().cloned().chain(nested) {
                 f.update(cx, |r, cx| r.refresh_files(cx));
             }
             self.tree.update(cx, |t, cx| t.invalidate(&dirs, cx));
@@ -6538,7 +6572,7 @@ impl Workspace {
             .child(item("act-databases", "database", Side::Databases, "Databases", self, cx))
             .child(item("act-api", "api", Side::Api, "API: requests, collections, environments", self, cx))
             .child(item("act-docker", "docker", Side::Docker, "Docker: containers, Compose, images, volumes (⌥⌘7)", self, cx))
-            .child(item("act-notes", "note", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", self, cx))
+            .child(item("act-notes", "note", self.notes_side(), "Notes and the project's docs (⌥⌘6)", self, cx))
             .child(div().flex_1())
             .child(tool("tb-open", "folder", "Open Folder here (⌘O)", 16.).on_click(cx.listener(|ws, _, w, cx| ws.open_folder(&OpenFolder, w, cx))))
             .child(tool("tb-add-folder", "new-folder", "Add Folder to Workspace…", 16.).on_click(cx.listener(|ws, _, w, cx| ws.add_folder_prompt(w, cx))))
@@ -8320,6 +8354,7 @@ impl Workspace {
             return page;
         }
         self.settle_pin(window, cx);
+        self.quiet_notes(cx);
         let sidebar: AnyElement = match self.side {
             Side::Files => self.with_code_tabs(self.tree.clone().into_any_element(), cx),
             Side::Git => self.git_panel.clone().into_any_element(),
@@ -8340,7 +8375,11 @@ impl Workspace {
             }
             Side::Notes => {
                 self.sync_notes(cx);
-                self.notes_panel.clone().into_any_element()
+                self.with_note_tabs(self.notes_panel.clone().into_any_element(), cx)
+            }
+            Side::Docs => {
+                let docs = self.docs_tree(window, cx).into_any_element();
+                self.with_note_tabs(docs, cx)
             }
             Side::Search => self.with_code_tabs(self.search.clone().into_any_element(), cx),
             Side::Outline => {
@@ -8547,6 +8586,10 @@ impl Workspace {
                     ws.close_find(window, cx);
                     cx.stop_propagation();
                     return;
+                }
+                if ev.keystroke.key == "escape" && ws.close_crumb() {
+                    cx.stop_propagation();
+                    return cx.notify();
                 }
                 if ev.keystroke.key == "escape" && std::mem::take(&mut ws.shell.project_menu) {
                     if ws.cancel_color_input(cx) {

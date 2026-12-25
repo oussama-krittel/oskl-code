@@ -19,6 +19,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+#[path = "media.rs"]
+mod media;
+#[path = "mermaid.rs"]
+mod mermaid;
+
 actions!(notes, [Strike, Highlight, InlineCode, AddLink, Bookmark]);
 
 pub fn bind_keys() {
@@ -89,6 +94,7 @@ struct Pick {
 enum Act {
     Turn(Kind),
     Board,
+    Mermaid,
     Picture,
     ToLink,
     Note(String),
@@ -124,6 +130,16 @@ pub struct NotePage {
     last: Option<(Step, Pos, Instant)>,
     pub(super) layouts: Rc<RefCell<HashMap<(usize, Option<u32>), TextLayout>>>,
     pub(super) rects: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    /// The same in the frame before, how wide what's on the page can be, and how many blocks there were.
+    before: RefCell<HashMap<usize, Bounds<Pixels>>>,
+    wide: Rc<std::cell::Cell<f32>>,
+    count: usize,
+    /// Mermaid diagrams, pictures and the video playing.
+    art: RefCell<crate::preview::Drawings>,
+    pics: RefCell<media::Pics>,
+    film: RefCell<Option<media::Film>>,
+    /// The files beside the note it has shown since it was opened.
+    had: RefCell<std::collections::HashSet<String>>,
     /// Where each diagram is drawn, and how much smaller.
     pub(super) boards: Rc<RefCell<HashMap<usize, (Bounds<Pixels>, f32)>>>,
     pub(super) drag: Option<Drag>,
@@ -199,9 +215,13 @@ impl NotePage {
         let saved = std::fs::read_to_string(&path).unwrap_or_default();
         let focus = cx.focus_handle();
         let mut subs = vec![cx.on_blur(&focus, window, |p, _, cx| p.rename(cx))];
-        subs.push(cx.on_release(|p, _| p.save_now()));
+        subs.push(cx.on_release(|p, _| {
+            p.save_now();
+            p.drop_unused();
+        }));
         subs.push(cx.on_app_quit(|p, _| {
             p.save_now();
+            p.drop_unused();
             async {}
         }));
         // Changed by another window or program.
@@ -231,6 +251,13 @@ impl NotePage {
             last: None,
             layouts: Default::default(),
             rects: Default::default(),
+            before: Default::default(),
+            wide: Rc::new(std::cell::Cell::new(760.)),
+            count: 0,
+            art: RefCell::new(crate::preview::Drawings::new(cx)),
+            pics: Default::default(),
+            film: Default::default(),
+            had: RefCell::new(super::files::beside(&saved)),
             boards: Default::default(),
             drag: None,
             over: None,
@@ -252,7 +279,8 @@ impl NotePage {
         page.read(&page.saved.clone());
         // After what's written, ready to go on; a new one starts with its name.
         let last = page.doc.blocks.len() - 1;
-        if page.doc.blocks[last].kind.has_text() {
+        // (Not in a diagram's text: it opens as its drawing.)
+        if page.doc.blocks[last].kind.has_text() && !page.is_mermaid(last) {
             page.head = Pos { b: last, at: page.doc.blocks[last].text.len() };
         }
         if page.saved.trim().is_empty() && page.doc.first() == 1 && page.doc.blocks[0].text.is_empty() {
@@ -329,6 +357,7 @@ impl NotePage {
             super::write(&super::free(dir, &format!("{} (other copy)", super::name(&self.path)), ".md"), &disk).ok();
         }
         if super::write(&self.path, &text).is_ok() {
+            self.had.get_mut().extend(super::files::beside(&text));
             self.saved = text;
         } else {
             self.dirty = true;
@@ -525,7 +554,8 @@ impl NotePage {
         if self.shape.is_none() && !self.is_plain(p.b) {
             self.as_typed(text);
         }
-        self.last = Some((Step::Type, self.head, Instant::now()));
+        // (Letters go on as one step; what came in at once is one of its own.)
+        self.last = one.then(|| (Step::Type, self.head, Instant::now()));
         self.keep_pick();
         self.changed(cx);
     }
@@ -880,7 +910,8 @@ impl NotePage {
             None
         } else {
             self.beside(b, by).and_then(|n| {
-                let l = self.layout(n)?;
+                // (A diagram's text isn't on the page until the cursor is in it.)
+                let Some(l) = self.layout(n) else { return Some(Pos { b: n, at: if by > 0 { 0 } else { usize::MAX } }) };
                 let half = l.line_height() / 2.;
                 Some(Pos { b: n, at: index_near(&l, point(x, if by > 0 { l.bounds().top() + half } else { l.bounds().bottom() - half })) })
             })
@@ -1067,19 +1098,6 @@ impl NotePage {
         .detach();
     }
 
-    pub fn add_pictures(&mut self, files: &[PathBuf], cx: &mut Context<Self>) -> bool {
-        let mut any = false;
-        for f in files.iter().filter(|f| md_write::is_picture(f)) {
-            if let Ok(md) = md_write::copy_picture(&self.path, f)
-                && let Some(b) = Doc::from_md(&md).blocks.pop()
-            {
-                self.add_block(b, cx);
-                any = true;
-            }
-        }
-        any
-    }
-
     pub fn bookmark(&mut self, cx: &mut Context<Self>) {
         self.doc.bookmarked = !self.doc.bookmarked;
         self.changed(cx);
@@ -1096,6 +1114,7 @@ impl NotePage {
                 let all = vec![
                     c("todo", "To-do", "[]", Act::Turn(Kind::Todo(false))),
                     c("board", "Diagram", "boxes and arrows", Act::Board),
+                    c("graph", "Mermaid diagram", "from text", Act::Mermaid),
                     c("numbers", "Numbered list", "1.", Act::Turn(Kind::Number)),
                     c("list-flat", "Bulleted list", "-", Act::Turn(Kind::Bullet)),
                     c("heading", "Heading 1", "#", Act::Turn(Kind::Heading(1))),
@@ -1105,7 +1124,7 @@ impl NotePage {
                     c("quote", "Quote", ">", Act::Turn(Kind::Quote)),
                     c("braces", "Code", "```", Act::Turn(Kind::Code(String::new()))),
                     c("minus", "Line", "---", Act::Turn(Kind::Rule)),
-                    c("picture", "Picture", "", Act::Picture),
+                    c("picture", "Picture or video", "", Act::Picture),
                     c("link", "Link to a note or a file", "[[", Act::ToLink),
                 ];
                 all.into_iter().filter(|c| q.split(' ').all(|w| c.label.to_lowercase().contains(w))).collect()
@@ -1152,6 +1171,7 @@ impl NotePage {
                 }
             }
             Act::Board => self.add_board(cx),
+            Act::Mermaid => self.add_mermaid("", cx),
             Act::Picture => self.add_picture(cx),
             Act::ToLink => {
                 self.insert("[", cx);
@@ -1281,8 +1301,9 @@ impl NotePage {
         }
         let (a, z) = self.range();
         if a == z {
-            return false;
+            return self.copy_picture(a.b, cx);
         }
+        self.note_copied();
         let text = if a.b == z.b {
             match self.shape.is_some() || self.is_plain(a.b) {
                 true => self.text(a.b)[a.at..z.at].to_string(),
@@ -1327,12 +1348,7 @@ impl NotePage {
                         ImageFormat::Tiff => "tiff",
                         _ => "png",
                     };
-                    if let Ok(md) = md_write::save_picture(&self.path, &i.bytes, ext)
-                        && let Some(b) = Doc::from_md(&md).blocks.pop()
-                    {
-                        self.add_block(b, cx);
-                    }
-                    return;
+                    return self.keep_picture(&i.bytes, ext, cx);
                 }
                 ClipboardEntry::ExternalPaths(p) => {
                     if self.add_pictures(p.paths(), cx) {
@@ -1361,6 +1377,10 @@ impl NotePage {
         if a.b < self.doc.first() && t.trim().lines().count() < 2 {
             return self.insert(t.trim(), cx);
         }
+        // Mermaid's own text, from a page or a chat: its diagram.
+        if a == z && crate::preview::is_mermaid(t) {
+            return self.add_mermaid(t.trim_end(), cx);
+        }
         // An address over a word makes it a link.
         if a.b == z.b && a.at < z.at && is_web(t.trim()) {
             self.step(Step::Other);
@@ -1368,6 +1388,7 @@ impl NotePage {
             return self.changed(cx);
         }
         let mut blocks = html.and_then(super::clip::from_html).unwrap_or_else(|| super::clip::from_text(t));
+        self.bring_files(&mut blocks);
         self.step(Step::Other);
         if a.b < self.doc.first() {
             // On the title: its first line names a note with no name yet, the rest goes under it.
@@ -1543,7 +1564,7 @@ impl NotePage {
     }
 
     fn block_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let mut items = Vec::new();
+        let mut items = self.media_items(ix);
         let here = move |p: &mut Self, cx: &mut Context<Self>| p.set_cursor(Pos { b: ix, at: 0 }, false, cx);
         if self.doc.blocks[ix].kind.has_text() {
             for (label, kind) in [("Text", Kind::Text), ("To-do", Kind::Todo(false)), ("Numbered list", Kind::Number), ("Bulleted list", Kind::Bullet), ("Heading 1", Kind::Heading(1)), ("Heading 2", Kind::Heading(2)), ("Quote", Kind::Quote), ("Code", Kind::Code(String::new()))] {
@@ -1711,7 +1732,8 @@ impl NotePage {
                     }
                 }
                 let plain = |_: &Style| HighlightStyle::default();
-                hint("Code", div())
+                let art = self.is_mermaid(ix);
+                let code = || hint(if art { "A Mermaid diagram: type it, or paste it" } else { "Code" }, div())
                     .my(px(6.))
                     .px(px(14.))
                     .py(px(10.))
@@ -1723,30 +1745,12 @@ impl NotePage {
                     .text_size(px(12.5))
                     .line_height(relative(1.55))
                     .child(self.styled(ix, None, &block.text, plain, spans))
-                    .when(!lang.is_empty(), |d| d.child(div().absolute().top(px(6.)).right(px(10.)).font_family(theme::ui_font()).text_size(px(10.5)).text_color(theme::fg_muted()).child(lang)))
-                    .into_any_element()
+                    .when(!lang.is_empty() && !art, |d| d.child(div().absolute().top(px(6.)).right(px(10.)).font_family(theme::ui_font()).text_size(px(10.5)).text_color(theme::fg_muted()).child(lang)))
+                    .into_any_element();
+                if art { self.render_mermaid(ix, code, cx) } else { code() }
             }
             Kind::Rule => div().py(px(12.)).child(ui::hairline()).into_any_element(),
-            Kind::Picture(src) => {
-                let file = self.path.parent().unwrap_or(&self.path).join(src);
-                let picked = here;
-                if is_web(src) || !file.is_file() {
-                    let s = src.clone();
-                    div().py(px(4.)).child(ui::link(("note-pic", ix), src.clone()).on_click(cx.listener(move |p, _, _, cx| p.follow(&s, cx)))).into_any_element()
-                } else {
-                    div()
-                        .my(px(6.))
-                        .flex()
-                        .child(div().rounded(px(8.)).overflow_hidden().border_1().border_color(if picked { theme::accent() } else { theme::border() }).child(img(file).max_w_full().max_h(px(560.)).object_fit(ObjectFit::Contain)))
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |p, _, w, cx| {
-                            w.focus(&p.focus, cx);
-                            p.shape = None;
-                            p.set_cursor(Pos { b: ix, at: 0 }, false, cx);
-                            cx.stop_propagation();
-                        }))
-                        .into_any_element()
-                }
-            }
+            Kind::Picture(src) => self.render_picture(ix, src, here, cx),
             Kind::Board(board) => self.render_board(ix, board, cx),
         };
         let rects = self.rects.clone();
@@ -1839,6 +1843,12 @@ impl NotePage {
         let gap = || div().flex_none().w(gpui::px(1.)).h(px(14.)).mx(px(5.)).bg(theme::border());
         let (done, all) = self.doc.todos();
         let marked = self.doc.bookmarked;
+        // In a narrow split their icons alone, so the last buttons stay in sight.
+        let tight = self.wide.get() < 560.;
+        let named = |id: &'static str, name: &'static str, icon: &'static str, tip: &'static str| {
+            let b = if tight { ui::icon_toggle(id, icon, false) } else { ui::button(id, name, Some(icon), ui::Btn::Ghost).h(theme::row_h()).px(px(7.)) };
+            keep(b).debug_selector(move || id.into()).tooltip(ui::tooltip(tip))
+        };
         ui::bar()
             .debug_selector(|| "note-bar".into())
             .child(kind("note-todo", "todo", "To-do ([] then space)", Kind::Todo(false), cx))
@@ -1853,12 +1863,17 @@ impl NotePage {
             .child(look("note-code", "braces", "Code in the line (⌘E)", Look::Code, cx))
             .child(keep(ui::icon_toggle("note-link", "link", false)).tooltip(ui::tooltip("Link (⌘U); [[ for a note or a file")).on_click(cx.listener(|p, _, w, cx| p.ask_link(w, cx))))
             .child(gap())
-            .child(keep(ui::button("note-board", "Diagram", Some("board"), ui::Btn::Ghost)).debug_selector(|| "note-board".into()).h(theme::row_h()).px(px(7.)).tooltip(ui::tooltip("Boxes, circles and arrows, here in the page")).on_click(cx.listener(|p, _, w, cx| {
+            .child(named("note-board", "Diagram", "board", "Diagram: boxes, circles and arrows, here in the page").on_click(cx.listener(|p, _, w, cx| {
                 w.focus(&p.focus, cx);
                 p.leave_shape();
                 p.add_board(cx);
             })))
-            .child(keep(ui::icon_toggle("note-picture", "picture", false)).tooltip(ui::tooltip("Picture (or paste one)")).on_click(cx.listener(|p, _, _, cx| p.add_picture(cx))))
+            .child(named("note-mermaid-new", "Mermaid", "graph", "Mermaid: a diagram from its text (pasting one works too)").on_click(cx.listener(|p, _, w, cx| {
+                w.focus(&p.focus, cx);
+                p.leave_shape();
+                p.add_mermaid("", cx);
+            })))
+            .child(keep(ui::icon_toggle("note-picture", "picture", false)).tooltip(ui::tooltip("Picture or video (or paste one)")).on_click(cx.listener(|p, _, _, cx| p.add_picture(cx))))
             .child(div().flex_1())
             .when(all > 0, |d| {
                 d.child(
@@ -1978,7 +1993,7 @@ impl NotePage {
         if self.pick.take().is_some() {
         } else if self.shape.is_some() {
             self.end_shape(cx);
-        } else if self.picked.take().is_none() {
+        } else if self.picked.take().is_none() && !(self.anchor == self.head && self.leave_mermaid(cx)) {
             self.anchor = self.head;
         }
         cx.notify();
@@ -2015,9 +2030,19 @@ impl Render for NotePage {
             Some(at_text(l, r.start, ui::menu().occlude().w(px(340.)).p(px(6.)).child(ui::field(input.clone(), true)).into_any_element()))
         });
         self.layouts.borrow_mut().clear();
-        self.rects.borrow_mut().clear();
+        self.before = RefCell::new(std::mem::take(&mut *self.rects.borrow_mut()));
+        self.art.get_mut().begin();
+        if std::mem::replace(&mut self.count, self.doc.blocks.len()) != self.doc.blocks.len() {
+            self.art.get_mut().moved();
+        }
+        self.pics.get_mut().shown.clear();
+        if let Some(f) = self.film.get_mut() {
+            f.seen = false;
+        }
         self.boards.borrow_mut().clear();
         let blocks: Vec<AnyElement> = (0..self.doc.blocks.len()).map(|i| self.render_block(i, cx)).collect();
+        self.after_frame(window, cx);
+        let wide = self.wide.clone();
         let title = super::day_of(&self.path).map(|d| div().pl(px(48.)).mb(px(14.)).child(self.render_day(d, cx)));
         let menu = self.menu.as_ref().map(|m| ui::pop_menu(m, |p| &mut p.menu, window, cx));
         let page = cx.entity().downgrade();
@@ -2121,6 +2146,20 @@ impl Render for NotePage {
                                 .text_size(px(14.5))
                                 .line_height(relative(1.6))
                                 .children(title)
+                                // What a picture or a diagram has: the page, past the handles at the left.
+                                .child(
+                                    canvas(
+                                        move |b, window, _| {
+                                            let now = (b.size.width / gpui::px(1.) / ui::scale() - 48.).max(80.);
+                                            if (wide.replace(now) - now).abs() > 1. {
+                                                window.refresh();
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .w_full()
+                                    .h(gpui::px(0.)),
+                                )
                                 .children(blocks),
                         ),
                 )

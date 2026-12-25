@@ -543,7 +543,8 @@ impl Renderer {
                     // The button's own strip: it never covers the drawing.
                     .pt(if enlarge.is_some() { theme::row_h() } else { px(4.) })
                     .pb(px(4.))
-                    .child(div().relative().flex_none().w(w).h(h).child(body).child(measure))
+                    // (Nothing keeps where it is, where it counts as on screen: asked, it would be drawn again without end.)
+                    .child(div().relative().flex_none().w(w).h(h).child(body).when(!self.everywhere, |d| d.child(measure)))
                     .children(enlarge)
                     .into_any_element()
             }

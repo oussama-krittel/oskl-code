@@ -293,7 +293,11 @@ impl Repo {
             let files = task.await;
             this.update(cx, |repo, cx| {
                 repo.files_running = false;
-                repo.files = Arc::new(files);
+                // (The same list stays the same one: nothing made from it is made again.)
+                if *repo.files != files {
+                    repo.files = Arc::new(files);
+                    cx.notify();
+                }
                 if std::mem::take(&mut repo.files_again) {
                     repo.refresh_files(cx);
                 }

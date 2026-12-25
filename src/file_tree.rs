@@ -14,6 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+#[path = "docs_tree.rs"]
+mod docs_tree;
+
 actions!(
     file_tree,
     [
@@ -120,6 +123,8 @@ pub struct FileTree {
     menu: Option<(Point<Pixels>, PathBuf)>,
     /// "Select for Compare": the file a second one is compared with.
     compare: Option<PathBuf>,
+    /// The Docs tab: only the files its rules keep.
+    docs: Option<docs_tree::Docs>,
     _observe: Subscription,
 }
 
@@ -147,6 +152,7 @@ impl FileTree {
             clip: None,
             menu: None,
             compare: None,
+            docs: None,
             _observe: observe,
         };
         tree.rebuild();
@@ -178,26 +184,39 @@ impl FileTree {
     }
 
     fn load_dir(&mut self, dir: &Path) -> &Vec<Entry> {
+        // (The documents are all known, from the project's list of files.)
+        if self.docs.is_some() {
+            return self.children.entry(dir.to_path_buf()).or_default();
+        }
         if !self.children.contains_key(dir) {
-            let mut entries: Vec<Entry> = std::fs::read_dir(dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .filter_map(|e| {
-                            let name = e.file_name().to_string_lossy().to_string();
-                            if name == ".git" || name == ".DS_Store" {
-                                return None;
-                            }
-                            let path = e.path();
-                            let is_dir = path.is_dir();
-                            Some(Entry { path, name, is_dir })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-            self.children.insert(dir.to_path_buf(), entries);
+            self.children.insert(dir.to_path_buf(), Self::entries(dir));
         }
         &self.children[dir]
+    }
+
+    /// What a folder has: folders first (whether each is one).
+    pub fn listing(dir: &Path) -> Vec<(PathBuf, bool)> {
+        Self::entries(dir).into_iter().map(|e| (e.path, e.is_dir)).collect()
+    }
+
+    fn entries(dir: &Path) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        if name == ".git" || name == ".DS_Store" {
+                            return None;
+                        }
+                        let path = e.path();
+                        let is_dir = path.is_dir();
+                        Some(Entry { path, name, is_dir })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        sort(&mut entries);
+        entries
     }
 
     /// The workspace's folders or repositories changed.
@@ -270,7 +289,10 @@ impl FileTree {
     /// Re-reads these folders now (after our own changes, before the watcher catches up).
     fn refresh_dirs<'a>(&mut self, dirs: impl IntoIterator<Item = &'a Path>) {
         for d in dirs {
-            self.children.remove(d);
+            // (The documents are listed again when the project's files are.)
+            if self.docs.is_none() {
+                self.children.remove(d);
+            }
         }
         self.rebuild();
     }
@@ -409,6 +431,8 @@ impl FileTree {
                 self.expanded.insert(row.entry.path.clone());
             }
             self.rebuild();
+        } else if self.docs.is_some() {
+            cx.emit(Request::ShowDoc { path: row.entry.path.clone(), looking: preview });
         } else if preview {
             // Single click: show it, but keep the keyboard here (⌘C, ⌘⌫… act on the file).
             cx.emit(Request::ShowFile(row.entry.path.clone()));
@@ -457,6 +481,10 @@ impl FileTree {
     fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
         if self.many() {
             for path in self.targets().into_iter().filter(|p| p.is_file()) {
+                if self.docs.is_some() {
+                    cx.emit(Request::ShowDoc { path, looking: false });
+                    continue;
+                }
                 cx.emit(Request::OpenFile { path, line: None, preview: false });
             }
             return;
@@ -578,7 +606,11 @@ impl FileTree {
 
     fn commit_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ed) = self.editing.take() else { return };
-        let name = ed.input.read(cx).text().trim().to_string();
+        let mut name = ed.input.read(cx).text().trim().to_string();
+        // A new document is a Markdown one unless it says.
+        if self.docs.is_some() && ed.kind == EditKind::NewFile && !name.is_empty() && !name.rsplit('/').next().unwrap_or("").contains('.') {
+            name.push_str(".md");
+        }
         window.focus(&self.focus, cx);
         if name.is_empty() || name.contains('\0') {
             self.rebuild();
@@ -910,6 +942,14 @@ impl FileTree {
             None,
             Some(("Reveal in Finder", "⌥⌘R", true, |t, w, cx| t.reveal_in_finder(&RevealInFinder, w, cx))),
         ];
+        if self.docs.is_some() {
+            items.insert(0, Some(("Show in Explorer", "", true, |t, _, cx| {
+                if let Some((_, p)) = t.menu.take() {
+                    cx.emit(Request::ShowInExplorer(p));
+                }
+                cx.notify();
+            })));
+        }
         if !path.is_dir() {
             items.push(Some(("Open in Default App", "⌥⌘O", true, |t, w, cx| t.open_in_default_app(&OpenInDefaultApp, w, cx))));
         }
@@ -1185,6 +1225,11 @@ impl FileTree {
     }
 }
 
+/// Folders first, by name.
+fn sort(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+}
+
 /// `name copy.ext`, `name copy 2.ext`… for a path that's taken (Finder's naming).
 pub fn unique_path(p: &Path) -> PathBuf {
     if !p.exists() {
@@ -1230,10 +1275,12 @@ impl Focusable for FileTree {
 
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.read_docs(cx);
         let focused = self.focus.is_focused(window);
+        let docs = self.docs.is_some();
         let head_button = |id: &'static str, icon: &'static str, tip: &'static str| ui::icon_button(id, icon).tooltip(ui::tooltip(tip));
         div()
-            .key_context(if self.editing.is_some() { "FileTree naming" } else { "FileTree" })
+            .key_context(if self.editing.is_some() || self.typing_rules(window, cx) { "FileTree naming" } else { "FileTree" })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::up))
@@ -1274,16 +1321,22 @@ impl Render for FileTree {
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::fg_bright())
-                    .child(div().flex_1().font_weight(FontWeight::BOLD).child("Explorer"))
+                    .child(div().flex_1().font_weight(FontWeight::BOLD).child(if docs { "Docs" } else { "Explorer" }))
+                    .children(self.docs_button(cx))
                     .child(head_button("tree-new-file", "new-file", "New File… (A)").debug_selector(|| "tree-new-file".into()).on_click(cx.listener(|t, _, w, cx| t.new_file(&NewFile, w, cx))))
-                    .child(head_button("tree-new-folder", "new-folder", "New Folder… (⇧A)").debug_selector(|| "tree-new-folder".into()).on_click(cx.listener(|t, _, w, cx| t.new_folder(&NewFolder, w, cx))))
+                    // (A folder with no document in it isn't listed.)
+                    .when(!docs, |d| d.child(head_button("tree-new-folder", "new-folder", "New Folder… (⇧A)").debug_selector(|| "tree-new-folder".into()).on_click(cx.listener(|t, _, w, cx| t.new_folder(&NewFolder, w, cx)))))
                     .child(head_button("tree-refresh", "refresh", "Refresh").on_click(cx.listener(|t, _, _, cx| {
+                        if t.docs.is_some() {
+                            return t.docs_again(cx);
+                        }
                         t.children.clear();
                         t.rebuild();
                         cx.notify();
                     })))
                     .child(head_button("tree-collapse", "collapse-all", "Collapse Folders (⇧H)").on_click(cx.listener(|t, _, w, cx| t.collapse_all(&CollapseAll, w, cx)))),
             )
+            .children(self.docs_filter(window, cx))
             .child(
                 div()
                     .id("tree-body")

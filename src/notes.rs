@@ -6,6 +6,7 @@ pub mod board;
 mod board_ui;
 pub(crate) mod clip;
 pub mod doc;
+pub mod files;
 pub mod page;
 pub mod panel;
 pub mod rich;

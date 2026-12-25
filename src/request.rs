@@ -41,6 +41,12 @@ pub enum Request {
     /// From the notes: their list or an open one.
     Note(crate::notes::NoteEvent),
     OpenFile { path: PathBuf, line: Option<usize>, preview: bool },
+    /// Show a document of the Docs tab as its page: only looked at (one click), or kept.
+    ShowDoc { path: PathBuf, looking: bool },
+    /// Show a file in the explorer.
+    ShowInExplorer(PathBuf),
+    /// The Docs tab's rules changed: the project keeps them.
+    DocRules(String),
     /// Show a file as a preview but leave the keyboard where it is (explorer single click).
     ShowFile(PathBuf),
     /// Show a Markdown or SVG file rendered, in place (a link followed from a rendered page),

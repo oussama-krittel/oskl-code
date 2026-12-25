@@ -250,9 +250,12 @@ impl NotesPanel {
     }
 
     fn delete(&mut self, p: &Path, cx: &mut Context<Self>) {
+        let had = std::fs::read_to_string(p).map(|t| super::files::beside(&t)).unwrap_or_default();
         match trash::delete(p).map_err(|e| e.to_string()) {
             Ok(()) => {
                 self.say(NoteEvent::Gone(p.to_path_buf()), cx);
+                // Its pictures go with it, but for those another note shows.
+                super::files::discard(p, &had);
                 self.reload(cx);
             }
             Err(e) => self.say(NoteEvent::Say(e, true), cx),

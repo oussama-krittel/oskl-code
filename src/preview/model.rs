@@ -8,16 +8,21 @@ pub struct Markdown(pub(super) Vec<Block>);
 impl Markdown {
     /// The blocks in a column; relative links and pictures are from `base`, files open with `open`.
     pub fn render(&self, base: &Path, images: &Entity<RetainAllImageCache>, open: Opener) -> AnyElement {
-        self.render_in(base, images, open, None, 0)
+        self.render_in(base, images, open, None, 0, 720.).0
     }
 
     /// `render`, its text selectable (dragged across, ⌘C) as part of `sel`; `first_line` puts
     /// it in reading order among the others on the page.
     pub fn render_selectable(&self, base: &Path, images: &Entity<RetainAllImageCache>, open: Opener, sel: &crate::sel::Selection, first_line: u64) -> AnyElement {
-        self.render_in(base, images, open, Some(sel.clone()), first_line)
+        self.render_in(base, images, open, Some(sel.clone()), first_line, 720.).0
     }
 
-    pub(super) fn render_in(&self, base: &Path, images: &Entity<RetainAllImageCache>, open: Opener, sel: Option<crate::sel::Selection>, first_line: u64) -> AnyElement {
+    /// `render` in the width there is, with the pictures it's made of (to let go of later).
+    pub(super) fn render_wide(&self, images: &Entity<RetainAllImageCache>, wide: f32) -> (AnyElement, Vec<PathBuf>) {
+        self.render_in(Path::new(""), images, Rc::new(|_, _, _, _| {}), None, 0, wide)
+    }
+
+    pub(super) fn render_in(&self, base: &Path, images: &Entity<RetainAllImageCache>, open: Opener, sel: Option<crate::sel::Selection>, first_line: u64, wide: f32) -> (AnyElement, Vec<PathBuf>) {
         let mut r = Renderer {
             sel,
             line: first_line,
@@ -31,7 +36,7 @@ impl Markdown {
             decoded: Default::default(),
             sharp_zoom: 1.,
             text_scale: 1.,
-            text_w: 720.,
+            text_w: wide,
             wanted: Vec::new(),
             images: images.clone(),
             shown: Vec::new(),
@@ -61,7 +66,7 @@ impl Markdown {
             .collect();
         let el = div().flex().flex_col().gap(px(8.)).font_family(PROSE_FONT).text_size(px(13.)).line_height(relative(1.5)).text_color(theme::fg()).children(children).into_any_element();
         PAGE_SCALE.with(|s| s.set(1.));
-        el
+        (el, r.shown)
     }
 }
 
@@ -738,6 +743,9 @@ pub fn code_lang(lang: &str) -> Option<highlight::Lang> {
         "python" => "py",
         "shell" | "zsh" | "console" | "bash" => "sh",
         "yml" => "yaml",
+        "csharp" | "c#" => "cs",
+        "ruby" => "rb",
+        "kotlin" => "kt",
         other => other,
     };
     highlight::detect(Path::new(&format!("x.{ext}")))

@@ -25,6 +25,7 @@ mod model;
 pub use model::code_lang;
 mod pages;
 mod refresh;
+mod drawings;
 mod render;
 mod tiles;
 #[cfg(test)]
@@ -38,7 +39,7 @@ mod tests;
 use self::{builder::*, images::*, mermaid::*, model::*, render::*, tiles::*};
 // Named, so they win over the same names in `gpui::*`.
 use self::{images::hash, model::Style};
-pub use self::{images::image_size, model::Markdown, render::Opener};
+pub use self::{drawings::{Drawings, is_mermaid}, images::image_size, model::Markdown, render::Opener};
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
 pub(crate) use self::mermaid::outline_text;
 pub(crate) use self::{mermaid::mermaid_svg, model::slug, tiles::set_display_scale};

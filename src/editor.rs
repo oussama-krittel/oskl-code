@@ -760,6 +760,7 @@ impl Editor {
     pub const KINDS: &'static [(&'static str, &'static str)] = &[
         ("Plain Text", "txt"), ("Markdown", "md"), ("Rust", "rs"), ("TypeScript", "ts"), ("TSX", "tsx"), ("JavaScript", "js"),
         ("JSON", "json"), ("YAML", "yaml"), ("TOML", "toml"), ("Python", "py"), ("Go", "go"), ("Java", "java"), ("C", "c"), ("C++", "cpp"),
+        ("C#", "cs"), ("PHP", "php"), ("Ruby", "rb"), ("Swift", "swift"), ("Kotlin", "kt"),
         ("HTML", "html"), ("CSS", "css"), ("Shell", "sh"), ("SQL", "sql"), ("Terraform", "tf"), ("CSV", "csv"), ("SVG", "svg"),
     ];
 

@@ -350,3 +350,172 @@ fn what_another_program_writes_is_never_lost(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(f.with_file_name("Plan (other copy).md")).unwrap(), "three\n");
     std::fs::remove_dir_all(base()).ok();
 }
+
+/// Draws until something is so (work in the background ends when it ends).
+fn until(cx: &mut VisualTestContext, what: &str, done: impl Fn(&mut VisualTestContext) -> bool) {
+    for _ in 0..300 {
+        draw(cx);
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    panic!("never: {what}");
+}
+
+#[gpui::test]
+fn mermaid_is_drawn_where_it_is_typed(cx: &mut TestAppContext) {
+    let (ws, root, cx) = setup(cx);
+    let path = of_project(&root).join("Flow.md");
+    write(&path, "Before\n").unwrap();
+    open(&ws, cx, &path);
+    let p = note(&ws, cx);
+    crate::keybindings::press(cx, "enter");
+    typed(cx, "/mermaid");
+    crate::keybindings::press(cx, "enter");
+    draw(cx);
+    // Empty: examples to start from. Its text, and the drawing under it.
+    click(cx, "mermaid-start-Flowchart");
+    until(cx, "drawn", |cx| cx.debug_bounds("note-drawing-2").is_some());
+    assert!(md(&p, cx).starts_with("Before\n\n```mermaid\nflowchart TD\n    A[Order] --> B{In stock?}"), "{}", md(&p, cx));
+    assert!(cx.debug_bounds("mermaid-done-2").is_some());
+    // Typed further: drawn again, the drawing before it staying meanwhile, and its file gone after.
+    let files = |p: &Entity<NotePage>, cx: &mut VisualTestContext| p.read_with(cx, |p, _| p.art.borrow().made());
+    let first = files(&p, cx);
+    typed(cx, "\n    D --> A");
+    assert!(cx.debug_bounds("note-drawing-2").is_some());
+    until(cx, "drawn again", |cx| files(&p, cx) != first);
+    assert!(files(&p, cx).len() == 1 && !first[0].exists());
+    // A mistake says so; the last good drawing stays.
+    typed(cx, "\n    D --> [[[");
+    until(cx, "what's wrong", |cx| cx.debug_bounds("mermaid-wrong-2").is_some());
+    assert!(cx.debug_bounds("note-drawing-2").is_some());
+    crate::keybindings::press(cx, "cmd-z");
+    // Esc: only the drawing; a click on it, or the arrows, its text again.
+    crate::keybindings::press(cx, "escape");
+    draw(cx);
+    let text = |cx: &mut VisualTestContext| p.read_with(cx, |p, _| p.layouts.borrow().contains_key(&(2, None)));
+    assert!(!text(cx));
+    let on = at(cx, "note-drawing-2").center();
+    cx.simulate_mouse_move(on, None, Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("mermaid-edit-2").is_some(), "its tools, with the pointer on it");
+    click(cx, "note-drawing-2");
+    assert!(text(cx));
+    crate::keybindings::press(cx, "escape");
+    draw(cx);
+    crate::keybindings::press(cx, "up");
+    draw(cx);
+    assert!(text(cx) && p.read_with(cx, |p, _| p.head.b) == 2);
+    // Its text copied, and pasted in another note, as it would be from a chat.
+    click(cx, "mermaid-copy-2");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.starts_with("flowchart TD\n"));
+    let other = of_project(&root).join("Other.md");
+    write(&other, "Look:\n").unwrap();
+    open(&ws, cx, &other);
+    let q = note(&ws, cx);
+    crate::keybindings::press(cx, "enter cmd-v");
+    until(cx, "the pasted one", |cx| files(&q, cx).len() == 1);
+    assert_eq!(md(&q, cx), format!("Look:\n\n```mermaid\n{copied}\n```\n"));
+    // Closed: nothing of it is left behind. Opened again: its drawing, not its text.
+    let mine = files(&q, cx);
+    drop(q);
+    ws.update_in(cx, |ws, w, cx| ws.command("q", w, cx));
+    draw(cx);
+    assert!(!mine[0].exists(), "{mine:?}");
+    open(&ws, cx, &other);
+    let q = note(&ws, cx);
+    until(cx, "drawn", |cx| files(&q, cx).len() == 1);
+    assert!(q.read_with(cx, |q, _| q.layouts.borrow().keys().all(|k| k.0 < 2)));
+}
+
+#[gpui::test]
+fn pictures_are_kept_small_once_and_only_while_shown(cx: &mut TestAppContext) {
+    let (ws, root, cx) = setup(cx);
+    let path = of_project(&root).join("Shelf.md");
+    write(&path, "A shelf\n").unwrap();
+    open(&ws, cx, &path);
+    let p = note(&ws, cx);
+    let assets = of_project(&root).join("assets");
+    let kept = || -> Vec<PathBuf> { std::fs::read_dir(&assets).into_iter().flatten().flatten().map(|e| e.path()).collect() };
+    // A screenshot as the clipboard has it: raw.
+    let shot = image::RgbImage::from_fn(900, 600, |x, y| if (x / 30 + y / 30) % 2 == 0 { image::Rgb([20, 30, 40]) } else { image::Rgb([240, 240, 240]) });
+    let mut raw = std::io::Cursor::new(Vec::new());
+    shot.write_to(&mut raw, image::ImageFormat::Tiff).unwrap();
+    let raw = raw.into_inner();
+    crate::keybindings::press(cx, "enter");
+    for _ in 0..2 {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Tiff, raw.clone())));
+        crate::keybindings::press(cx, "cmd-v");
+        draw(cx);
+    }
+    until(cx, "one small file for both", |_| kept().len() == 1 && kept()[0].extension().is_some_and(|e| e == "png"));
+    assert!(std::fs::metadata(&kept()[0]).unwrap().len() * 20 < raw.len() as u64);
+    let name = format!("![](assets/{})", kept()[0].file_name().unwrap().to_string_lossy());
+    assert_eq!(md(&p, cx), format!("A shelf\n\n{name}\n\n{name}\n"));
+    let at = at(cx, "note-media-2");
+    assert!((at.size.width / at.size.height - 1.5).abs() < 0.05, "as it is: {at:?}");
+    // Copied from the page, into a note in another folder: its file comes along.
+    click(cx, "note-media-2");
+    crate::keybindings::press(cx, "cmd-c");
+    assert!(matches!(cx.read_from_clipboard().unwrap().entries().first(), Some(ClipboardEntry::Image(_))));
+    crate::keybindings::press(cx, "cmd-a cmd-c");
+    let far = of_project(&root).join("Plans/Next.md");
+    write(&far, "").unwrap();
+    open(&ws, cx, &far);
+    click(cx, "note-page");
+    crate::keybindings::press(cx, "cmd-v");
+    draw(cx);
+    assert!(std::fs::read_dir(of_project(&root).join("Plans/assets")).unwrap().count() >= 1);
+    // One taken away: the file stays for the other. Both: it goes when the note closes.
+    open(&ws, cx, &path);
+    for (left, files) in [(1, 1), (0, 0)] {
+        p.update(cx, |p, cx| {
+            let b = p.doc.blocks.iter().rposition(|b| matches!(b.kind, Kind::Picture(_))).unwrap();
+            p.remove_block(b, cx);
+            p.save_now();
+            p.drop_unused();
+        });
+        assert_eq!((md(&p, cx).matches("![]").count(), kept().len()), (left, files));
+    }
+}
+
+#[gpui::test]
+fn a_video_is_kept_beside_the_note_and_shows_to_be_played(cx: &mut TestAppContext) {
+    let (ws, root, cx) = setup(cx);
+    let path = of_project(&root).join("Trip.md");
+    write(&path, "The trip\n").unwrap();
+    open(&ws, cx, &path);
+    let p = note(&ws, cx);
+    let clip = root.join("clip.mov");
+    std::fs::write(&clip, "not really one").unwrap();
+    p.update(cx, |p, cx| assert!(p.add_pictures(&[clip.clone(), root.join("a.txt")], cx)));
+    until(cx, "it's there", |cx| cx.debug_bounds("note-play-2").is_some() || cx.debug_bounds("note-play-1").is_some() || cx.debug_bounds("note-play-3").is_some());
+    assert!(md(&p, cx).contains("![](assets/clip.mov)") && of_project(&root).join("assets/clip.mov").is_file());
+    // One click plays it (and doesn't stop it again); another tab in front, or its ×, ends it.
+    #[cfg(target_os = "macos")]
+    {
+        let ix = (1..4).find(|i| cx.debug_bounds(Box::leak(format!("note-play-{i}").into_boxed_str())).is_some()).unwrap();
+        let play: &'static str = Box::leak(format!("note-play-{ix}").into_boxed_str());
+        click(cx, play);
+        assert_eq!(p.read_with(cx, |p, _| p.film.borrow().as_ref().map(|f| f.goes())), Some(true));
+        // The second press of a double click on play isn't a pause.
+        let on = at(cx, "note-film").center();
+        cx.simulate_event(MouseDownEvent { position: on, button: MouseButton::Left, click_count: 2, modifiers: Modifiers::none(), first_mouse: false });
+        cx.simulate_event(MouseUpEvent { position: on, button: MouseButton::Left, click_count: 2, modifiers: Modifiers::none() });
+        assert_eq!(p.read_with(cx, |p, _| p.film.borrow().as_ref().map(|f| f.goes())), Some(true));
+        click(cx, "note-film");
+        assert_eq!(p.read_with(cx, |p, _| p.film.borrow().as_ref().map(|f| f.goes())), Some(false), "a click on it: paused");
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        ws.update_in(cx, |ws, w, cx| ws.command("e a.txt", w, cx));
+        draw(cx);
+        assert!(!p.read_with(cx, |p, _| p.is_playing()), "the tab isn't shown");
+        open(&ws, cx, &path);
+    }
+    // Not on this device: it says so, and nothing breaks.
+    std::fs::remove_file(of_project(&root).join("assets/clip.mov")).unwrap();
+    draw(cx);
+    assert!((1..4).all(|i| cx.debug_bounds(Box::leak(format!("note-play-{i}").into_boxed_str())).is_none()));
+    assert!(p.read_with(cx, |p, _| !p.is_playing()));
+}

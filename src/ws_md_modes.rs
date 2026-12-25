@@ -99,17 +99,30 @@ impl Workspace {
     /// False: the file doesn't show as its page.
     pub(super) fn md_page_instead(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let TabKind::Editor(editor) = &self.tabs[ix].kind else { return false };
-        let (editor, text) = (editor.clone(), self.tabs[ix].id);
         let Some(path) = editor.read(cx).path.clone().filter(|p| preview::is_markdown(p) && self.md_mode(p) == MdMode::Preview) else { return false };
+        self.md_swap(ix, path, window, cx);
+        true
+    }
+
+    /// The page of a Markdown file whose text is open, in place of it, however the file opens
+    /// otherwise. False: its text isn't open.
+    pub(super) fn md_page_for(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.md_editor_ix(path, cx).filter(|_| preview::is_markdown(path)) else { return false };
+        self.md_swap(ix, path.to_path_buf(), window, cx);
+        true
+    }
+
+    fn md_swap(&mut self, ix: usize, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let TabKind::Editor(editor) = &self.tabs[ix].kind else { return };
+        let (editor, text) = (editor.clone(), self.tabs[ix].id);
         if editor.read(cx).buf.is_dirty() {
             self.tabs[ix].preview = false;
-            self.open_preview(path, Some(editor), false, false, window, cx);
-            return true;
+            return self.open_preview(path, Some(editor), false, false, window, cx);
         }
         let row = editor.read(cx).cursor_rc().0;
         self.activate(ix, window, cx);
         self.open_preview(path, None, false, false, window, cx);
-        let Some(TabKind::Preview(page)) = self.active.map(|a| &self.tabs[a].kind) else { return true };
+        let Some(TabKind::Preview(page)) = self.active.map(|a| &self.tabs[a].kind) else { return };
         let (page, id) = (page.clone(), self.active.map(|a| self.tabs[a].id));
         self.drop_tab(text);
         self.free_pages(cx);
@@ -120,7 +133,6 @@ impl Workspace {
         if let Some(ix) = id.and_then(|id| self.tab_ix(id)) {
             self.activate(ix, window, cx);
         }
-        true
     }
 
     /// The text in place of a page's tab, where the page was being read: the editor it had, with
@@ -316,30 +328,6 @@ impl Workspace {
                 }))
         });
         div().flex().flex_none().items_center().gap(px(1.)).p(px(1.)).rounded(px(4.)).border_1().border_color(theme::border()).children(segs).into_any_element()
-    }
-
-    /// The bar over a rendered Markdown page: its name, and the switch (Code goes back to the text).
-    pub(super) fn md_page_crumb(&self, pane: usize, path: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        div()
-            .id(SharedString::from(format!("crumb-{pane}")))
-            .debug_selector(move || format!("crumb-{pane}"))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(24.))
-            .pl(px(14.))
-            .pr(px(6.))
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(theme::border())
-            .text_size(px(12.))
-            .text_color(theme::fg_muted())
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::fg_bright()).child(name))
-            .child(div().flex_1())
-            .child(self.md_switch(pane, path, MdMode::Preview, cx))
-            .into_any_element()
     }
 
     /// Settings' Markdown part: how files open, and (opening as Code) where the eye shows the page.

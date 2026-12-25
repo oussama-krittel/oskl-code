@@ -72,6 +72,7 @@ pub(crate) fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
         Lang::C => tree_sitter_c::LANGUAGE.into(),
         Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
         Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
+        Lang::CSharp | Lang::Php | Lang::Ruby | Lang::Swift | Lang::Kotlin => return highlight::grammar(lang),
         _ => return None,
     })
 }
@@ -170,6 +171,35 @@ fn declared<'a>(lang: Lang, n: Node<'a>, container: Option<&str>) -> Option<(&'s
         (Lang::Cpp, "field_declaration" | "declaration") if in_type && field("declarator").is_some_and(|d| d.kind() == "function_declarator") => ("method", c_name(field("declarator")?)?),
 
         (Lang::Bash, "function_definition") => ("function", name()?),
+
+        (Lang::CSharp | Lang::Php, "class_declaration") | (Lang::CSharp, "record_declaration") => ("class", name()?),
+        (Lang::CSharp | Lang::Php, "interface_declaration") => ("interface", name()?),
+        (Lang::CSharp | Lang::Php, "enum_declaration") => ("enum", name()?),
+        (Lang::CSharp | Lang::Php, "method_declaration") | (Lang::CSharp, "constructor_declaration") => ("method", name()?),
+        (Lang::CSharp, "struct_declaration") => ("struct", name()?),
+        (Lang::CSharp, "delegate_declaration") => ("type", name()?),
+        (Lang::CSharp, "namespace_declaration") => ("namespace", name()?),
+        (Lang::Php, "trait_declaration") => ("trait", name()?),
+        (Lang::Php, "function_definition") => ("function", name()?),
+
+        (Lang::Ruby, "class") => ("class", name()?),
+        (Lang::Ruby, "module") => ("module", name()?),
+        (Lang::Ruby, "method" | "singleton_method") => (if container.is_some() { "method" } else { "function" }, name()?),
+
+        // `class`, `struct`, `enum`, `actor` and `extension` are one thing there.
+        (Lang::Swift, "class_declaration") => (match field("declaration_kind")?.kind() { "struct" => "struct", "enum" => "enum", "extension" => "impl", _ => "class" }, name()?),
+        (Lang::Swift, "protocol_declaration") => ("interface", name()?),
+        (Lang::Swift, "function_declaration") => (method_or("function"), name()?),
+        (Lang::Swift, "protocol_function_declaration" | "init_declaration") => ("method", name()?),
+        (Lang::Swift, "typealias_declaration") => ("type", name()?),
+
+        (Lang::Kotlin, "class_declaration") => {
+            let has = |k: &str| (0..n.child_count()).filter_map(|i| n.child(i as u32)).any(|c| c.kind() == k);
+            (if has("interface") { "interface" } else if has("enum_class_body") { "enum" } else { "class" }, name()?)
+        }
+        (Lang::Kotlin, "object_declaration") => ("class", name()?),
+        (Lang::Kotlin, "function_declaration") => (method_or("function"), name()?),
+        (Lang::Kotlin, "type_alias") => ("type", field("type")?),
         _ => return None,
     })
 }
@@ -829,5 +859,25 @@ mod tests {
     fn huge_data_files_list_only_the_first_keys() {
         let text: String = (0..MAX_KEYS + 10).map(|i| format!("k{i}: 1\n")).collect();
         assert_eq!(of(Path::new("a.yml"), &text).len(), MAX_KEYS);
+    }
+
+    #[test]
+    fn the_newer_languages_have_an_outline() {
+        let all = |file: &str, text: &str| -> Vec<(usize, &'static str, String)> { super::of(std::path::Path::new(file), text).into_iter().map(|s| (s.depth, s.kind, s.name)).collect() };
+        let is = |got: Vec<(usize, &'static str, String)>, want: &[(usize, &str, &str)]| assert_eq!(got.iter().map(|(d, k, n)| (*d, *k, n.as_str())).collect::<Vec<_>>(), want);
+        is(
+            all("a.cs", "namespace Shop {\n  public interface IShelf { int Count(); }\n  public class Shelf : IShelf {\n    public Shelf() {}\n    public int Count() => 3;\n  }\n  enum Kind { Atlas }\n}\n"),
+            &[(0, "namespace", "Shop"), (1, "interface", "IShelf"), (2, "method", "Count"), (1, "class", "Shelf"), (2, "method", "Shelf"), (2, "method", "Count"), (1, "enum", "Kind")],
+        );
+        is(all("a.php", "<?php\ntrait Counts { function all() {} }\nclass Shelf { public function add(string $b) {} }\nfunction total() {}\n"), &[(0, "trait", "Counts"), (1, "method", "all"), (0, "class", "Shelf"), (1, "method", "add"), (0, "function", "total")]);
+        is(all("a.rb", "module Shop\n  class Shelf\n    def self.all; end\n    def full?; end\n  end\nend\ndef total; end\n"), &[(0, "module", "Shop"), (1, "class", "Shelf"), (2, "method", "all"), (2, "method", "full?"), (0, "function", "total")]);
+        is(
+            all("a.swift", "protocol Counts { func all() -> Int }\nstruct Shelf {\n  init() {}\n  func add(_ b: String) {}\n}\nextension Shelf { func clear() {} }\nenum Kind { case atlas }\nfunc total() {}\n"),
+            &[(0, "interface", "Counts"), (1, "method", "all"), (0, "struct", "Shelf"), (1, "method", "init"), (1, "method", "add"), (0, "impl", "Shelf"), (1, "method", "clear"), (0, "enum", "Kind"), (0, "function", "total")],
+        );
+        is(
+            all("a.kt", "interface Counts {\n  fun all(): Int\n}\nenum class Kind { ATLAS }\nclass Shelf {\n  fun add(b: String) {}\n}\nobject Shop {\n  fun open() {}\n}\nfun total() = 3\n"),
+            &[(0, "interface", "Counts"), (1, "method", "all"), (0, "enum", "Kind"), (0, "class", "Shelf"), (1, "method", "add"), (0, "class", "Shop"), (1, "method", "open"), (0, "function", "total")],
+        );
     }
 }

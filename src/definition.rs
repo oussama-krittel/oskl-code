@@ -21,7 +21,7 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-const CODE_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "rs", "py", "go", "css", "scss", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx"];
+const CODE_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "rs", "py", "go", "css", "scss", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "cs", "php", "rb", "swift", "kt", "kts"];
 
 /// What ⌘ over `pos` points at: the import string, or the name.
 pub enum Hit {
@@ -296,6 +296,11 @@ fn declaration(text: &str, name: &str, skip: Option<usize>) -> Option<(usize, us
         format!(r"(?m)\b(?:public|private|protected|readonly)\s+(?:readonly\s+)?({n})\s*[?!]?\s*:"),
         // Destructured or plain parameters/bindings: `const { name }`, `[name, setName]`.
         format!(r"(?m)\b(?:const|let|var)\s*[\{{\[][^=]*?\b({n})\b[^=]*?[\}}\]]\s*="),
+        // Kotlin, Swift, C# and Ruby, at a line's start (these are words people write, too).
+        format!(r"(?m)^[ \t]*(?:@?\w+[ \t]+)*(?:fun|val|object|typealias|record|protocol|actor|extension|delegate)[ \t]+(?:<[^>]*>[ \t]*)?(?:[\w<>?]+\.)?({n})\b"),
+        format!(r"(?m)^[ \t]*def[ \t]+self\.({n})\b"),
+        // C#: `public async Task<int> Name(`, its brace on the next line.
+        format!(r"(?m)^[ \t]*(?:(?:public|private|protected|internal|static|async|override|virtual|abstract|sealed|partial|extern|unsafe)[ \t]+)+[\w<>\[\],.?]+(?:[ \t]*[\w<>\[\],.?]+)*[ \t]+({n})[ \t]*(?:<[^>]*>)?\("),
     ];
     for p in &patterns {
         for c in re(p).captures_iter(text) {
@@ -689,5 +694,17 @@ mod tests {
         assert_eq!(search_project(&d, "helper", None, true), None, "a local in another file isn't a target");
         assert!(search_project(&d, "helper", None, false).is_some());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn the_newer_languages_declare_their_own_ways() {
+        let row = |text: &str, name: &str| declaration(text, name, None).map(|(r, _)| r);
+        let kt = "// val price\nclass Shelf(val books: Int)\n@JvmStatic\ninternal suspend fun <T> total(a: T): Int = 3\nprivate val limit = 3\nobject Shop\nfun String.shout() = this\n";
+        assert_eq!(["Shelf", "total", "limit", "Shop", "shout", "price"].map(|n| row(kt, n)), [Some(1), Some(3), Some(4), Some(5), Some(6), None]);
+        let cs = "public record Book(string Title);\npublic class Shelf\n{\n    public async Task<List<int>> Count(string name)\n    {\n        return Count(name);\n    }\n}\n";
+        assert_eq!(["Book", "Shelf", "Count"].map(|n| row(cs, n)), [Some(0), Some(1), Some(3)]);
+        assert_eq!(["Shelf", "all", "add"].map(|n| row("class Shelf\n  def self.all\n  end\n  def add(b)\n  end\nend\n", n)), [Some(0), Some(1), Some(3)]);
+        assert_eq!(["Counts", "Shelf", "add"].map(|n| row("protocol Counts {}\nfinal actor Shelf {\n  func add(b: Int) {}\n}\n", n)), [Some(0), Some(1), Some(2)]);
+        assert_eq!(["Counts", "add"].map(|n| row("<?php\ntrait Counts {\n  public function add($b)\n  {\n  }\n}\n", n)), [Some(1), Some(2)]);
     }
 }

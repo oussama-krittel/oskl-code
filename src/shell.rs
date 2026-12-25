@@ -424,7 +424,7 @@ impl Workspace {
             .child(tab("nav-api", "API", Side::Api, "API: requests, collections, environments", 0, self, cx))
             .child(tab("nav-docker", "Docker", Side::Docker, "Docker: containers, Compose, images, volumes (⌥⌘7)", 0, self, cx))
             .child(divider())
-            .child(tab("nav-notes", "Notes", Side::Notes, "Notes: to-dos, pages and diagrams (⌥⌘6)", 0, self, cx))
+            .child(tab("nav-notes", "Notes", self.notes_side(), "Notes and the project's docs (⌥⌘6)", 0, self, cx))
             // The project's name in the middle of the bar (beside the sidebar: on top of it); it
             // opens the project switcher.
             .when(docked, |d| d.child(div().flex_1()))
@@ -751,13 +751,13 @@ impl Workspace {
     /// Under a file's tabs: where it is, and what can be done with it.
     pub(super) fn render_breadcrumb(&self, id: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ix = self.pane(id)?.active.and_then(|t| self.tab_ix(t))?;
-        // A rendered Markdown page: its name and the switch back to its text.
+        // A file shown as its page: where it is, and for Markdown the switch back to its text.
         if let TabKind::Preview(v) = &self.tabs[ix].kind
-            && v.read(cx).kind == preview::Kind::Markdown
+            && v.read(cx).kind != preview::Kind::Diagram
             && v.read(cx).rev.is_none()
         {
-            let path = v.read(cx).path.clone();
-            return Some(self.md_page_crumb(id, &path, cx));
+            let (path, markdown) = (v.read(cx).path.clone(), v.read(cx).kind == preview::Kind::Markdown);
+            return Some(self.page_crumb(id, &path, markdown, cx));
         }
         let TabKind::Editor(e) = &self.tabs[ix].kind else { return None };
         let md_shown = e.read(cx).path.as_deref().is_some_and(preview::is_markdown).then(|| self.md_mode_shown(e, cx));
@@ -768,9 +768,6 @@ impl Workspace {
             let names: Vec<String> = crate::symbols::around(&symbols, e.cursor_rc().0).iter().rev().take(2).rev().map(|s| s.name.clone()).collect();
             (e.path.clone()?, e.blame_gutter, names.join(" › "))
         };
-        let home = std::env::var("HOME").unwrap_or_default();
-        let shown = self.rel(&path, cx).replacen(&home, "~", 1);
-        let segs: Vec<String> = shown.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
         // The part that is changed against the index, in the repository the file belongs to.
         let repo = self.repo_for(&path, cx);
         let (root, rel) = {
@@ -787,13 +784,6 @@ impl Workspace {
         let pane_w = self.pane_bounds.borrow().get(&id).map(|b| b.size.width / gpui::px(1.) / ui::scale()).unwrap_or(f32::MAX);
         let actions_w = 4. * 26. + if is_compose || is_dockerfile { 26. } else { 0. } + if changed { 80. } else { 0. } + if can_preview && md_shown.is_none() { 26. } else { 0. } + if md_shown.is_some() { 150. } else { 0. } + if symbol.is_empty() { 0. } else { 24. + symbol.chars().count().min(32) as f32 * 7. };
         let fits = ((pane_w - actions_w - 30.) / 6.8).max(8.);
-        let cost = |from: usize| segs[from..].iter().map(|s| s.chars().count() + 3).sum::<usize>() as f32;
-        let mut from = 0;
-        while from + 1 < segs.len() && cost(from) > fits {
-            from += 1;
-        }
-        let last = segs.len().saturating_sub(1);
-
         let action = |name: &'static str, icon: &'static str, tip: &'static str, on: bool| {
             let key = SharedString::from(format!("{name}-{id}"));
             div()
@@ -827,21 +817,7 @@ impl Workspace {
                 .border_color(theme::border())
                 .text_size(px(12.))
                 .text_color(theme::fg_muted())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .when(from > 0, |d| d.child("…").child(div().text_color(theme::fg_muted()).child("›")))
-                        .children(segs.iter().enumerate().skip(from).flat_map(|(i, s)| {
-                            let seg = div().child(s.clone()).when(i == last, |d| d.text_color(theme::fg_bright()));
-                            let sep = (i != last).then(|| div().text_color(theme::fg_muted()).child("›"));
-                            [Some(seg), sep]
-                        }).flatten()),
-                )
+                .child(self.path_crumbs(id, &path, fits, cx))
                 // The current symbol: click to list the file's symbols.
                 .child(
                     div()

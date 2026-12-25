@@ -101,6 +101,12 @@ pub enum Lang {
     Dockerfile,
     /// `.dockerignore`.
     DockerIgnore,
+    CSharp,
+    /// With the HTML around it.
+    Php,
+    Ruby,
+    Swift,
+    Kotlin,
 }
 
 pub fn detect(path: &Path) -> Option<Lang> {
@@ -128,11 +134,17 @@ pub fn detect(path: &Path) -> Option<Lang> {
         "tsql" => Lang::Tsql,
         "tf" | "tfvars" | "hcl" | "tftest" => Lang::Terraform,
         "java" => Lang::Java,
+        "cs" | "csx" => Lang::CSharp,
+        "php" | "phtml" | "php5" | "php7" | "php8" => Lang::Php,
+        "rb" | "rake" | "gemspec" | "podspec" | "ru" | "rbi" => Lang::Ruby,
+        "swift" => Lang::Swift,
+        "kt" | "kts" => Lang::Kotlin,
         "c" => Lang::C,
         "md" | "markdown" | "mdx" => Lang::Markdown,
         "h" | "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" | "inl" | "ino" => Lang::Cpp,
         _ if name == ".zshrc" || name == ".bashrc" || name.ends_with(".env") || name == ".envrc" => Lang::Bash,
         _ if name == "cargo.lock" => Lang::Toml,
+        _ if matches!(name.as_str(), "gemfile" | "rakefile" | "podfile" | "brewfile" | "vagrantfile" | "fastfile" | "appfile") => Lang::Ruby,
         _ if name.ends_with(".dockerignore") || name.ends_with(".containerignore") => Lang::DockerIgnore,
         _ => return None,
     })
@@ -168,6 +180,15 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
         Lang::C => (tree_sitter_c::LANGUAGE.into(), tree_sitter_c::HIGHLIGHT_QUERY.into(), ""),
         // C++'s own query adds to C's (as editors that use these grammars do).
         Lang::Cpp => (tree_sitter_cpp::LANGUAGE.into(), format!("{}\n{}", tree_sitter_cpp::HIGHLIGHT_QUERY, tree_sitter_c::HIGHLIGHT_QUERY), ""),
+        Lang::CSharp => (tree_sitter_c_sharp::LANGUAGE.into(), tree_sitter_c_sharp::HIGHLIGHTS_QUERY.into(), ""),
+        Lang::Php => (tree_sitter_php::LANGUAGE_PHP.into(), tree_sitter_php::HIGHLIGHTS_QUERY.into(), "((text) @injection.content (#set! injection.language \"html\") (#set! injection.combined))"),
+        Lang::Ruby => (tree_sitter_ruby::LANGUAGE.into(), tree_sitter_ruby::HIGHLIGHTS_QUERY.into(), ""),
+        Lang::Swift => {
+            // Its finer names, as the ones here: a `keyword.function` is a keyword, a member a property.
+            let q = regex::Regex::new(r"@keyword\.[a-z.]+").ok()?.replace_all(tree_sitter_swift::HIGHLIGHTS_QUERY, "@keyword").replace(" @spell", "").replace("@variable.member", "@property").replace("@string.escape", "@escape");
+            (tree_sitter_swift::LANGUAGE.into(), q, "")
+        }
+        Lang::Kotlin => (tree_sitter_kotlin_ng::LANGUAGE.into(), include_str!("kotlin_highlights.scm").into(), ""),
     };
     let mut config = HighlightConfiguration::new(language, format!("{lang:?}"), &highlights, injections, "").ok()?;
     config.configure(NAMES);
@@ -176,7 +197,7 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
 
 fn config(lang: Lang) -> Option<&'static HighlightConfiguration> {
     // One per language (room for a few more).
-    static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; 24] = [const { OnceLock::new() }; 24];
+    static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; 32] = [const { OnceLock::new() }; 32];
     CONFIGS[lang as usize].get_or_init(|| build(lang)).as_ref()
 }
 
@@ -196,7 +217,7 @@ pub fn highlight(lang: Lang, text: &str) -> Option<LineSpans> {
     }
     let config = config(lang)?;
     let mut highlighter = Highlighter::new();
-    let events = highlighter.highlight(config, text.as_bytes(), None, None, |_| None).ok()?;
+    let events = highlighter.highlight(config, text.as_bytes(), None, None, |inside| if lang == Lang::Php && inside == "html" { self::config(Lang::Html) } else { None }).ok()?;
 
     // Byte offset of each line start, to split spans per line.
     let mut line_starts = vec![0];
@@ -616,6 +637,11 @@ pub fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
         Lang::Java => tree_sitter_java::LANGUAGE.into(),
         Lang::C => tree_sitter_c::LANGUAGE.into(),
         Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        Lang::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+        Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+        Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
+        Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
         Lang::Csv | Lang::Tsv | Lang::Sql | Lang::Tsql | Lang::Markdown | Lang::Dockerfile | Lang::DockerIgnore => return None,
     })
 }
@@ -696,8 +722,46 @@ mod tests {
 
     #[test]
     fn all_languages_compile() {
-        for lang in [Lang::Tsx, Lang::JavaScript, Lang::Json, Lang::Css, Lang::Html, Lang::Rust, Lang::Python, Lang::Go, Lang::Bash, Lang::Yaml, Lang::Toml, Lang::Terraform, Lang::Java] {
+        for lang in [Lang::Tsx, Lang::JavaScript, Lang::Json, Lang::Css, Lang::Html, Lang::Rust, Lang::Python, Lang::Go, Lang::Bash, Lang::Yaml, Lang::Toml, Lang::Terraform, Lang::Java, Lang::CSharp, Lang::Php, Lang::Ruby, Lang::Swift, Lang::Kotlin] {
             assert!(highlight(lang, "x").is_some(), "{lang:?} failed to build");
+        }
+    }
+
+    /// The color's name on each word looked for (its first occurrence).
+    fn colors(lang: Lang, text: &str, words: &[&str]) -> Vec<&'static str> {
+        let spans = highlight(lang, text).unwrap();
+        words
+            .iter()
+            .map(|w| {
+                let (row, line) = text.lines().enumerate().find(|(_, l)| l.contains(w)).unwrap_or_else(|| panic!("{w}"));
+                let col = line[..line.find(w).unwrap()].chars().count();
+                spans[row].iter().rfind(|(r, _)| r.contains(&col)).map_or("", |(_, h)| super::name(*h))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_newer_languages_are_colored() {
+        let kt = "package shop.books\n\n// Shelves\n@Serializable\ndata class Book(val title: String, val price: Int = 12)\n\nfun total(books: List<Book>): Int {\n    val found = books.filter { it.price > 0 }\n    println(\"All: ${found.size}\")\n    return if (found.isEmpty()) 0 else 1\n}\n";
+        assert_eq!(
+            colors(Lang::Kotlin, kt, &["package", "// Shelves", "@Serializable", "data", "Book(", "title", "String", "12", "total", "filter", "it.", "\"All", "${", "return", "println"]),
+            ["keyword", "comment", "attribute", "keyword", "type", "property", "type", "number", "function", "function.method", "variable.builtin", "string", "punctuation.special", "keyword", "function"]
+        );
+        let cs = "using System;\n// All of them\npublic class Shelf\n{\n    public int Count(string name) { return 3; }\n    string s = \"x\";\n}\n";
+        assert_eq!(colors(Lang::CSharp, cs, &["using", "// All", "class", "Shelf", "Count", "3", "\"x"]), ["keyword", "comment", "keyword", "type", "function", "number", "string"]);
+        let rb = "# Shelves\nclass Shelf\n  def count(name)\n    \"#{name}\"\n  end\nend\n";
+        assert_eq!(colors(Lang::Ruby, rb, &["# Shelves", "class", "def", "end"]), ["comment", "keyword", "keyword", "keyword"]);
+        let sw = "// Shelves\nstruct Shelf {\n    let count: Int = 3\n    func add(_ b: String) -> Bool { return true }\n}\n";
+        assert_eq!(colors(Lang::Swift, sw, &["// Shelves", "struct", "let", "3", "func", "return"]), ["comment", "keyword", "keyword", "number", "keyword", "keyword"]);
+        // PHP, and the page it's in.
+        let php = "<h1 class=\"big\">Shelf</h1>\n<?php\n// Shelves\nfunction total(int $n) { return $n + 3; }\n?>\n<p>end</p>\n";
+        assert_eq!(colors(Lang::Php, php, &["h1", "class", "// Shelves", "function", "return", "3", "p>end"]), ["tag", "attribute", "comment", "keyword", "keyword", "number", "tag"]);
+    }
+
+    #[test]
+    fn the_newer_languages_are_known_by_name() {
+        for (name, lang) in [("Shelf.cs", Lang::CSharp), ("index.php", Lang::Php), ("shelf.rb", Lang::Ruby), ("Gemfile", Lang::Ruby), ("Shelf.swift", Lang::Swift), ("build.gradle.kts", Lang::Kotlin)] {
+            assert_eq!(super::detect(std::path::Path::new(name)), Some(lang), "{name}");
         }
     }
 }

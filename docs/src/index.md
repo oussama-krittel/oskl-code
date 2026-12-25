@@ -102,7 +102,7 @@ These pages show the macOS keys. On Windows and Linux the app shows its own ever
 | [Pull requests](pull-requests.html) | Review GitHub pull requests in the app |
 | [Databases](databases.html) | PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis, RabbitMQ |
 | [API client](api.html) | HTTP, WebSocket and gRPC requests, Bruno collections |
-| [Notes and diagrams](notes.html) | To-dos, daily pages, simple diagrams, per project or for everywhere |
+| [Notes, diagrams and docs](notes.html) | To-dos, daily pages, diagrams, pictures and videos, and the project's own documents |
 | [Docker](docker.html) | Containers, Compose projects, images, volumes and networks, with a live dashboard |
 | [Settings and commands](settings.html) | Settings, the command line, updates |
 | [Sync your devices](sync.html) | The same settings and notes on every device, through your own private repository |

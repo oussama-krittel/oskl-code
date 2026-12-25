@@ -218,6 +218,11 @@ fn run(cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path) -> ToolOutpu
 }
 
 /// `run`, ended when it takes longer than `limit`.
+/// Runs a program for so long at most; whether it ended well.
+pub fn done_within(cmd: Command, limit: std::time::Duration) -> bool {
+    run_within(cmd, String::new(), None, &std::env::temp_dir(), Some(limit)).ok
+}
+
 fn run_within(mut cmd: Command, tool: String, stdin: Option<&str>, cwd: &Path, limit: Option<std::time::Duration>) -> ToolOutput {
     cmd.current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });

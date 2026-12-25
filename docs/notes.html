@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Notes and diagrams · OSKL Code docs</title>
-<meta name="description" content="To-dos, pages and simple diagrams beside your code, per project or for everywhere.">
+<title>Notes, diagrams and docs · OSKL Code docs</title>
+<meta name="description" content="To-dos, pages, diagrams, pictures and videos beside your code, and the project&#x27;s own documents.">
 <link rel="icon" href="img/icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -17,10 +17,10 @@
   <nav class="links"><a href="index.html#install">Download</a><a href="https://github.com/oussama-krittel/oskl-code">GitHub</a></nav>
 </header>
 <div class="frame">
-<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html" class="here">Notes and diagrams</a></li><li><a href="docker.html">Docker</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="sync.html">Sync your devices</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
+<aside class="side"><ul><li><a href="index.html">Start here</a></li><li><a href="layout.html">Layout and spaces</a></li><li><a href="files.html">Files and search</a></li><li><a href="editing.html">Editing</a></li><li><a href="terminal.html">Splits and terminals</a></li><li><a href="source-control.html">Source Control</a></li><li><a href="history.html">Git history</a></li><li><a href="compare.html">Compare and diffs</a></li><li><a href="pull-requests.html">Pull requests</a></li><li><a href="databases.html">Databases</a></li><li><a href="api.html">API client</a></li><li><a href="notes.html" class="here">Notes, diagrams and docs</a></li><li><a href="docker.html">Docker</a></li><li><a href="settings.html">Settings and commands</a></li><li><a href="sync.html">Sync your devices</a></li><li><a href="shortcuts.html">Shortcuts</a></li></ul></aside>
 <main>
-<h1>Notes and diagrams</h1>
-<p>⌥⌘6, or the page icon in the icon bar. Text, to-dos, pictures and diagrams go together on one page, and what you type looks the way it will read.</p>
+<h1>Notes, diagrams and docs</h1>
+<p>⌥⌘6, or the page icon in the icon bar. Text, to-dos, pictures, videos and diagrams go together on one page, and what you type looks the way it will read. The <strong>Docs</strong> tab beside them has the <a href="#the-projects-documents">project's documents</a>.</p>
 <p><img src="img/notes.png" alt="A note with a list of priorities, to-dos and a diagram on one page" loading="lazy"></p>
 <h2 id="start-one"><a class="anchor" href="#start-one">#</a>Start one</h2>
 <ul>
@@ -39,7 +39,7 @@
 <tr><td><code>#</code>, <code>##</code> or <code>###</code> and a space</td><td>A heading</td></tr>
 <tr><td><code>&gt;</code> and a space</td><td>A quote</td></tr>
 <tr><td><code>`</code><code> </code>`<code> </code><code>`</code></td><td>Code, in colour</td></tr>
-<tr><td><code>/</code></td><td>A list of all of these, with diagrams and pictures</td></tr>
+<tr><td><code>/</code></td><td>A list of all of these, with diagrams, pictures and videos</td></tr>
 <tr><td><code>[[</code></td><td>A link to another note, or to a file of the project</td></tr>
 </tbody></table>
 <ul>
@@ -47,7 +47,6 @@
 <li>Tab puts a to-do under the one above it, ⇧Tab brings it back. ⌥↑ and ⌥↓, or the handle on the left, move a line up or down: the order is the priority.</li>
 <li>The bar shows how many to-dos are done, and so does each note in the list.</li>
 <li>Paste a list, whatever its signs (<code>1.</code>, <code>•</code>, <code>-</code>, <code>☐</code>), and it's a list here too. From a web page, a chat, Word or Google Docs, bold, italic, links, headings, quotes and code come along.</li>
-<li>Paste or drop pictures onto the page.</li>
 <li>⌘-click a link to open it. Rename a note and the links to it follow.</li>
 <li>The bookmark at the top right (⇧⌘B) keeps a note at the top of the list.</li>
 </ul>
@@ -61,13 +60,40 @@
 <li>⌘C and ⌘V copy shapes, with their arrows, within a diagram and between notes. In other apps the same copy pastes as a picture.</li>
 <li>The buttons at the right of the diagram's tools copy or save all of it as a picture.</li>
 </ul>
+<h2 id="mermaid"><a class="anchor" href="#mermaid">#</a>Mermaid</h2>
+<p><strong>Mermaid</strong> in the bar, or <code>/mermaid</code>, makes a diagram from its text. Start from an example (flowchart, sequence, states, tables, classes, a plan, a mind map, a pie) or type your own: it's drawn under the text as you go. A mistake says what's wrong and the last good drawing stays.</p>
+<ul>
+<li>Esc, or a click elsewhere, leaves only the drawing. Click it to change its text.</li>
+<li>Paste Mermaid text from a page or a chat and it's a diagram right away.</li>
+<li>With the pointer on it: copy its text, copy or save it as a picture, or open it in a tab to zoom and move around.</li>
+</ul>
+<h2 id="pictures-and-videos"><a class="anchor" href="#pictures-and-videos">#</a>Pictures and videos</h2>
+<p>Paste or drop them on the page, or pick them with the picture button. Double-click a picture to open it in a tab; right-click for more.</p>
+<ul>
+<li><strong>Videos</strong> play in the note on a Mac (.mov, .mp4, .m4v), with their sound; the others, and other systems, open them in their own player.</li>
+<li><strong>They're kept small.</strong> A big or raw picture is saved no larger than a screen shows, photos as JPEG; the file you took it from isn't touched. The same picture twice is one file. <strong>Make it smaller</strong>, in a video's menu, converts it to a newer format.</li>
+<li><strong>They go when nothing shows them.</strong> A picture you took off its note goes to the Trash when the note closes.</li>
+<li>Copy part of a note to another and its pictures come along.</li>
+</ul>
 <h2 id="where-they-re-kept"><a class="anchor" href="#where-they-re-kept">#</a>Where they're kept</h2>
 <p>Notes are ordinary Markdown files in <code>~/.config/oskl/notes</code>, saved as you type. A project's notes are kept there too, outside the project's folder, so they never end up in a commit. If another program changes a note while you're writing in it, both versions are kept.</p>
-<p>They can be the same on all your devices: see <a href="sync.html">Sync your devices</a>.</p>
+<p>They can be the same on all your devices: see <a href="sync.html">Sync your devices</a>. Videos stay on the device they were added on.</p>
 <p><a href="layout.html#pinned-spaces">Pin</a> Notes to give them a space of their own.</p>
+<h2 id="the-project-s-documents"><a class="anchor" href="#the-project-s-documents">#</a>The project's documents</h2>
+<p><strong>Docs</strong>, beside Notes, is the explorer with only the project's documents in it: every <code>.md</code> file, in its folders, those of the repositories inside the project too. A click opens one as its page, whatever Settings say about Markdown, and it follows the file when something else changes it.</p>
+<p><img src="img/docs-tab.png" alt="The Docs tab, a document open as its page, and the list of a folder in its path" loading="lazy"></p>
+<p>The funnel says what's listed, for this project. Click kinds (Markdown, Word, PDF, sheets, pictures…) or type:</p>
+<table><thead><tr><th>Type</th><th>You get</th></tr></thead><tbody>
+<tr><td><code>md</code>, <code>docx</code>, <code>adoc</code></td><td>Files that end so</td></tr>
+<tr><td><code>docs/</code></td><td>Everything in a folder</td></tr>
+<tr><td><code>docs/**/*.txt</code>, <code>CHANGELOG*</code></td><td>A pattern: <code>*</code> in one folder, <code>**</code> through all of them</td></tr>
+<tr><td><code>/^guide-\d+/</code></td><td>A regular expression, on the path</td></tr>
+<tr><td><code>!vendor/</code></td><td>Never this</td></tr>
+</tbody></table>
+<p>The path over a document, and over any file, is clickable: a folder lists what it has, folders go deeper, a file opens. The button at the right shows the file in the explorer, and <strong>Code</strong> its text.</p>
 <footer>Docs for OSKL Code 1.5.0 · <a href="https://github.com/oussama-krittel/oskl-code/blob/main/docs/src/notes.md">Edit this page</a> · <a href="https://github.com/oussama-krittel/oskl-code/releases">All releases</a></footer>
 </main>
-<aside class="toc"><p>On this page</p><ul><li><a href="#start-one">Start one</a></li><li><a href="#write">Write</a></li><li><a href="#diagrams">Diagrams</a></li><li><a href="#where-they-re-kept">Where they&#x27;re kept</a></li></ul></aside>
+<aside class="toc"><p>On this page</p><ul><li><a href="#start-one">Start one</a></li><li><a href="#write">Write</a></li><li><a href="#diagrams">Diagrams</a></li><li><a href="#mermaid">Mermaid</a></li><li><a href="#pictures-and-videos">Pictures and videos</a></li><li><a href="#where-they-re-kept">Where they&#x27;re kept</a></li><li><a href="#the-project-s-documents">The project&#x27;s documents</a></li></ul></aside>
 </div>
 <script src="search.js"></script>
 </body>

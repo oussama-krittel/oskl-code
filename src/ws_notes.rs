@@ -18,6 +18,18 @@ impl Workspace {
         });
     }
 
+    /// A video in a note stops when the note's tab isn't the one shown.
+    pub(super) fn quiet_notes(&mut self, cx: &mut Context<Self>) {
+        for t in &self.tabs {
+            if let TabKind::Note(v) = &t.kind
+                && v.read(cx).is_playing()
+                && !self.panes.iter().any(|p| p.active == Some(t.id))
+            {
+                v.clone().update(cx, |v, cx| v.stop_video(cx));
+            }
+        }
+    }
+
     fn note_roots(&self, cx: &App) -> Vec<PathBuf> {
         if !self.has_project {
             return Vec::new();

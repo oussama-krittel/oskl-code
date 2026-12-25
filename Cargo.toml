@@ -94,12 +94,20 @@ yaml-rust2 = "0.13.0"
 tree-sitter-c = "0.24.2"
 tree-sitter-cpp = "0.23.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tree-sitter-c-sharp = "0.25"
+tree-sitter-php = "0.26"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-ruby = "0.23"
+tree-sitter-swift = "0.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 # Objective-C blocks (the successor of `block`, already built for GPUI).
 block2 = "0.6"
 objc = "0.2.7"
+# A video's frames, as the window takes them (the versions already built for GPUI).
+objc2-core-foundation = "0.3"
+objc2-core-video = "0.3"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The Mac's real fonts in a test (previews drawn to pictures).

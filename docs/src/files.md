@@ -25,7 +25,7 @@ summary: The explorer, finding files and symbols, search and replace, and previe
 
 ## Symbols and outline
 
-⌘⇧O (or `@` first in ⌘P) lists the functions, classes and types of the file to jump to. For CSS, HTML, YAML, TOML and JSON: selectors, elements with an id, headings and keys. The breadcrumb above the file shows where the cursor is. The **Outline** tab of the sidebar lists the same, or a page's headings.
+⌘⇧O (or `@` first in ⌘P) lists the functions, classes and types of the file to jump to. For CSS, HTML, YAML, TOML and JSON: selectors, elements with an id, headings and keys. The breadcrumb above the file shows where the cursor is, and each folder in it opens the list of what it has, to go to another file. The **Outline** tab of the sidebar lists the same, or a page's headings.
 
 ## Search and replace
 

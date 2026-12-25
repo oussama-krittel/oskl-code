@@ -18,7 +18,11 @@ VS Code's keys: ⌘D adds the next match, ⌥↑ and ⌥↓ move lines, ⌘/ com
 
 ## Go to definition
 
-⌘-click or F12 on a name, an import or an import path. ⌃- goes back, ⌃⇧- forward (or the arrows in the split's header). Hold ⌘ to see what's clickable. Works for JavaScript, TypeScript and JSX, Rust, C and C++, and links between Markdown files.
+⌘-click or F12 on a name, an import or an import path. ⌃- goes back, ⌃⇧- forward (or the arrows in the split's header). Hold ⌘ to see what's clickable. Works for JavaScript, TypeScript and JSX, Rust, C and C++, C#, PHP, Ruby, Swift and Kotlin, and links between Markdown files.
+
+## Languages
+
+In colour, with their outline: TypeScript, JavaScript and JSX, Python, Java, Kotlin, Swift, C, C++, C#, Go, Rust, PHP (with the HTML around it), Ruby and Shell. In colour: HTML, CSS, SCSS, Less, SQL, JSON, YAML, TOML, Terraform, Markdown, Dockerfiles and CSV. `:type` treats a file as another kind.
 
 ## Find usages
 
