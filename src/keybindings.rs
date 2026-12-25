@@ -335,6 +335,8 @@ fn describe(name: &str, ctx: Option<&str>) -> String {
         "GoForward" => "Go forward",
         "ShowKeysPanel" => "Show shortcuts",
         "ShowSettings" => "Settings: theme, zoom, sidebar",
+        "ZoomIn" if name.starts_with("workspace") => "Zoom in: the file viewed in the split (a document, a picture…), else the code's text",
+        "ZoomOut" if name.starts_with("workspace") => "Zoom out, the same way",
         "UiZoomIn" => "Zoom the interface in (panels, tabs, bars)",
         "UiZoomOut" => "Zoom the interface out",
         "UiZoomReset" => "Interface back to 100%",

@@ -505,11 +505,11 @@
       ],
       [
         "⌘=",
-        "Zoom in"
+        "Zoom in: the file viewed in the split (a document, a picture…), else the code's text"
       ],
       [
         "⌘-",
-        "Zoom out"
+        "Zoom out, the same way"
       ],
       [
         "⌘+",
@@ -1414,6 +1414,10 @@
       [
         "Middle-click tab",
         "Close tab; double-click a tab to keep it open"
+      ],
+      [
+        "⌘ + wheel  ·  pinch",
+        "Zoom the document, sheet, picture or page under the pointer"
       ]
     ]
   },
