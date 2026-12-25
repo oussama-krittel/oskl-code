@@ -248,6 +248,22 @@ impl TableView {
         std::mem::replace(&mut p.at, to) != to
     }
 
+    /// Zooms the sheet, the cell at `at` (from the pane's corner) staying there.
+    pub(super) fn zoom_paper(&mut self, at: (f32, f32), zoom: f32) {
+        let was = self.place();
+        self.zoom = zoom;
+        let (Some(was), Some(now)) = (was, self.place()) else { return };
+        let Some(p) = self.sheets.get_mut(self.current).and_then(Sheet::paper_mut) else { return };
+        let (k, s) = ((now.z / was.z) as f64, crate::ui::scale());
+        // Over what's frozen, or the numbers: the first cell past it stays.
+        let one = |at: f32, scrolled: f64, before: (f32, f32), after: (f32, f32)| {
+            let x = at / s;
+            if x <= before.0 + before.1 { scrolled * k } else { (scrolled + (x - before.0) as f64) * k - (x - after.0) as f64 }
+        };
+        let most = now.most(p);
+        p.at = (one(at.0, was.at.0, (was.left, was.fw), (now.left, now.fw)).clamp(0., most.0), one(at.1, was.at.1, (was.top, was.fh), (now.top, now.fh)).clamp(0., most.1));
+    }
+
     /// Brings a cell into view.
     pub(super) fn reveal(&mut self, r: usize, c: usize) {
         let Some(at) = self.place() else { return };

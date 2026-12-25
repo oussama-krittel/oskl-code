@@ -703,6 +703,7 @@ impl Render for PreviewView {
                 None => ui::empty_state("warning", "Can't show this table", self.info.clone()).size_full().into_any_element(),
             },
         };
+        let me = cx.entity().downgrade();
         div()
             .key_context(match self.kind {
                 Kind::Markdown => "Preview markdown",
@@ -732,8 +733,26 @@ impl Render for PreviewView {
                     window.focus(&v.focus, cx);
                 }
             }))
+            .relative()
             .size_full()
             .bg(theme::bg_editor())
+            // Seen here before what's inside scrolls with it. (Not under something over the page.)
+            .child(
+                canvas(
+                    |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
+                    move |_, over, window, _| {
+                        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && crate::keybindings::cmd(&ev.modifiers) && over.should_handle_scroll(window) && me.update(cx, |v, cx| v.wheel(ev, cx)).unwrap_or(false) {
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .child(body)
     }
 }
@@ -801,6 +820,8 @@ const PAGE_ZOOM_MAX: f32 = 4.;
 const IMAGE_ZOOM_MAX: f32 = 12.;
 /// One press of a picture's zoom buttons.
 const ZOOM_STEP: f32 = 1.25;
+/// The same for pages, documents and tables, with ⌘= and ⌘−.
+const PAGE_ZOOM_STEP: f32 = 1.1;
 /// The biggest picture a diagram is drawn at (in pixels; 4 bytes each, and decoding makes a
 /// few copies for a moment): past it, it's stretched instead. A bit more while zoomed in.
 const MAX_SHARP_PIXELS: f32 = 2_000_000.;

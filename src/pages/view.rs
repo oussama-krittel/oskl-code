@@ -177,12 +177,34 @@ impl PagesView {
         cx.notify();
     }
 
-    pub fn pinch(&mut self, magnify: f32, cx: &mut Context<Self>) {
-        let old = self.zoom;
-        self.zoom = (old * (1. + magnify)).clamp(if self.single { 1. } else { 0.5 }, 4.);
-        let top = self.list.logical_scroll_top();
-        self.list.reset(self.len());
-        self.list.scroll_to(ListOffset { item_ix: top.item_ix, offset_in_item: top.offset_in_item * (self.zoom / old) });
+    /// Zooms `by` times, the place at `at` staying there.
+    pub fn zoom_at(&mut self, at: gpui::Point<Pixels>, by: f32, cx: &mut Context<Self>) {
+        let (old, area) = (self.zoom, self.area.get());
+        let new = (old * by).clamp(if self.single { 1. } else { 0.5 }, 4.);
+        if (new - old).abs() < 1e-4 || self.len() == 0 {
+            return;
+        }
+        let k = new / old;
+        // From the middle, where pages are.
+        let (x, y) = (f32::from(at.x - area.center().x), f32::from(at.y - area.center().y));
+        if self.single {
+            self.zoom = new;
+            let most = self.loose();
+            self.pan = ((x - (x - self.pan.0) * k).clamp(-most.0, most.0), (y - (y - self.pan.1) * k).clamp(-most.1, most.1));
+        } else {
+            let room = |v: &Self| {
+                let last = v.len() - 1;
+                (0..=last).map(|i| (GAP + v.pages.pages[i].h * v.scale(&v.pages.pages[i]) + if i == last { GAP * 2. } else { 0. }, GAP)).collect::<Vec<_>>()
+            };
+            let was = room(self);
+            self.zoom = new;
+            let now = room(self);
+            let most = self.wide() / 2.;
+            self.hx = ((x + self.hx) * k - x).clamp(-most, most);
+            let to = crate::pinch::stay(self.list.logical_scroll_top(), f32::from(at.y - area.top()), was.len(), k, |i| was[i], |i| now[i]);
+            self.list.reset(self.len());
+            self.list.scroll_to(to);
+        }
         cx.notify();
     }
 
@@ -243,7 +265,11 @@ impl PagesView {
 
     fn scroll(&mut self, ev: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let d = ev.delta.pixel_delta(window.line_height());
-        let (dx, dy) = (d.x / gpui::px(1.), d.y / gpui::px(1.));
+        let (mut dx, mut dy) = (d.x / gpui::px(1.), d.y / gpui::px(1.));
+        // (A mouse's wheel goes sideways with Shift. macOS turns it itself.)
+        if ev.modifiers.shift && dx == 0. {
+            (dx, dy) = (dy, 0.);
+        }
         let paused = self.last_scroll.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(150));
         self.last_scroll = Some(std::time::Instant::now());
         if matches!(ev.touch_phase, gpui::TouchPhase::Started) || paused {
@@ -593,7 +619,7 @@ impl Render for PagesView {
                         .text_size(px(11.))
                         .text_color(theme::fg_dim())
                         .child(format!("{name} {} of {count}", self.current() + 1))
-                        .when((self.zoom - 1.).abs() > 0.01, |d| d.child(format!("{}%", (self.zoom * 100.).round())))
+                        .children(crate::ui::zoom_label(self.zoom).map(|l| l.on_click(cx.listener(|v, _, _, cx| v.zoom_at(v.area.get().center(), 1. / v.zoom, cx)))))
                         .when(self.pages.slides, |d| {
                             d.child(div().flex_1()).child(
                                 crate::ui::link("pages-single", if self.single { "All slides" } else { "One at a time" })
@@ -638,7 +664,7 @@ mod tests {
     fn full_screen_is_the_page_being_read_and_goes_back_as_it_was(cx: &mut TestAppContext) {
         let (v, cx) = view(cx, 1200.);
         v.update(cx, |v, cx| {
-            v.pinch(1., cx);
+            v.zoom_at(v.area.get().center(), 2., cx);
             v.list.scroll_to(ListOffset { item_ix: 3, offset_in_item: gpui::px(120.) });
         });
         draw(cx);

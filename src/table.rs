@@ -402,9 +402,26 @@ impl TableView {
         cx.notify();
     }
 
-    /// Pinch: everything grows or shrinks (half to four times).
-    pub fn pinch(&mut self, magnify: f32, cx: &mut Context<Self>) {
-        self.zoom = (self.zoom * (1. + magnify)).clamp(0.5, 4.);
+    /// Everything grows or shrinks `by` times (half to four times), the place at `at` staying there.
+    pub fn zoom_at(&mut self, at: gpui::Point<Pixels>, by: f32, cx: &mut Context<Self>) {
+        let old = self.zoom;
+        let new = (old * by).clamp(0.5, 4.);
+        if (new - old).abs() < 1e-4 {
+            return;
+        }
+        let (k, area) = (new / old, self.area.get());
+        let (x, y) = (f32::from(at.x - area.left()), f32::from(at.y - area.top()));
+        if self.sheets.get(self.current).is_some_and(|s| s.paper().is_some()) {
+            self.zoom_paper((x, y), new);
+        } else {
+            self.hx = ((self.hx + x) * k - x).max(0.);
+            // The names over the rows stay at the top; the rows under them move.
+            let head = f32::from(px(26. * old));
+            let list = self.list.0.borrow().base_handle.clone();
+            let down = (y - head).max(0.) - f32::from(list.offset().y);
+            list.set_offset(gpui::point(list.offset().x, gpui::px(((y - head * k).max(0.) - down * k).min(0.))));
+            self.zoom = new;
+        }
         cx.notify();
     }
 
@@ -665,7 +682,7 @@ impl Render for TableView {
                     .child(format!("{} rows × {} columns", group(rows), s.cols))
                     .when(s.paper().is_some_and(|p| p.cut), |d| d.child("This sheet is very big: its last rows are left out"))
                     .children(sums.map(|t| div().flex_1().text_right().text_color(theme::fg()).child(t)))
-                    .when((z - 1.).abs() > 0.01, |d| d.child(format!("{}%", (z * 100.).round()))),
+                    .children(crate::ui::zoom_label(z).map(|l| l.on_click(cx.listener(|t, _, _, cx| t.zoom_at(t.area.get().center(), 1. / t.zoom, cx))))),
             )
     }
 }

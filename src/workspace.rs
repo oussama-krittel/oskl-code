@@ -4397,6 +4397,18 @@ impl Workspace {
         self.settings.save();
     }
 
+    /// ⌘= and ⌘−: a file that's looked at (a document, a sheet, a picture, a page) zooms, only it,
+    /// when it's what the active split shows. Elsewhere it's the code text's size.
+    fn zoom_key(&mut self, bigger: bool, cx: &mut Context<Self>) {
+        let Some(TabKind::Preview(view)) = self.active.and_then(|a| self.tabs.get(a)).map(|t| &t.kind) else {
+            return self.zoom(if bigger { 1. } else { -1. }, cx);
+        };
+        let view = view.clone();
+        if !view.update(cx, |v, cx| v.zoom_step(bigger, cx)) && !bigger && view.read(cx).is_page() {
+            self.flash("A page's 100% is its smallest. For smaller text: :zoom out".into(), false, cx);
+        }
+    }
+
     fn zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.font_size = if delta == 0. { 12. } else { (self.font_size + delta).clamp(8., 32.) };
         let size = self.font_size;
@@ -8690,8 +8702,8 @@ impl Workspace {
             .on_action(cx.listener(|ws, _: &UiZoomOut, _, cx| ws.ui_zoom(-1., cx)))
             .on_action(cx.listener(|ws, _: &UiZoomReset, _, cx| ws.ui_zoom(0., cx)))
             .on_action(cx.listener(Self::show_settings))
-            .on_action(cx.listener(|ws, _: &ZoomIn, _, cx| ws.zoom(1., cx)))
-            .on_action(cx.listener(|ws, _: &ZoomOut, _, cx| ws.zoom(-1., cx)))
+            .on_action(cx.listener(|ws, _: &ZoomIn, _, cx| ws.zoom_key(true, cx)))
+            .on_action(cx.listener(|ws, _: &ZoomOut, _, cx| ws.zoom_key(false, cx)))
             .on_action(cx.listener(|ws, _: &ShowKeys, _, cx| ws.show_keys(cx)))
             .on_action(cx.listener(|ws, _: &Lint, _, cx| ws.lint(false, cx)))
             .on_action(cx.listener(|ws, _: &Quit, _, cx| ws.quit(false, cx)))

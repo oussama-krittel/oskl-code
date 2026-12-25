@@ -168,22 +168,57 @@ impl PreviewView {
         cx.notify();
     }
 
+    /// The wheel turned with ⌘ held (Ctrl elsewhere): a mouse's pinch.
+    pub(super) fn wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) -> bool {
+        self.pinch(crate::pinch::Pinch { magnify: crate::pinch::wheel(&ev.delta) - 1., at: ev.position }, cx)
+    }
+
+    /// ⌘= and ⌘−: a step bigger or smaller, around the middle. Whether anything changed.
+    pub fn zoom_step(&mut self, bigger: bool, cx: &mut Context<Self>) -> bool {
+        let area = match self.kind {
+            Kind::Doc => self.doc.as_ref().map(|d| d.read(cx).area.get()),
+            Kind::Pdf => self.pdf.as_ref().map(|p| p.read(cx).area.get()),
+            Kind::Table | Kind::Sheet => self.table.as_ref().map(|t| t.read(cx).area.get()),
+            _ => Some(self.area.get()),
+        };
+        let Some(area) = area else { return false };
+        let step = if matches!(self.kind, Kind::Image | Kind::Svg | Kind::Diagram) { ZOOM_STEP } else { PAGE_ZOOM_STEP };
+        let was = self.shown_zoom(cx);
+        self.pinch(crate::pinch::Pinch { magnify: if bigger { step } else { 1. / step } - 1., at: area.center() }, cx);
+        self.shown_zoom(cx) != was
+    }
+
+    /// A rendered Markdown page.
+    pub fn is_page(&self) -> bool {
+        self.kind == Kind::Markdown
+    }
+
+    /// How much what's shown is zoomed.
+    pub fn shown_zoom(&self, cx: &App) -> f32 {
+        match self.kind {
+            Kind::Doc => self.doc.as_ref().map_or(1., |d| d.read(cx).zoom),
+            Kind::Pdf => self.pdf.as_ref().map_or(1., |p| p.read(cx).zoom),
+            Kind::Table | Kind::Sheet => self.table.as_ref().map_or(1., |t| t.read(cx).zoom),
+            _ => self.zoom,
+        }
+    }
+
     /// A trackpad pinch over the page: zooms all of it (text, tables, code, diagrams), keeping
     /// the spot under the fingers where it is. Returns whether this preview took it.
     pub fn pinch(&mut self, p: crate::pinch::Pinch, cx: &mut Context<Self>) -> bool {
         if self.kind == Kind::Doc {
             let Some(v) = self.doc.clone().filter(|v| v.read(cx).area.get().contains(&p.at)) else { return false };
-            v.update(cx, |v, cx| v.pinch(p.magnify, cx));
+            v.update(cx, |v, cx| v.zoom_at(p.at, 1. + p.magnify, cx));
             return true;
         }
         if self.kind == Kind::Pdf {
             let Some(v) = self.pdf.clone().filter(|v| v.read(cx).area.get().contains(&p.at)) else { return false };
-            v.update(cx, |v, cx| v.pinch(p.magnify, cx));
+            v.update(cx, |v, cx| v.zoom_at(p.at, 1. + p.magnify, cx));
             return true;
         }
         if matches!(self.kind, Kind::Table | Kind::Sheet) {
             let Some(t) = self.table.clone().filter(|t| t.read(cx).area.get().contains(&p.at)) else { return false };
-            t.update(cx, |t, cx| t.pinch(p.magnify, cx));
+            t.update(cx, |t, cx| t.zoom_at(p.at, 1. + p.magnify, cx));
             return true;
         }
         let area = self.area.get();

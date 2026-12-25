@@ -252,3 +252,112 @@ fn a_section_link_in_the_preview_scrolls_to_its_heading(cx: &mut TestAppContext)
     let (offset, max) = preview.read_with(cx, |v, _| v.page_scroll());
     assert!(offset.y < gpui::px(-200.), "scrolled down to the heading: {offset:?} of {max:?}");
 }
+
+/// Drawn again until nothing moves any more.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, _| w.refresh());
+    }
+    cx.run_until_parked();
+}
+
+/// ⌘ and the wheel, or ⌘= and ⌘−: the file in view zooms, whatever it is, around the pointer, and
+/// the size of the code's text is left alone.
+#[gpui::test]
+fn every_file_zooms_with_the_wheel_and_the_keys(cx: &mut TestAppContext) {
+    let (ws, cx) = setup(cx);
+    let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(800.)));
+    let kids: Vec<String> = (3..11).map(|n| format!("{n} 0 R")).collect();
+    let pages: String = (3..11).map(|n| format!("{n} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n")).collect();
+    std::fs::write(root.join("map.pdf"), format!("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[{}]/Count 8>>endobj\n{pages}trailer<</Root 1 0 R>>\n%%EOF\n", kids.join(" "))).unwrap();
+    let para: String = (0..8).map(|i| format!("<w:p><w:r><w:t>Shelf {i}</w:t><w:br w:type=\"page\"/></w:r></w:p>")).collect();
+    crate::office::tests::zip(&root.join("guide.docx"), &[("word/document.xml", &format!("<w:document><w:body>{para}</w:body></w:document>"))]);
+    std::fs::write(root.join("books.csv"), format!("title,shelf\n{}", (0..400).map(|i| format!("Book {i},{i}\n")).collect::<String>())).unwrap();
+    let rows: String = (1..400).map(|r| format!("<row r=\"{r}\"><c r=\"A{r}\"><v>{r}</v></c><c r=\"B{r}\"><v>{r}</v></c></row>")).collect();
+    crate::office::tests::zip(&root.join("stock.xlsx"), &[
+        ("xl/workbook.xml", r#"<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/worksheets/sheet1.xml", &format!("<worksheet><sheetData>{rows}</sheetData></worksheet>")),
+    ]);
+    std::fs::write(root.join("notes.md"), (0..80).map(|i| format!("Part {i} of the notes.\n\n")).collect::<String>()).unwrap();
+    std::fs::write(root.join("code.rs"), "fn main() {}\n").unwrap();
+    ws.update(cx, |ws, _| ws.settings.md_open = crate::settings::MdMode::Preview);
+
+    let held = if cfg!(target_os = "macos") { gpui::Modifiers { platform: true, ..Default::default() } } else { gpui::Modifiers { control: true, ..Default::default() } };
+    let turn = |cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, lines: f32, modifiers: gpui::Modifiers| {
+        cx.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)), modifiers, ..Default::default() });
+        settle(cx);
+    };
+    let size = ws.read_with(cx, |ws, _| ws.font_size);
+    for (file, on, piece) in [("map.pdf", "pdf", "pdf-page-"), ("guide.docx", "pages", "page-"), ("books.csv", "table", ""), ("stock.xlsx", "table", ""), ("notes.md", "preview-markdown", "md-para-")] {
+        ws.update_in(cx, |ws, w, cx| match file.ends_with(".csv") {
+            true => ws.open_preview(root.join(file), None, false, false, w, cx),
+            false => ws.open_file(root.join(file), None, false, w, cx),
+        });
+        for _ in 0..200 {
+            settle(cx);
+            if cx.debug_bounds(on).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        settle(cx);
+        let view = ws.read_with(cx, |ws, _| match ws.active.map(|a| &ws.tabs[a].kind) {
+            Some(TabKind::Preview(v)) => v.clone(),
+            _ => panic!("{file} is a preview"),
+        });
+        let zoom = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.shown_zoom(cx));
+        let area = cx.debug_bounds(on).unwrap();
+        // (Two columns of a table are at its left.)
+        let at = area.origin + gpui::point(if on == "table" { gpui::px(90.) } else { area.size.width * 0.3 }, area.size.height * 0.4);
+        for _ in 0..16 {
+            turn(cx, at, -4., gpui::Modifiers::none());
+        }
+        assert_eq!(zoom(cx), 1., "{file}: the wheel alone scrolls");
+
+        // What's under the pointer: a cell, or how far down which page.
+        let under = |cx: &mut VisualTestContext| -> (usize, f32, f32, f32) {
+            if let Some(t) = view.read_with(cx, |v, _| v.table()) {
+                cx.simulate_click(at, gpui::Modifiers::none());
+                settle(cx);
+                let (r, c) = t.read_with(cx, |t, _| t.sel).unwrap();
+                return (r, c as f32, 0., 1.);
+            }
+            (0..80)
+                .find_map(|n| {
+                    let b = cx.debug_bounds(Box::leak(format!("{piece}{n}").into_boxed_str())).filter(|b| b.top() <= at.y && at.y < b.bottom() + gpui::px(30.))?;
+                    Some((n, (at.x - b.left()) / b.size.width, (at.y - b.top()) / b.size.height, f32::from(b.size.height)))
+                })
+                .unwrap_or_else(|| panic!("{file}: something under the pointer"))
+        };
+        let was = under(cx);
+        assert!(was.0 > 0, "{file}: scrolled down");
+        for lines in [2., 2., 2., 2.] {
+            turn(cx, at, lines, held);
+        }
+        assert!((1.5..1.8).contains(&zoom(cx)), "{file}: {}", zoom(cx));
+        let now = under(cx);
+        // (Within a few pixels: each step is rounded to whole ones.)
+        assert!(now.0 == was.0 && (now.1 - was.1).abs() < 0.03 && (now.2 - was.2).abs() * now.3 < 6., "{file}: {was:?} is still under the pointer: {now:?}");
+
+        // The label goes back to 100%; the keys go up and down again.
+        click_on(cx, if file.ends_with(".md") { "preview-zoom" } else { "zoom-label" });
+        settle(cx);
+        assert!((zoom(cx) - 1.).abs() < 0.001 && cx.debug_bounds("zoom-label").is_none(), "{file}");
+        crate::keybindings::press(cx, "cmd-= cmd-=");
+        settle(cx);
+        assert!((zoom(cx) - 1.21).abs() < 0.001, "{file}: {}", zoom(cx));
+        crate::keybindings::press(cx, "cmd-- cmd-- cmd--");
+        settle(cx);
+        let least = if file.ends_with(".md") { 1. } else { 1. / 1.1 };
+        assert!((zoom(cx) - least).abs() < 0.001, "{file}: {}", zoom(cx));
+        assert_eq!(ws.read_with(cx, |ws, _| (ws.font_size, ws.settings.font_size)), (size, size), "{file}: the code's text is left alone");
+    }
+    // In code they're the text's size, as ever.
+    ws.update_in(cx, |ws, w, cx| ws.open_file(root.join("code.rs"), None, false, w, cx));
+    settle(cx);
+    crate::keybindings::press(cx, "cmd-=");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.font_size), size + 1.);
+}

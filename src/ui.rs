@@ -847,6 +847,19 @@ fn edge(id: impl Into<ElementId>, vertical: bool, dragging: bool, size: f32, lin
         )
 }
 
+/// How much a file is zoomed, in the line under it; a click (yours to add) goes back to 100%.
+pub fn zoom_label(zoom: f32) -> Option<Stateful<Div>> {
+    ((zoom - 1.).abs() > 0.01).then(|| {
+        div()
+            .id("zoom-label")
+            .debug_selector(|| "zoom-label".into())
+            .flex_none()
+            .cursor_pointer()
+            .hover(|s| s.text_color(theme::fg_bright()))
+            .child(format!("{}% · click for 100%", (zoom * 100.).round()))
+    })
+}
+
 /// A hyperlink (a URL, a file and line, a commit): the only thing with the pointing-hand cursor.
 pub fn link(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
     div().id(id).flex_none().cursor_pointer().text_color(theme::accent_text()).hover(|s| s.underline()).child(text.into())

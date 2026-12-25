@@ -133,8 +133,9 @@ impl PreviewView {
         };
         // A block above the screen turned out taller (or shorter) than thought: what's being
         // read stays where it is.
-        let shift = std::mem::take(&mut self.heights.borrow_mut().shift);
+        let shift = self.heights.borrow().shift;
         if shift.abs() >= 1. {
+            self.heights.borrow_mut().shift = 0.;
             let off = self.scroll.offset();
             self.scroll.set_offset(point(off.x, off.y - gpui::px(shift)));
         }
@@ -223,7 +224,7 @@ impl PreviewView {
                     .into_any_element(),
             );
         }
-        let area = self.area.clone();
+        let (area, heights) = (self.area.clone(), self.heights.clone());
         let (page_w, view_w) = (self.page_w.clone(), self.view_w.clone());
         // Zoomed, the page keeps the width it had at 100% and everything (that width too) grows
         // by the zoom: lines break exactly as before, it's only bigger, and scrolls both ways.
@@ -292,7 +293,22 @@ impl PreviewView {
             .h_full()
             .child(page)
             .vertical_scrollbar(&self.scroll)
-            .child(canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        area.set(bounds);
+                        // Blocks above the screen changed: put right in the next frame.
+                        if heights.borrow().shift.abs() >= 1. {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             // While zoomed: how much, and a click to go back.
             .when((zoom - 1.).abs() > 0.01, |d| {
                 d.child(

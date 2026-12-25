@@ -39,10 +39,14 @@ pub struct PdfView {
     /// The zoom pages are drawn for (it follows the zoom once a pinch pauses).
     sharp_zoom: f32,
     settle: Option<Task<()>>,
+    /// Scrolled sideways, when a page is wider than the view, and which way this gesture goes.
+    hx: f32,
+    sideways: Option<bool>,
+    last_scroll: Option<std::time::Instant>,
     pub area: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// Nothing but the pages (full screen), each as tall as the screen; and the zoom and place before it.
     bare: bool,
-    before: Option<(f32, usize, f32)>,
+    before: Option<(f32, usize, f32, f32)>,
     width: f32,
     tall: f32,
     scale: f32,
@@ -71,6 +75,9 @@ impl PdfView {
             zoom: 1.,
             sharp_zoom: 1.,
             settle: None,
+            hx: 0.,
+            sideways: None,
+            last_scroll: None,
             area: Default::default(),
             bare: false,
             before: None,
@@ -179,12 +186,20 @@ impl PdfView {
         cx.notify();
     }
 
-    /// Pinch: magnifies from the fitted size (half to five times), sharp once it pauses.
-    pub fn pinch(&mut self, magnify: f32, cx: &mut Context<Self>) {
-        let (old, was) = (self.zoom, self.first_tall());
-        self.zoom = (old * (1. + magnify)).clamp(0.5, 5.);
-        if (self.zoom - old).abs() > 1e-4 {
-            self.relayout(was);
+    /// Zooms `by` times from the fitted size (half to five times), the place at `at` staying there;
+    /// sharp once it pauses.
+    pub fn zoom_at(&mut self, at: gpui::Point<Pixels>, by: f32, cx: &mut Context<Self>) {
+        let (old, area) = (self.zoom, self.area.get());
+        let new = (old * by).clamp(0.5, 5.);
+        if (new - old).abs() > 1e-4 && !self.sizes.is_empty() {
+            let k = new / old;
+            let x = f32::from(at.x - area.center().x);
+            let to = crate::pinch::stay(self.list.logical_scroll_top(), f32::from(at.y - area.top()), self.sizes.len(), k, |n| self.room(n, old), |n| self.room(n, new));
+            self.zoom = new;
+            let most = self.wide() / 2.;
+            self.hx = ((x + self.hx) * k - x).clamp(-most, most);
+            self.list.reset(self.sizes.len());
+            self.list.scroll_to(to);
             self.settle = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
                 this.update(cx, |v, cx| {
@@ -195,6 +210,48 @@ impl PdfView {
             }));
         }
         cx.notify();
+    }
+
+    /// The room page `n` takes in the list at a zoom, and the empty part of it over the page.
+    fn room(&self, n: usize, zoom: f32) -> (f32, f32) {
+        let h = self.shown(n, zoom).1;
+        if self.bare {
+            let tall = f32::from(self.area.get().size.height).max(h);
+            return (tall, (tall - h) / 2.);
+        }
+        let over = px(8.) / gpui::px(1.);
+        (h + 2. * over, over)
+    }
+
+    /// The most the pages can be scrolled sideways.
+    fn wide(&self) -> f32 {
+        let widest = (0..self.sizes.len()).map(|n| self.shown(n, self.zoom).0).fold(0f32, f32::max);
+        (widest + if self.bare { 0. } else { 32. } - f32::from(self.area.get().size.width)).max(0.)
+    }
+
+    /// Scrolling sideways, when a page is wider than the view. (Up and down is the list's.)
+    fn scroll(&mut self, ev: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let d = ev.delta.pixel_delta(window.line_height());
+        let (mut dx, mut dy) = (f32::from(d.x), f32::from(d.y));
+        // (A mouse's wheel goes sideways with Shift. macOS turns it itself.)
+        if ev.modifiers.shift && dx == 0. {
+            (dx, dy) = (dy, 0.);
+        }
+        // Each gesture goes one way, the way it starts.
+        let paused = self.last_scroll.is_none_or(|t| t.elapsed() > Duration::from_millis(150));
+        self.last_scroll = Some(std::time::Instant::now());
+        if matches!(ev.touch_phase, gpui::TouchPhase::Started) || paused {
+            self.sideways = None;
+        }
+        let most = self.wide() / 2.;
+        if *self.sideways.get_or_insert(dx.abs() > dy.abs()) {
+            cx.stop_propagation();
+            let hx = (self.hx - dx).clamp(-most, most);
+            if hx != self.hx {
+                self.hx = hx;
+                cx.notify();
+            }
+        }
     }
 
     /// The page being read: the next one when the first on screen is mostly scrolled away.
@@ -216,10 +273,10 @@ impl PdfView {
         let mut to = ListOffset { item_ix: at, offset_in_item: gpui::px(0.) };
         if on {
             // (Where on its page, as a part of it: the view may be another size on the way back.)
-            self.before = Some((self.zoom, top.item_ix, top.offset_in_item / gpui::px(1.) / self.shown(top.item_ix, self.zoom).1.max(1.)));
-            (self.zoom, self.bare) = (1., true);
-        } else if let Some((zoom, page, part)) = self.before.take() {
-            (self.zoom, self.bare) = (zoom, false);
+            self.before = Some((self.zoom, top.item_ix, top.offset_in_item / gpui::px(1.) / self.shown(top.item_ix, self.zoom).1.max(1.), self.hx));
+            (self.zoom, self.bare, self.hx) = (1., true, 0.);
+        } else if let Some((zoom, page, part, hx)) = self.before.take() {
+            (self.zoom, self.bare, self.hx) = (zoom, false, hx);
             // The same page: the same place on it.
             if page == at || page + 1 == at && part > 0.6 {
                 to = ListOffset { item_ix: page, offset_in_item: gpui::px(part * self.shown(page, zoom).1) };
@@ -332,6 +389,7 @@ impl PdfView {
                 div()
                     .debug_selector(move || format!("pdf-page-{n}"))
                     .relative()
+                    .left(gpui::px(-self.hx))
                     .w(gpui::px(w))
                     .h(gpui::px(h))
                     .flex_none()
@@ -373,10 +431,12 @@ impl Render for PdfView {
             self.relayout(was);
         }
         self.tall = tall;
+        let most = self.wide() / 2.;
+        self.hx = self.hx.clamp(-most, most);
         if let Some(e) = &self.error {
             return div().size_full().flex().items_center().justify_center().text_color(theme::fg_dim()).child(format!("Can't show this PDF: {e}."));
         }
-        let area = self.area.clone();
+        let (area, me) = (self.area.clone(), cx.entity().downgrade());
         let first = self.list.logical_scroll_top().item_ix + 1;
         // Pages drawn this frame put their places back.
         self.boxes.borrow_mut().clear();
@@ -401,8 +461,15 @@ impl Render for PdfView {
                                     area.set(b);
                                     window.refresh();
                                 }
+                                b
                             },
-                            |_, _, _, _| {},
+                            move |_, b, window, _| {
+                                window.on_mouse_event(move |ev: &gpui::ScrollEvent, phase, window, cx| {
+                                    if phase == gpui::DispatchPhase::Capture && b.contains(&ev.position) {
+                                        me.update(cx, |v, cx| v.scroll(ev, window, cx)).ok();
+                                    }
+                                });
+                            },
                         )
                         .absolute()
                         .top_0()
@@ -425,7 +492,7 @@ impl Render for PdfView {
                     .text_size(px(11.))
                     .text_color(theme::fg_dim())
                     .child(format!("Page {} of {}", first.min(self.sizes.len()), self.sizes.len()))
-                    .when((self.zoom - 1.).abs() > 0.01, |d| d.child(format!("{}%", (self.zoom * 100.).round())))
+                    .children(crate::ui::zoom_label(self.zoom).map(|l| l.on_click(cx.listener(|v, _, _, cx| v.zoom_at(v.area.get().center(), 1. / v.zoom, cx)))))
             }))
     }
 }

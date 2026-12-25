@@ -496,7 +496,8 @@ impl Heights {
         if let Some(b) = self.blocks.get_mut(i) {
             let grew = (h - b.0) * zoom;
             *b = (h, w);
-            if i < self.first && grew.abs() >= 1. {
+            // (Fractions of a point too: zoomed, every block is a little off, and they add up.)
+            if i < self.first {
                 self.shift += grew;
             }
         }

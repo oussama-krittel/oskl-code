@@ -47,7 +47,15 @@ The bar at the top behaves like any window's: double-click an empty part of it t
 
 ## Zoom
 
-The interface (⌘⇧+ and ⌘⇧−) and the code text (⌘+ and ⌘−) zoom separately. A trackpad pinch magnifies pictures, PDFs and rendered pages.
+The interface (⌘⇧+ and ⌘⇧−) and the code text (⌘+ and ⌘−) zoom separately.
+
+A document, a sheet, slides, a picture or a rendered Markdown page zooms by itself, and nothing else changes:
+
+- **⌘ and the mouse wheel** over it, around the pointer. Shift and the wheel goes sideways.
+- **⌘+ and ⌘−** when it's what the active split shows.
+- **A trackpad pinch** on a Mac.
+
+How much shows at its edge: click it to go back to 100%. A Markdown page's 100% is its smallest; its text follows the code text's size (`:zoom in`, `:zoom out`).
 
 ## Window colours
 
