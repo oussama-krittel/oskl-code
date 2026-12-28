@@ -92,6 +92,21 @@ fn project_switcher_lists_recent_folders_and_closes_on_an_outside_click(cx: &mut
     assert!(!shown(cx, "project-menu"), "an outside click closes it");
 }
 
+/// The whole way, from the click: the window shows the project picked.
+#[gpui::test]
+fn a_recent_project_clicked_in_the_menu_opens_in_the_window(cx: &mut TestAppContext) {
+    let (ws, cx) = setup_with(cx, repo);
+    // Not under the temp folder, which the lists leave out.
+    let recent = crate::tools::project();
+    ws.update(cx, |ws, _| ws.settings.recent_folders = vec![recent.clone()]);
+    open_project_menu(cx);
+    click(cx, "project-recent-0");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "the same window");
+    let now = cx.update(|window, _| window.root::<Workspace>()).flatten().expect("a workspace in the window");
+    assert_eq!(now.read_with(cx, |ws, cx| ws.root(cx)), crate::system::canonical(&recent).unwrap());
+}
+
 #[gpui::test]
 fn breadcrumb_shows_the_path_and_the_files_actions(cx: &mut TestAppContext) {
     let (ws, cx) = setup_with(cx, repo);

@@ -195,6 +195,24 @@ mod tests {
         assert_eq!(real(&now.read_with(cx, |ws, cx| ws.root(cx))), other);
     }
 
+    /// The project picked has a window: that one comes to the front, and this one stays as it was.
+    #[gpui::test]
+    fn switching_to_a_project_that_has_a_window_goes_there(cx: &mut TestAppContext) {
+        let (books, cx) = setup_with(cx, |_| {});
+        let root = books.read_with(cx, |ws, cx| ws.root(cx));
+        let maps_dir = real(root.parent().unwrap()).join(format!("{}-maps", root.file_name().unwrap().to_string_lossy()));
+        std::fs::create_dir_all(&maps_dir).unwrap();
+        let (maps, cx) = cx.add_window_view(|window, cx| Workspace::new(maps_dir.clone(), window, cx));
+        cx.run_until_parked();
+        let (here, there) = (books.read_with(cx, |ws, _| ws.window_handle), maps.read_with(cx, |ws, _| ws.window_handle));
+        cx.update(|_, cx| here.update(cx, |_, window, _| window.activate_window())).unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| here.update(cx, |_, window, cx| books.update(cx, |ws, cx| ws.switch_project(maps_dir.clone(), window, cx)))).unwrap();
+        cx.run_until_parked();
+        assert_eq!((cx.windows().len(), cx.update(|_, cx| cx.active_window().map(|w| w.window_id()))), (2, Some(there.window_id())));
+        assert_eq!(books.read_with(cx, |ws, cx| ws.root(cx)), root);
+    }
+
     #[gpui::test]
     fn a_file_with_no_window_open_gets_an_empty_one(cx: &mut TestAppContext) {
         let file = {
