@@ -5061,13 +5061,20 @@ impl Workspace {
             return self.flash("Save or close unsaved files before switching folders".into(), true, cx);
         }
         let dir = crate::system::canonical(&dir).unwrap_or(dir);
-        window.defer(cx, move |window, cx| {
+        let me = window.window_handle();
+        // Deferred on the app, not on this window: looking for another window that has the folder
+        // reads every window's workspace, and a window that's being updated can't be read (gpui
+        // panics). `window.defer` would run this with this window still being updated.
+        cx.defer(move |cx| {
             // Another window has it: that one.
-            if let Some(w) = ws_windows::window_of(&dir, cx).filter(|w| w.window_id() != window.window_handle().window_id()) {
+            if let Some(w) = ws_windows::window_of(&dir, cx).filter(|w| w.window_id() != me.window_id()) {
                 w.update(cx, |_, window, _| window.activate_window()).ok();
                 return;
             }
-            window.replace_root(cx, |window, cx| Workspace::new(dir, window, cx));
+            me.update(cx, |_, window, cx| {
+                window.replace_root(cx, |window, cx| Workspace::new(dir, window, cx));
+            })
+            .ok();
         });
     }
 

@@ -179,6 +179,22 @@ mod tests {
         assert_eq!(cx.windows().len(), 4);
     }
 
+    /// ⌘O, a recent project or `open` in the command box: the window shows the folder picked,
+    /// with no crash from looking through the windows while this one is being changed.
+    #[gpui::test]
+    fn opening_a_folder_in_the_window_replaces_its_project(cx: &mut TestAppContext) {
+        let (ws, cx) = setup_with(cx, |dir| std::fs::write(dir.join("a.txt"), "a\n").unwrap());
+        let root = ws.read_with(cx, |ws, cx| ws.root(cx));
+        let other = real(root.parent().unwrap()).join(format!("{}-other", root.file_name().unwrap().to_string_lossy()));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        ws.update_in(cx, |ws, window, cx| ws.switch_project(other.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "the same window");
+        let now = cx.update(|window, _| window.root::<Workspace>()).flatten().expect("a workspace in the window");
+        assert_eq!(real(&now.read_with(cx, |ws, cx| ws.root(cx))), other);
+    }
+
     #[gpui::test]
     fn a_file_with_no_window_open_gets_an_empty_one(cx: &mut TestAppContext) {
         let file = {
