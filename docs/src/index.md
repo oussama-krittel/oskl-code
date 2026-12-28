@@ -81,6 +81,7 @@ These pages show the macOS keys. On Windows and Linux the app shows its own ever
 ## First five minutes
 
 - **Open a folder:** ⌘O, pick one on the welcome screen, or drop one on the app's Dock icon. ⌘⇧N opens another project in a new window, ⌘\` switches between them.
+- **From a terminal:** `oskl` opens the folder you're in. On a Mac, [add the command first](settings.html#from-a-terminal).
 - **Find a file:** ⌘P and a few letters. Add `:42` to go to a line (`app.ts:42`).
 - **Split:** ⌘\\ splits right, ⌘⇧\\ down. ⌘⌥ and an arrow moves between splits.
 - **Terminal:** ⌘T in the split you're in, or ⌃\` for one at the bottom.

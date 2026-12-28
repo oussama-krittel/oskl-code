@@ -58,6 +58,14 @@ After an import, **Undo import** puts the shortcuts from before it back.
 | `oskl <folder>` | Opens it as a project. When a window has it already, on a Mac that window comes to the front |
 | `oskl <file>` | Shows only that file: on a Mac as a tab in a window that's open (the one whose project it's in, else the one in front), otherwise in an empty window |
 
+The installers on Windows and Linux add the `oskl` command. On a Mac, add it once, then open a new terminal:
+
+```bash
+echo 'oskl() { open -a "OSKL Code" "${@:-.}"; }' >> ~/.zshrc
+```
+
+Without it, `open -a "OSKL Code" .` opens the folder you're in, and any other path works in place of the dot.
+
 On a Mac, opening a file or a folder from the Finder or on the Dock icon does the same.
 
 ## Updates

@@ -105,6 +105,21 @@ If your system is missing a library the app needs (`libxkbcommon-x11`, which mos
 
 `install.cmd -Remove` on Windows and `./oskl-code/install.sh --remove` on Linux take it away again.
 
+### Open it from the terminal
+
+```bash
+oskl                # the folder you're in
+oskl ~/code/shop    # another folder, or a file
+```
+
+The installers on Windows and Linux add this command. On a Mac, add it once, then open a new terminal:
+
+```bash
+echo 'oskl() { open -a "OSKL Code" "${@:-.}"; }' >> ~/.zshrc
+```
+
+Without it, `open -a "OSKL Code" .` does the same.
+
 ### Updates
 
 The app tells you when a new version is out and installs it when you click **Update**.

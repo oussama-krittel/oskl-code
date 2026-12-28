@@ -56,6 +56,9 @@
 <tr><td><code>oskl &lt;folder&gt;</code></td><td>Opens it as a project. When a window has it already, on a Mac that window comes to the front</td></tr>
 <tr><td><code>oskl &lt;file&gt;</code></td><td>Shows only that file: on a Mac as a tab in a window that's open (the one whose project it's in, else the one in front), otherwise in an empty window</td></tr>
 </tbody></table>
+<p>The installers on Windows and Linux add the <code>oskl</code> command. On a Mac, add it once, then open a new terminal:</p>
+<pre><code>echo &#x27;oskl() { open -a &quot;OSKL Code&quot; &quot;${@:-.}&quot;; }&#x27; &gt;&gt; ~/.zshrc</code></pre>
+<p>Without it, <code>open -a &quot;OSKL Code&quot; .</code> opens the folder you're in, and any other path works in place of the dot.</p>
 <p>On a Mac, opening a file or a folder from the Finder or on the Dock icon does the same.</p>
 <h2 id="updates"><a class="anchor" href="#updates">#</a>Updates</h2>
 <p>OSKL Code looks for a new version a little after it starts, then once a day. When one is out, <strong>Update to …</strong> shows at the end of the status bar. Click it for what's new and:</p>
