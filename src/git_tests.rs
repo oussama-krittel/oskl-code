@@ -2441,7 +2441,7 @@ fn a_comparisons_search_marks_the_editable_diff_and_leaves_the_cursor_on_a_reloa
 }
 
 #[gpui::test]
-fn arrows_go_through_files_and_closed_folders_and_fold_them(cx: &mut gpui::TestAppContext) {
+fn arrows_go_through_files_and_folders_and_fold_them(cx: &mut gpui::TestAppContext) {
     let (ws, page, cx) = my_changes(cx);
     if cx.debug_bounds("commit-folder-lib").is_none() {
         click(cx, "files-as-tree");
@@ -2459,17 +2459,33 @@ fn arrows_go_through_files_and_closed_folders_and_fold_them(cx: &mut gpui::TestA
     let s = |a: &str, b: &str| (a.to_string(), b.to_string());
     click(cx, "commit-file-one.txt");
     assert_eq!(at(cx), s("lib/one.txt", "lib/one.txt"));
-    assert_eq!(press(cx, "up"), s("lib/deep/in.txt", "lib/deep/in.txt"), "open folders are passed over");
-    assert_eq!(press(cx, "left"), s("lib/deep/", "lib/deep/in.txt"), "its folder closes, the diff stays");
+    assert_eq!(press(cx, "up"), s("lib/deep/in.txt", "lib/deep/in.txt"));
+    assert_eq!(press(cx, "up"), s("lib/deep/", "lib/deep/in.txt"), "an open folder is stopped at, the diff stays");
+    assert_eq!(press(cx, "left"), s("lib/deep/", "lib/deep/in.txt"), "closed, still on it");
     assert_eq!(press(cx, "down"), s("lib/one.txt", "lib/one.txt"));
     assert_eq!(press(cx, "up"), s("lib/deep/", "lib/one.txt"), "a closed folder is stopped at");
     assert_eq!(press(cx, "right"), s("lib/deep/in.txt", "lib/deep/in.txt"), "opened, on its first file");
+    assert_eq!(press(cx, "left"), s("lib/deep/", "lib/deep/in.txt"), "from a file, its folder closes");
+    assert_eq!(press(cx, "left"), s("lib/", "lib/deep/in.txt"), "from a closed one, the one around it");
+    assert_eq!(press(cx, "right"), s("lib/deep/", "lib/deep/in.txt"), "the folder the picked file is in");
+    // Enter opens it and closes it, and stays there.
+    assert_eq!(press(cx, "enter"), s("lib/deep/", "lib/deep/in.txt"));
+    let shown = |cx: &mut VisualTestContext| cx.debug_bounds("commit-file-in.txt").is_some();
+    assert!(shown(cx));
+    assert_eq!(press(cx, "enter"), s("lib/deep/", "lib/deep/in.txt"));
+    assert!(!shown(cx));
+    // So does a click.
+    click(cx, "commit-folder-lib/deep");
+    assert_eq!(at(cx), s("lib/deep/", "lib/deep/in.txt"));
+    assert!(shown(cx));
     click(cx, "commit-file-two.txt");
     assert_eq!(press(cx, "left"), s("lib/", "lib/two.txt"));
     assert_eq!(press(cx, "left"), s("lib/", "lib/two.txt"), "nothing around it");
+    assert_eq!(press(cx, "up"), s("lib/", "lib/two.txt"), "nothing above it");
     assert_eq!(press(cx, "right"), s("lib/two.txt", "lib/two.txt"), "back on the file that was open");
-    assert_eq!(press(cx, "left down"), s("src/s.txt", "src/s.txt"));
-    assert_eq!(press(cx, "up right"), s("lib/deep/in.txt", "lib/deep/in.txt"), "another file open: the first one inside");
+    assert_eq!(press(cx, "left down"), s("src/", "lib/two.txt"));
+    assert_eq!(press(cx, "down"), s("src/s.txt", "src/s.txt"));
+    assert_eq!(press(cx, "up up right"), s("lib/deep/", "src/s.txt"), "another file open: the first row inside");
     click(cx, "files-as-tree");
 }
 

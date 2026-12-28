@@ -14,7 +14,7 @@ Everything since you branched off, committed or not, against any branch: the arr
 - Check off the files you've reviewed (V); the checks are kept.
 - **How far up the commits to look:** the commits menu ticks the uncommitted changes and each commit. Ticking one takes it and all below it; unticking one leaves out it and all above it.
 - With the uncommitted changes ticked, the diff can be **edited**: what you type goes to the file, saved like any other.
-- In the file tree, ↑ ↓ go through files and closed folders, → opens a folder, ← closes the one you're in.
+- In the file tree, ↑ ↓ go through files and folders. → opens a folder and goes in, ← closes the one you're on or in, and Enter does both.
 - Two branches compare the same way: the arrows in Pull requests, then pick both sides.
 
 ## Diffs

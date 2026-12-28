@@ -116,7 +116,7 @@ pub struct CommitView {
     pub side: compare::Side,
     /// Collapsed folders of the tree view.
     collapsed: HashSet<String>,
-    /// The closed folder the keyboard is on (None: on the picked file).
+    /// The folder the keyboard is on (None: on the picked file).
     at_folder: Option<String>,
     /// Shown beside the history in the Git tab: a smaller title and less padding.
     pub compact: bool,
@@ -514,21 +514,11 @@ impl CommitView {
         }
     }
 
-    /// Moves through what's shown: the files, and the closed folders (an open one is passed over,
-    /// it's what's inside that counts).
+    /// Moves through what's shown: the files and every folder, open ones too (← closes them).
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let rows = self.rows();
         let Some(d) = &self.details else { return };
-        let stop = |i: &usize| !matches!(rows[*i], FileRow::Folder { open: true, .. });
-        // From a file folded away: its folder.
-        let at = row_of(&rows, self.at_folder.as_deref(), Some(self.selected)).or_else(|| folder_holding(&rows, &d.files.get(self.selected)?.path));
-        let to = match at {
-            Some(at) if by > 0 => (at + 1..rows.len()).find(stop),
-            Some(at) => (0..at).rev().find(stop),
-            None if by > 0 => (0..rows.len()).find(stop),
-            None => (0..rows.len()).rev().find(stop),
-        };
-        if let Some(to) = to {
+        if let Some(to) = step_row(&rows, &d.files, self.at_folder.as_deref(), Some(self.selected), by) {
             self.go_to_row(&rows[to], cx);
         }
     }
@@ -551,8 +541,8 @@ impl CommitView {
         cx.notify();
     }
 
-    /// → on a closed folder opens it and goes in: to the file already picked when it's in there
-    /// (or the closed folder it's in), else to the first row.
+    /// → on a folder opens it and goes in: to the file already picked when it's in there (or the
+    /// closed folder it's in), else to its first row.
     fn open_folder(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.at_folder.take() else { return };
         self.collapsed.remove(&key);
@@ -561,14 +551,14 @@ impl CommitView {
         let picked = self.details.as_ref().and_then(|d| d.files.get(self.selected)).map(|f| f.path.clone()).filter(|p| p.strip_prefix(key.as_str()).is_some_and(|p| p.starts_with('/')));
         let to = picked
             .and_then(|p| row_of(&rows, None, Some(self.selected)).or_else(|| folder_holding(&rows, &p)))
-            .or_else(|| (at + 1..rows.len()).find(|i| !matches!(rows[*i], FileRow::Folder { open: true, .. })));
+            .or(Some(at + 1).filter(|i| *i < rows.len()));
         if let Some(to) = to {
             self.go_to_row(&rows[to], cx);
         }
     }
 
-    /// ← closes the folder the picked file (or closed folder) is in, and goes to it. What the
-    /// diff shows stays.
+    /// ← closes the open folder the keyboard is on, else the one its file (or closed folder) is
+    /// in, and goes to it. What the diff shows stays.
     fn close_folder(&mut self, cx: &mut Context<Self>) {
         // (A search shows what it found with every folder open.)
         if self.side.found.is_some() {
@@ -576,18 +566,19 @@ impl CommitView {
         }
         let Some(path) = self.at_folder.clone().or_else(|| Some(self.details.as_ref()?.files.get(self.selected)?.path.clone())) else { return };
         let rows = self.rows();
-        if let Some(row @ FileRow::Folder { key, .. }) = folder_holding(&rows, &path).map(|i| &rows[i]) {
+        let on = row_of(&rows, self.at_folder.as_deref(), None).filter(|i| matches!(rows[*i], FileRow::Folder { open: true, .. }));
+        if let Some(row @ FileRow::Folder { key, .. }) = on.or_else(|| folder_holding(&rows, &path)).map(|i| &rows[i]) {
             self.collapsed.insert(key.clone());
             self.go_to_row(row, cx);
         }
     }
 
-    /// A click on a folder: closed, the keyboard is on it.
+    /// A click or Enter on a folder: opened or closed, and the keyboard is on it.
     fn toggle_folder(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.at_folder = None;
-        if !self.collapsed.remove(key) {
+        self.at_folder = Some(key.to_string());
+        // (A search shows what it found with every folder open.)
+        if self.side.found.is_none() && !self.collapsed.remove(key) {
             self.collapsed.insert(key.to_string());
-            self.at_folder = Some(key.to_string());
         }
         cx.notify();
     }
@@ -600,13 +591,10 @@ impl CommitView {
     }
 
     fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
-        // Comparing, the picked file's diff is already beside the files.
-        if self.split() {
-            return;
-        }
-        if self.at_folder.is_some() {
-            self.open_folder(cx);
-        } else {
+        if let Some(key) = self.at_folder.clone() {
+            self.toggle_folder(&key, cx);
+        // (Comparing, the picked file's diff is already beside the files.)
+        } else if !self.split() {
             self.pick(self.selected, true, cx);
         }
     }
